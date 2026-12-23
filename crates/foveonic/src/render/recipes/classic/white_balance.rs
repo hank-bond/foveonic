@@ -3,6 +3,7 @@ use super::reference::*;
 
 use super::prepare;
 use crate::{
+    graph::contract::Scratch,
     nodes::color::weighted_white_balance::{self, Prepared},
     profile::Profile,
     recipe::Key,
@@ -59,9 +60,14 @@ pub(crate) fn estimate(
                 neutral_key(p),
                 |original| {
                     let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
-                    let pixels =
-                        gpu.upload_sensor("Original layers for white balance", &original.pixels)?;
-                    weighted_white_balance::estimate(&gpu, &pixels, p, profile)
+                    gpu.profiled(profile, |gpu| {
+                        let pixels = Scratch::upload_sensor(
+                            gpu,
+                            "Original layers for white balance",
+                            &original.pixels,
+                        )?;
+                        weighted_white_balance::estimate(gpu, pixels.read(), p)
+                    })
                 },
             )?);
         }
@@ -121,16 +127,21 @@ fn gray_mean(
     profile: &mut Profile,
 ) -> Result<[f64; 3]> {
     let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
-    let pixels = gpu.upload_sensor("Original layers for gray-world statistics", &source.pixels)?;
-    weighted_white_balance::mean(
-        &gpu,
-        &pixels,
-        prepared.extent,
-        prepared.shields,
-        prepared.estimate_drift,
-        prepared.drift,
-        profile,
-    )
+    gpu.profiled(profile, |gpu| {
+        let pixels = Scratch::upload_sensor(
+            gpu,
+            "Original layers for gray-world statistics",
+            &source.pixels,
+        )?;
+        weighted_white_balance::mean(
+            gpu,
+            pixels.read(),
+            prepared.extent,
+            prepared.shields,
+            prepared.estimate_drift,
+            prepared.drift,
+        )
+    })
 }
 
 fn preparation(m: &Metadata) -> Result<Option<Prepared>> {

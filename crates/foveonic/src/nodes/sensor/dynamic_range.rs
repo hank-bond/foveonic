@@ -1,109 +1,106 @@
 //! Reconstructs near-saturated channels from GPU cell colors and ordered global color-ratio fits.
 
+use super::highlight_restoration::{Params, Ports};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::contract::{
+        Builder, Image, InitialContents::Zeroed, Mask, Out, ReadBinding, Run, Scratch, Slot,
+        Uniform,
     },
-    profile::Profile,
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
 
-pub(super) const CELL_SIDE: u32 = 16;
-const GRID_COMPONENTS: u64 = 4;
-const COEFFICIENT_WORDS: u64 = 8;
-const COEFFICIENT_BYTES: u64 = COEFFICIENT_WORDS * size_of::<f32>() as u64;
-
-/// Bytes of the color cells: one per 16 × 16 block when channels are extended,
-/// else one unused.
-fn grid_bytes([width, height]: [u32; 2], extend: bool) -> u64 {
-    let cells = if extend {
-        u64::from(width.div_ceil(CELL_SIDE)) * u64::from(height.div_ceil(CELL_SIDE))
-    } else {
-        1
-    };
-    cells * GRID_COMPONENTS * size_of::<f32>() as u64
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::dynamic_range);
 }
 
-/// The color cells and regression coefficients `prepare` allocates.
-pub(super) fn temporary_bytes(extent: [u32; 2], extend: bool) -> u64 {
-    grid_bytes(extent, extend) + COEFFICIENT_BYTES
+const CELL_SIDE: u32 = 16;
+const COEFFICIENT_WORDS: u32 = 8;
+
+pub(super) struct Recovery {
+    pub flags: Out<Ports, Mask>,
+    grid: Slot<Ports, [f32; 4]>,
+    coefficients: Slot<Ports, f32>,
+    fit: Option<[u32; 2]>,
 }
 
-/// Populate the shared directional-restoration work planes without reading image data on the host.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn prepare(
-    gpu: &Context,
-    input: &ReadGuard,
-    evidence: &ReadGuard,
-    unfiltered: &ReadGuard,
-    params: &ReadGuard,
-    matrix: &ReadGuard,
-    work: &mut ReadGuard,
-    green_mask: &mut ReadGuard,
-    extent: [u32; 2],
-    extend: bool,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = extent;
-    let mut grid = gpu.storage("Highlight color cells", grid_bytes(extent, extend))?;
-    let mut coefficients = gpu.storage("Highlight color regressions", COEFFICIENT_BYTES)?;
-    let mut recovery = gpu.storage(
-        "Highlight recovery channel flags",
-        super::byte_mask::bytes(extent),
-    )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 4);
-    gpu.dispatch(
-        Kernel::DynamicRangePrepare,
-        &mut [
-            (0, Read(input)),
-            (1, Read(params)),
-            (3, Write(work.write())),
-            (5, Write(green_mask.write())),
-            (8, Read(evidence)),
-            (10, Read(unfiltered)),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    if extend {
-        gpu.dispatch(
-            Kernel::DynamicRangeCells,
-            &mut [(1, Read(params)), (3, Read(work)), (4, Write(grid.write()))],
-            [
-                width.div_ceil(CELL_SIDE).div_ceil(8),
-                height.div_ceil(CELL_SIDE).div_ceil(8),
-            ],
-            &mut trace,
-        );
-        // These small ordered passes preserve which original cells contribute to the fit.
-        gpu.dispatch(
-            Kernel::DynamicRangeFit,
-            &mut [
-                (1, Read(params)),
-                (4, Write(grid.write())),
-                (7, Write(coefficients.write())),
-            ],
-            [1, 1],
-            &mut trace,
-        );
+impl Recovery {
+    pub(super) fn declare(
+        b: &mut Builder<Ports>,
+        flags: Out<Ports, Mask>,
+        extent: [u32; 2],
+        extend: bool,
+    ) -> Self {
+        let fit = extend.then(|| extent.map(|n| n.div_ceil(CELL_SIDE)));
+        Self {
+            flags,
+            // The apply shader still binds a cell when channel extension is off.
+            grid: b.plane(
+                "Highlight color cells",
+                Zeroed,
+                Fixed(fit.unwrap_or([1, 1])),
+            ),
+            coefficients: b.plane(
+                "Highlight color regressions",
+                Zeroed,
+                Fixed([COEFFICIENT_WORDS, 1]),
+            ),
+            fit,
+        }
     }
-    gpu.dispatch(
-        Kernel::DynamicRangeApply,
-        &mut [
-            (1, Read(params)),
-            (2, Read(matrix)),
-            (3, Write(work.write())),
-            (4, Read(&grid)),
-            (6, Write(recovery.write())),
-            (7, Read(&coefficients)),
-            (0, Read(input)),
-            (8, Read(evidence)),
-            (10, Read(unfiltered)),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(recovery)
+
+    /// Populate the shared directional-restoration work planes without reading image data on the host.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare(
+        self,
+        ctx: &mut Run<Ports>,
+        pixels: ReadBinding<'_, f32>,
+        evidence: ReadBinding<'_, f32>,
+        unfiltered: ReadBinding<'_, f32>,
+        p: &Uniform<Params>,
+        matrix: ReadBinding<'_, [f32; 2]>,
+        work: &mut Scratch<f32>,
+        green_mask: &mut Image<Mask>,
+    ) -> Result<Image<Mask>> {
+        let mut grid = ctx.acquire(self.grid)?;
+        let mut coefficients = ctx.acquire(self.coefficients)?;
+        let mut recovery = ctx.zeroed(self.flags, "Highlight recovery channel flags")?;
+        shader::DynamicRangePrepare {
+            pixels,
+            p,
+            work: work.write(),
+            green_mask: green_mask.binding(),
+            evidence,
+            unfiltered,
+        }
+        .dispatch(ctx);
+        if let Some(extent) = self.fit {
+            shader::DynamicRangeCells {
+                p,
+                work: work.read(),
+                grid: grid.write(),
+            }
+            .dispatch_over(ctx.gpu, extent);
+            shader::DynamicRangeFit {
+                p,
+                grid: grid.write(),
+                coefficients: coefficients.write(),
+            }
+            .dispatch_groups(ctx.gpu, [1, 1]);
+        }
+        shader::DynamicRangeApply {
+            pixels,
+            p,
+            matrix,
+            work: work.write(),
+            grid: grid.read(),
+            recovery_mask: recovery.binding(),
+            coefficients: coefficients.read(),
+            evidence,
+            unfiltered,
+        }
+        .dispatch(ctx);
+        Ok(recovery)
+    }
 }

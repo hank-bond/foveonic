@@ -3,10 +3,12 @@
 use super::super::{requested, BuiltRecipe};
 use super::technical::Prepared;
 use crate::{
-    graph::Operation,
     image::ColorSpace,
     interactive::Execution,
-    nodes::monochrome::{Prepared as MonoPrepared, Stage},
+    nodes::{
+        finish::sharpen,
+        monochrome::{texture, Prepared as MonoPrepared, Stage},
+    },
     profile::Profile,
     render::Settings,
     source::{Metadata, Result},
@@ -32,72 +34,27 @@ pub(super) fn build(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
     grid: Option<&super::preview::Grid>,
-    rows: Option<crate::nodes::sensor::banding::Description>,
-    speckles: Option<super::native_layers::Speckles>,
+    space: ColorSpace,
     region: Option<&super::region::Prepared>,
 ) -> Result<Prepared> {
-    let space = ColorSpace::from_metadata(metadata)?;
-    if let Some(speckles) = speckles {
-        recipe.final_id = speckles.append(&mut recipe.graph, recipe.final_id, grid)?;
-        execution.check()?;
-        if requested(&recipe.graph, names) {
-            return Ok(Prepared::Requested(recipe));
-        }
-    }
-    if settings.directional_banding_selected() {
-        let params = profile.measure("prepare monochrome bands", || {
-            let params = crate::noise::prepare(
-                metadata,
-                &settings.white_balance,
-                settings.sensor_noise_controls(),
-            )?;
-            let params = match grid {
-                Some(grid) => grid.noise(params)?,
-                None => params,
-            };
-            crate::noise::banding_parameters(
-                metadata,
-                params,
-                settings.merrill_banding,
-                grid.map(|grid| grid.grid),
-            )
-        })?;
-        let bands = super::reconstruction::append_banding(
-            &mut recipe.graph,
-            recipe.final_id,
-            Arc::new(params),
-        )?;
-        // Project the shared band estimates back onto the monochrome working layers.
-        recipe.final_id = recipe.graph.named_output(bands, "column.layers")?;
-        execution.check()?;
-        if requested(&recipe.graph, names) {
-            return Ok(Prepared::Requested(recipe));
-        }
-    }
-    if let Some(rows) = rows {
-        recipe.final_id = recipe.graph.add(
-            Operation::Banding(rows.on_grid(grid.map(|grid| grid.grid))),
-            &[recipe.final_id],
-        )?;
-        execution.check()?;
-        if requested(&recipe.graph, names) {
-            return Ok(Prepared::Requested(recipe));
-        }
-    }
     let mut prepared = Arc::new(profile.measure("prepare monochrome", || {
         MonoPrepared::new(metadata, &settings.white_balance, guide_controls(settings))?
             .on_grid(grid.map(|g| g.grid))
     })?);
     macro_rules! node {
-        ($stage:expr, $inputs:expr) => {{
-            let id = recipe.graph.add(
-                Operation::Monochrome {
-                    stage: $stage,
-                    prepared: prepared.clone(),
-                    space,
-                },
-                $inputs,
-            )?;
+        ($stage:expr, &[$input:expr $(, $neighbors:expr)?]) => {{
+            let pass = crate::nodes::monochrome::Pass {
+                stage: $stage,
+                prepared: prepared.clone(),
+                space,
+            };
+            let node = recipe.graph.connect(pass, "", |p| {
+                Ok([
+                    p.input.from($input),
+                    $(p.neighbors.as_ref().ok_or("missing monochrome neighbor port")?.from($neighbors),)?
+                ])
+            })?;
+            let id = node.id(&node.ports.output)?.index();
             execution.check()?;
             if requested(&recipe.graph, names) {
                 return Ok(Prepared::Requested(recipe));
@@ -113,7 +70,7 @@ pub(super) fn build(
         mix
     };
     let (mono, neighbors) =
-        if settings.parameters.processing_sections.noise && prepared.params.filter[1] > 0. {
+        if settings.parameters.processing_sections.noise && prepared.params.filter_values[1] > 0. {
             let filtered = node!(Stage::Histogram(None), &[column, directional]);
             (filtered, filtered)
         } else {
@@ -128,18 +85,7 @@ pub(super) fn build(
             if patch {
                 recipe.graph.retain_for_session(input);
             }
-            recipe.graph.add(
-                Operation::ImageRegion {
-                    prepared: crate::nodes::finish::image_region::Prepared::new(
-                        source,
-                        region.physical,
-                        1,
-                    )?,
-                    data: crate::graph::DataType::Monochrome,
-                    output,
-                },
-                &[input],
-            )
+            super::super::extract_region(&mut recipe.graph, input, source, region.physical, output)
         };
         let local_mono = extract(mono, "region.mono")?;
         let local_neighbors = if mono == neighbors {
@@ -174,14 +120,16 @@ pub(super) fn build(
     } else {
         mono
     };
-    if let Some(texture) = settings.monochrome.detail() {
-        corrected = recipe.graph.add(
-            Operation::MonoTexture {
-                controls: texture,
+    if settings.monochrome.detail_enabled {
+        let node = recipe.graph.connect(
+            texture::Prepared {
+                controls: settings.monochrome.texture,
                 scale: settings.parameters.working_scale.factor(),
             },
-            &[corrected],
+            "",
+            |p| Ok([p.image.input().from(corrected)]),
         )?;
+        corrected = node.id(node.ports.image.output())?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(Prepared::Requested(recipe));
@@ -189,13 +137,16 @@ pub(super) fn build(
     }
     let signal = node!(Stage::Signal, &[corrected]);
     let mut linear = node!(Stage::Expand, &[corrected]);
-    if settings.sharpen_selected() {
+    if settings.native_sharpening_enabled() {
         let amount = profile.measure("prepare sharpening amount", || {
             super::applied_sharpen_amount(settings, metadata)
         })?;
-        linear = recipe
+        let node = recipe
             .graph
-            .add(Operation::MonoSharpen { amount, space }, &[linear, signal])?;
+            .connect(sharpen::Monochrome { space, amount }, "", |p| {
+                Ok([p.rgb.input().from(linear), p.detail.from(signal)])
+            })?;
+        linear = node.id(node.ports.rgb.output())?.index();
         execution.check()?;
     }
     recipe.final_id = linear;
@@ -205,9 +156,5 @@ pub(super) fn build(
     if requested(&recipe.graph, names) {
         return Ok(Prepared::Requested(recipe));
     }
-    Ok(Prepared::Linear(
-        recipe,
-        super::dng_base::unselected_mode(),
-        None,
-    ))
+    Ok(Prepared::Linear(recipe, super::dng_base::unselected_mode()))
 }

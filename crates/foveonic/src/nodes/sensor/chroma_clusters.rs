@@ -1,13 +1,27 @@
 //! Repairs ordered RGB clusters by matching nearby valid three-by-three templates.
+
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{Builder, Image, PreparedNode, Rewrite, Run, Sensor, TableSlot, UniformSlot},
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+
+mod shader {
+    use super::{Params, Region};
+    crate::gpu::bindings!(sensor::chroma_clusters);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    extent: [u32; 2],
+    count: u32,
+    first: u32,
+}
+
 // Bounds and minimum search margin used by the reference template matcher.
 const MAX_CLUSTER_DIMENSION: u32 = 25;
 const MAX_SEARCH_PIXELS: u32 = 10000;
@@ -29,10 +43,9 @@ struct Region {
     ranges: [u32; 4],
     weights: [u32; 4],
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, NodeParameters)]
 pub struct Prepared {
     extent: [u32; 2],
-    // Shared tables are fingerprinted once. Each edit asks for the key again.
     regions: Shared<Region>,
     batches: Shared<[u32; 2]>,
     points: Shared<[u32; 2]>,
@@ -83,6 +96,9 @@ impl Prepared {
             let h = bottom - top + 1;
             if w * h > MAX_SEARCH_PIXELS {
                 return Err("unsupported chroma cluster search region".into());
+            }
+            if c.points.is_empty() {
+                continue;
             }
             let mut weights = vec![ALL_CHANNELS; (w * h) as usize];
             for [dy, dx, bits] in &c.points {
@@ -146,6 +162,11 @@ impl Prepared {
             });
             weight_table.extend(weights);
         }
+        // GPU bindings need storage even when all candidate counts are zero.
+        // Keep the ranges empty so the kernel uses its no-match fallback.
+        if !regions.is_empty() && candidates.is_empty() {
+            candidates.push([0, 0]);
+        }
         // Search regions read only their own rectangles. Disjoint rectangles
         // can run together, while intersections retain catalogue order.
         let mut levels: Vec<Vec<Region>> = Vec::new();
@@ -163,9 +184,13 @@ impl Prepared {
             }
             levels[level].push(region);
         }
+        // One uniform per dispatch. Split levels at WebGPU’s portable limit.
+        let limit = wgpu::Limits::default().max_compute_workgroups_per_dimension as usize;
         for level in levels {
-            batches.push([u32::try_from(regions.len())?, u32::try_from(level.len())?]);
-            regions.extend(level);
+            for batch in level.chunks(limit) {
+                batches.push([u32::try_from(regions.len())?, u32::try_from(batch.len())?]);
+                regions.extend_from_slice(batch);
+            }
         }
         Ok(Self {
             extent,
@@ -176,79 +201,87 @@ impl Prepared {
             weights: weight_table.into(),
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        self.extent
-    }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.extent)
-            .join(self.regions.key())
-            .join(self.batches.key())
-            .join(self.points.key())
-            .join(self.candidates.key())
-            .join(self.weights.key())
-    }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.regions.account(retained);
-        self.batches.account(retained);
-        self.points.account(retained);
-        self.candidates.account(retained);
-        self.weights.account(retained);
+    pub(crate) fn is_identity(&self) -> bool {
+        self.regions.is_empty()
     }
 }
+
 fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let cells = u64::from(w) * u64::from(h);
-    if input.size() != cells * 12 {
-        return Err("chroma cluster input geometry mismatch".into());
+pub(crate) struct Ports {
+    pub rgb: Rewrite<Self, Sensor>,
+    work: Option<Work>,
+}
+
+struct Work {
+    regions: TableSlot<Ports, Region>,
+    points: TableSlot<Ports, [u32; 2]>,
+    candidates: TableSlot<Ports, [u32; 2]>,
+    weights: TableSlot<Ports, u32>,
+    batches: Vec<UniformSlot<Ports, Params>>,
+}
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+
+    fn node_label(&self) -> &'static str {
+        "repair ordered RGB defect clusters"
     }
-    if prepared.regions.is_empty() {
-        return Ok(input);
-    }
-    let mut output = gpu.own_or_copy(input, "Ordered chroma clusters")?;
-    let regions = gpu.upload("Cluster regions", &prepared.regions)?;
-    let points = gpu.upload("Cluster target order", &prepared.points)?;
-    let candidates = gpu.upload("Cluster candidates", &prepared.candidates)?;
-    let weights = gpu.upload("Cluster initial weights", &prepared.weights)?;
-    let mut scratch = gpu.storage("Cluster mutable weights", weights.size())?;
-    gpu.copy(&weights, scratch.write(), weights.size());
-    let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
-    let dispatch_count: u32 = prepared
-        .batches
-        .iter()
-        .map(|b| b[1].div_ceil(maximum_groups))
-        .sum();
-    let mut trace = gpu.trace(profile.mode.gpu(), dispatch_count);
-    for &[start, count] in prepared.batches.iter() {
-        for offset in (0..count).step_by(maximum_groups as usize) {
-            let count = (count - offset).min(maximum_groups);
-            let p = gpu.uniform(&[w, h, count, start + offset])?;
-            gpu.dispatch(
-                Kernel::ChromaClusters,
-                &mut [
-                    (0, Write(output.write())),
-                    (1, Read(&p)),
-                    (2, Read(&regions)),
-                    (3, Read(&points)),
-                    (4, Read(&candidates)),
-                    (5, Write(scratch.write())),
-                ],
-                [count, 1],
-                &mut trace,
-            );
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        builder.require_extent(self.extent);
+        Ports {
+            rgb: builder.rewrite(
+                "chroma-clusters.rgb",
+                Sensor,
+                foveonic_engine::Geometry::Fixed(self.extent),
+                SupportRule::Global,
+                Window::Whole,
+            ),
+            work: (!self.is_identity()).then(|| Work {
+                regions: builder.table_slot("Cluster regions", self.regions.len()),
+                points: builder.table_slot("Cluster target order", self.points.len()),
+                candidates: builder.table_slot("Cluster candidates", self.candidates.len()),
+                weights: builder.table_slot("Cluster mutable weights", self.weights.len()),
+                batches: builder.uniforms(self.batches.len()),
+            }),
         }
     }
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let Some(work) = ports.work else {
+            return ctx.forward(ports.rgb);
+        };
+        let mut output = ctx.rewrite(ports.rgb)?;
+        let regions = ctx.upload_declared(work.regions, &self.regions)?;
+        let points = ctx.upload_declared(work.points, &self.points)?;
+        let candidates = ctx.upload_declared(work.candidates, &self.candidates)?;
+        let mut weights = ctx.upload_scratch(work.weights, &self.weights)?;
+        // One workgroup searches all candidates in a region.
+        for (&[first, count], slot) in self.batches.iter().zip(work.batches) {
+            let params = Params {
+                extent: self.extent,
+                count,
+                first,
+            };
+            shader::ChromaClusters {
+                pixels: output.binding(),
+                p: &ctx.upload_uniform(slot, &params)?,
+                regions: regions.binding(),
+                points: points.binding(),
+                candidates: candidates.binding(),
+                weights: weights.write(),
+            }
+            .dispatch_groups(ctx.gpu, [count, 1]);
+        }
+        Ok(output)
+    }
 }
+
 #[cfg(test)]
 #[path = "chroma_clusters_test.rs"]
 mod tests;

@@ -1,14 +1,21 @@
 //! Resizes interleaved phase gain maps and corrects blue samples below a supplied threshold.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::{Axis, Params};
+    crate::gpu::bindings!(sensor::phase_gain);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -24,7 +31,13 @@ struct Axis {
     weight: [f32; 2],
 }
 
-#[derive(Clone, Debug)]
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+#[derive(Clone, Debug, NodeParameters)]
 pub struct Prepared {
     params: Params,
     map: Shared<f32>,
@@ -64,16 +77,6 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
-
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params)
-            .join(self.map.key())
-            .join(self.axes.key())
-    }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.map.account(retained);
-        self.axes.account(retained);
-    }
 }
 
 /// The reference's zero-support triangular resize has exactly two candidate taps,
@@ -110,35 +113,50 @@ fn axis(source: u32, destination: u32) -> Vec<Axis> {
         .collect()
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    if input.size() != u64::from(width) * u64::from(height) * 4 {
-        return Err("phase gain input does not match its extent".into());
+pub(crate) struct Ports {
+    pub input: In<Self, CorrectedSensorBlue>,
+    pub output: Out<Self, CorrectedSensorBlue>,
+    params: UniformSlot<Self, Params>,
+    map: TableSlot<Self, f32>,
+    axes: TableSlot<Self, Axis>,
+}
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<CorrectedSensorBlue>;
+
+    fn node_label(&self) -> &'static str {
+        "apply sensor phase gain maps"
     }
-    let mut output = gpu.storage("Phase gain corrected blue", input.size())?;
-    let uniform = gpu.uniform(&prepared.params)?;
-    let map = gpu.upload("Phase gain map", &prepared.map)?;
-    let axes = gpu.upload("Phase gain resize axes", &prepared.axes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::PhaseGain,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&map)),
-            (3, Read(&axes)),
-            (4, Write(output.write())),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        Ports {
+            input: b.input(CorrectedSensorBlue, SupportRule::Pointwise, Window::Whole),
+            output: b.output("phase-gain.blue", CorrectedSensorBlue, Inherited),
+            params: b.uniform(),
+            map: b.table_slot("Phase gain map", self.map.len()),
+            axes: b.table_slot("Phase gain resize axes", self.axes.len()),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let mut output = ctx.zeroed(ports.output, "Phase gain corrected blue")?;
+        let uniform = ctx.upload_uniform(ports.params, &self.params)?;
+        let map = ctx.upload_declared(ports.map, &self.map)?;
+        let axes = ctx.upload_declared(ports.axes, &self.axes)?;
+        shader::PhaseGain {
+            source: input.binding(),
+            params: &uniform,
+            gain_map: map.binding(),
+            axes: axes.binding(),
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

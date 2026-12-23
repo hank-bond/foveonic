@@ -2,6 +2,10 @@
 
 use crate::{
     gpu::{Context, ReadGuard},
+    graph::{
+        contract::{Builder, Image, In, Kind, NodeIdentity, Out, PreparedNode, Run},
+        DataType, SupportRule, Window as InputWindow,
+    },
     recipe::Key,
     source::Result,
 };
@@ -12,6 +16,7 @@ pub struct Prepared {
     rect: [u32; 4],
     layout: Layout,
 }
+
 /// How the source stores a pixel.
 #[derive(Clone, Copy, Debug)]
 enum Layout {
@@ -20,13 +25,26 @@ enum Layout {
     /// One byte of a byte mask (`byte_mask.rs`).
     ByteMask,
 }
+
 impl Prepared {
-    pub(crate) fn new(source: [u32; 2], rect: [u32; 4], components: u32) -> Result<Self> {
+    pub(super) fn rgb(source: [u32; 2], rect: [u32; 4]) -> Result<Self> {
+        Self::new(source, rect, Layout::Floats(3))
+    }
+
+    fn new(source: [u32; 2], rect: [u32; 4], layout: Layout) -> Result<Self> {
+        let components = match layout {
+            Layout::Floats(components) => components,
+            Layout::ByteMask => {
+                if !rect[0].is_multiple_of(crate::nodes::sensor::byte_mask::PIXELS_PER_WORD) {
+                    return Err("byte mask region must start on a word".into());
+                }
+                1
+            }
+        };
         if rect[0] >= rect[2]
             || rect[1] >= rect[3]
             || rect[2] > source[0]
             || rect[3] > source[1]
-            || ![1, 3].contains(&components)
             || u64::from(source[0]) * u64::from(source[1])
                 > u64::from(u32::MAX) / u64::from(components)
         {
@@ -35,33 +53,15 @@ impl Prepared {
         Ok(Self {
             source,
             rect,
-            layout: Layout::Floats(components),
+            layout,
         })
-    }
-    /// A region of a byte mask. Rows are copied as whole words, so the region
-    /// starts on a word.
-    pub(crate) fn byte_mask(source: [u32; 2], rect: [u32; 4]) -> Result<Self> {
-        if !rect[0].is_multiple_of(crate::nodes::sensor::byte_mask::PIXELS_PER_WORD) {
-            return Err("byte mask region must start on a word".into());
-        }
-        Ok(Self {
-            layout: Layout::ByteMask,
-            ..Self::new(source, rect, 1)?
-        })
-    }
-    pub(crate) fn input_bounds(&self, output: Option<[u32; 4]>) -> Result<[u32; 4]> {
-        let bounds = output.unwrap_or([0, 0, self.extent()[0], self.extent()[1]]);
-        if bounds[0] >= bounds[2]
-            || bounds[1] >= bounds[3]
-            || bounds[2] > self.extent()[0]
-            || bounds[3] > self.extent()[1]
-        {
-            return Err("requested numerical region exceeds its output".into());
-        }
-        Ok(std::array::from_fn(|i| bounds[i] + self.rect[i % 2]))
     }
 
-    pub(crate) fn with_input_bounds(self, bounds: [u32; 4]) -> Result<Self> {
+    pub(crate) fn input_bounds(&self) -> [u32; 4] {
+        self.rect
+    }
+
+    fn with_input_bounds(self, bounds: [u32; 4]) -> Result<Self> {
         if bounds[0] > self.rect[0]
             || bounds[1] > self.rect[1]
             || bounds[2] < self.rect[2]
@@ -71,16 +71,14 @@ impl Prepared {
         }
         let source = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
         let rect = std::array::from_fn(|i| self.rect[i] - bounds[i % 2]);
-        match self.layout {
-            Layout::Floats(components) => Self::new(source, rect, components),
-            Layout::ByteMask => Self::byte_mask(source, rect),
-        }
+        Self::new(source, rect, self.layout)
     }
 
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.rect[2] - self.rect[0], self.rect[3] - self.rect[1]]
     }
-    pub(crate) fn key(&self) -> Key {
+
+    fn key(&self) -> Key {
         let key = Key::pod(&self.source).with(&self.rect);
         match self.layout {
             Layout::Floats(components) => key.with(&components),
@@ -88,6 +86,104 @@ impl Prepared {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct Samples(DataType);
+
+impl Kind for Samples {
+    // The copy engine moves words without interpreting the samples.
+    type Element = u32;
+
+    fn data(self) -> DataType {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Region {
+    crop: Prepared,
+    samples: Samples,
+    output: &'static str,
+}
+
+impl Region {
+    pub(crate) fn new(
+        data: DataType,
+        source: [u32; 2],
+        rect: [u32; 4],
+        output: &'static str,
+    ) -> Result<Self> {
+        use crate::image::Layout::{Rgb32Float, Scalar32Float};
+        let layout = match data.image_description(source).map(|d| d.layout) {
+            Some(Rgb32Float) => Layout::Floats(3),
+            Some(Scalar32Float) => Layout::Floats(1),
+            None if data == DataType::HighlightMask => Layout::ByteMask,
+            _ => return Err("a numerical region requires a float image or packed mask".into()),
+        };
+        Ok(Self {
+            samples: Samples(data),
+            crop: Prepared::new(source, rect, layout)?,
+            output,
+        })
+    }
+
+    pub(crate) fn rebase(&mut self, bounds: [u32; 4]) -> Result<()> {
+        self.crop = self.crop.with_input_bounds(bounds)?;
+        Ok(())
+    }
+}
+
+impl NodeIdentity for Region {
+    fn node_key(&self, _: &str) -> Key {
+        self.crop
+            .key()
+            .slice(format!("{:?}", self.samples.0).as_bytes())
+            .slice(self.output.as_bytes())
+    }
+
+    fn account_node(&self, _: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        Some(())
+    }
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Samples>,
+    pub output: Out<Self, Samples>,
+}
+
+impl PreparedNode for Region {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Samples>;
+
+    fn node_label(&self) -> &'static str {
+        "copy numerical viewport region"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.crop.source);
+        Ports {
+            input: b.input(
+                self.samples,
+                SupportRule::Fixed(self.crop.rect),
+                InputWindow::Reads,
+            ),
+            output: b.output(
+                self.output,
+                self.samples,
+                foveonic_engine::Geometry::Fixed(self.crop.extent()),
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let mut output = ctx.output(ports.output)?;
+        self.crop.copy(ctx.gpu, input.buffer(), output.write());
+        Ok(output)
+    }
+}
+
 /// A compact RGB result keeps its bounds in the unchanged input image domain.
 /// Input and output bounds are separate so a retained broad input remains usable.
 #[derive(Clone, Copy, Debug, Default)]
@@ -101,6 +197,23 @@ impl Window {
             Some(bounds) => key.with(&bounds),
             None => key,
         }
+    }
+
+    pub(crate) fn geometry(self) -> foveonic_engine::Geometry {
+        use foveonic_engine::Geometry::{Fixed, Inherited};
+        self.output
+            .map_or(Inherited, |[l, t, r, b]| Fixed([r - l, b - t]))
+    }
+
+    pub(crate) fn map_view(
+        self,
+        extent: [u32; 2],
+        view: Option<crate::image::View>,
+    ) -> Result<Option<crate::image::View>> {
+        Ok(match self.crop(extent)? {
+            Some(crop) => view.map(|view| map_view(view, crop.input_bounds())),
+            None => view,
+        })
     }
 
     pub(crate) fn crop(self, extent: [u32; 2]) -> Result<Option<Prepared>> {
@@ -120,7 +233,7 @@ impl Window {
         if output == input {
             return Ok(None);
         }
-        Prepared::new(extent, std::array::from_fn(|i| output[i] - input[i % 2]), 3).map(Some)
+        Prepared::rgb(extent, std::array::from_fn(|i| output[i] - input[i % 2])).map(Some)
     }
 }
 
@@ -155,42 +268,57 @@ pub(crate) fn map_view(mut view: crate::image::View, bounds: [u32; 4]) -> crate:
     view
 }
 
+#[cfg(test)]
 pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
-    use crate::nodes::sensor::byte_mask;
-    let [width, height] = prepared.extent();
-    // Row strides and the region's first byte in a source row.
-    let (source_row, row_bytes, left) = match prepared.layout {
-        Layout::Floats(components) => {
-            let pixel_bytes = u64::from(components) * std::mem::size_of::<f32>() as u64;
-            (
-                u64::from(prepared.source[0]) * pixel_bytes,
-                u64::from(width) * pixel_bytes,
-                u64::from(prepared.rect[0]) * pixel_bytes,
-            )
-        }
-        Layout::ByteMask => (
-            byte_mask::row_bytes(prepared.source[0]),
-            byte_mask::row_bytes(width),
-            u64::from(prepared.rect[0]),
-        ),
-    };
-    if input.size() != source_row * u64::from(prepared.source[1]) {
+    if input.size() != prepared.bytes(prepared.source) {
         return Err("numerical region input geometry mismatch".into());
     }
-    let mut output =
-        gpu.output_storage("Regional numerical signal", row_bytes * u64::from(height))?;
-    gpu.copy_ranges(
-        input,
-        output.write(),
-        (0..height).map(|y| {
-            [
-                u64::from(y + prepared.rect[1]) * source_row + left,
-                u64::from(y) * row_bytes,
-                row_bytes,
-            ]
-        }),
-    );
+    let mut output = gpu.output_storage(
+        "Regional numerical signal",
+        prepared.bytes(prepared.extent()),
+    )?;
+    prepared.copy(gpu, input, output.write());
     Ok(output)
+}
+
+impl Prepared {
+    fn row_bytes(&self, width: u32) -> u64 {
+        match self.layout {
+            Layout::Floats(components) => {
+                u64::from(width) * u64::from(components) * size_of::<f32>() as u64
+            }
+            Layout::ByteMask => crate::nodes::sensor::byte_mask::row_bytes(width),
+        }
+    }
+
+    #[cfg(test)]
+    fn bytes(&self, [width, height]: [u32; 2]) -> u64 {
+        self.row_bytes(width) * u64::from(height)
+    }
+
+    pub(super) fn copy(
+        &self,
+        gpu: &Context,
+        input: &ReadGuard,
+        output: crate::gpu::WriteGuard<'_>,
+    ) {
+        let [width, height] = self.extent();
+        let source_row = self.row_bytes(self.source[0]);
+        let row_bytes = self.row_bytes(width);
+        // Packed masks always start on a word, including after rebasing.
+        let left = self.row_bytes(self.rect[0]);
+        gpu.copy_ranges(
+            input,
+            output,
+            (0..height).map(|y| {
+                [
+                    u64::from(y + self.rect[1]) * source_row + left,
+                    u64::from(y) * row_bytes,
+                    row_bytes,
+                ]
+            }),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -205,7 +333,7 @@ mod tests {
         };
         let crop = window.crop([96, 80]).unwrap().unwrap();
         assert_eq!(crop.extent(), [79, 72]);
-        assert_eq!(crop.input_bounds(None).unwrap(), [7, 5, 86, 77]);
+        assert_eq!(crop.input_bounds(), [7, 5, 86, 77]);
         assert!(window.crop([100, 80]).is_err());
         assert!(Window {
             output: Some([90, 69, 182, 141]),
@@ -216,28 +344,63 @@ mod tests {
     }
 
     #[test]
-    fn extraction_maps_demands_and_rebases_against_a_broader_backing() {
-        let full = Prepared::new([300, 200], [100, 80, 180, 140], 3).unwrap();
-        assert_eq!(
-            full.input_bounds(Some([7, 5, 79, 59])).unwrap(),
-            [107, 85, 179, 139]
-        );
+    fn extraction_rebases_against_a_broader_backing() {
+        let full = Prepared::rgb([300, 200], [100, 80, 180, 140]).unwrap();
+        assert_eq!(full.input_bounds(), [100, 80, 180, 140]);
         let compact = full.with_input_bounds([96, 64, 192, 144]).unwrap();
-        assert_eq!(compact.input_bounds(None).unwrap(), [4, 16, 84, 76]);
+        assert_eq!(compact.input_bounds(), [4, 16, 84, 76]);
         assert!(full.with_input_bounds([101, 64, 192, 144]).is_err());
     }
 
     #[test]
     fn a_byte_mask_region_stays_a_byte_mask_when_rebased() {
-        let region = Prepared::byte_mask([64, 20], [8, 2, 40, 10]).unwrap();
-        let floats = Prepared::new([64, 20], [8, 2, 40, 10], 1).unwrap();
+        let region = Prepared::new([64, 20], [8, 2, 40, 10], Layout::ByteMask).unwrap();
+        let floats = Prepared::new([64, 20], [8, 2, 40, 10], Layout::Floats(1)).unwrap();
         assert_ne!(region.key(), floats.key());
         let rebased = region.with_input_bounds([4, 0, 48, 12]).unwrap();
         assert_eq!(
             rebased.key(),
-            Prepared::byte_mask([44, 12], [4, 2, 36, 10]).unwrap().key()
+            Prepared::new([44, 12], [4, 2, 36, 10], Layout::ByteMask)
+                .unwrap()
+                .key()
         );
         assert!(region.with_input_bounds([2, 0, 48, 12]).is_err());
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn offset_regions_preserve_rgb_and_scalar_sample_bits() {
+        let gpu = Context::test();
+        let source = [7, 5];
+        for (data, channels) in [(DataType::CorrectedSensorRgb, 3), (DataType::Monochrome, 1)] {
+            let words: Vec<u32> = (0..35 * channels).map(|i| 0x7fc0_0000 | i as u32).collect();
+            let input = gpu.upload("Distinct sample bits", &words).unwrap();
+            let region = Region::new(data, source, [2, 1, 6, 4], "test.region").unwrap();
+            let output = crate::graph::contract::run_for_test(
+                gpu.executor(),
+                "ImageRegion",
+                &region,
+                source,
+                &[&input],
+                &mut Default::default(),
+            )
+            .unwrap();
+            let expected: Vec<u32> = words
+                .chunks_exact(7 * channels)
+                .skip(1)
+                .take(3)
+                .flat_map(|row| &row[2 * channels..6 * channels])
+                .copied()
+                .collect();
+            assert_eq!(
+                output.buffer().size(),
+                (4 * 3 * channels * size_of::<u32>()) as u64
+            );
+            assert_eq!(
+                gpu.readback(output.buffer()).unwrap(),
+                bytemuck::cast_slice::<_, u8>(&expected)
+            );
+        }
     }
 
     #[test]
@@ -250,17 +413,26 @@ mod tests {
         let input = gpu
             .upload("Byte mask", &byte_mask::pack(&values, source))
             .unwrap();
-        let region = Prepared::byte_mask(source, [4, 1, 13, 4]).unwrap();
-        let output = apply(&gpu, &input, &region).unwrap();
+        let region =
+            Region::new(DataType::HighlightMask, source, [4, 1, 13, 4], "test.mask").unwrap();
+        let output = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "ImageRegion",
+            &region,
+            source,
+            &[&input],
+            &mut Default::default(),
+        )
+        .unwrap();
         let expected: Vec<u32> = (1..4)
             .flat_map(|y| (4..13).map(move |x| y * 13 + x))
             .map(|i| values[i as usize])
             .collect();
         assert_eq!(
-            byte_mask::unpack(&gpu.readback(&output).unwrap(), [9, 3]),
+            byte_mask::unpack(&gpu.readback(output.buffer()).unwrap(), [9, 3]),
             expected
         );
-        assert!(Prepared::byte_mask(source, [2, 1, 13, 4]).is_err());
+        assert!(Region::new(DataType::HighlightMask, source, [2, 1, 13, 4], "test.mask").is_err());
     }
 
     #[test]

@@ -28,7 +28,7 @@ fn wall_profile_keeps_original_output_without_timestamp_resolutions_or_historica
     assert!(profile
         .nodes
         .iter()
-        .all(|node| node.nested_gpu_start == node.nested_gpu_end));
+        .all(|node| node.gpu_start == node.gpu_end));
     assert!(profile
         .nodes
         .iter()
@@ -149,7 +149,7 @@ fn node_observations_distinguish_executed_cached_and_pruned_outputs() {
 
 #[test]
 #[ignore = "gpu originals"]
-fn gpu_profile_attaches_shared_passes_to_the_node_that_submitted_them() {
+fn gpu_profile_attaches_dispatches_to_the_node_that_submitted_them() {
     let directory = crate::test_originals();
     let source = Source::open(directory.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
@@ -173,14 +173,39 @@ fn gpu_profile_attaches_shared_passes_to_the_node_that_submitted_them() {
         .iter()
         .find(|node| node.operation == "Color" && node.executed)
         .unwrap();
-    let start = node.shared_gpu_start.unwrap();
-    let end = node.shared_gpu_end.unwrap();
+    let start = node.gpu_start;
+    let end = node.gpu_end;
     assert_eq!(end - start, 1);
-    assert_eq!(profile.gpu[start].stage, crate::gpu::Kernel::Color.label());
-    assert!(profile.nodes.iter().all(|node| node
-        .shared_gpu_start
-        .zip(node.shared_gpu_end)
-        .is_none_or(|(start, end)| start <= end && end <= profile.gpu.len())));
+    assert_eq!(
+        profile.gpu[start].stage,
+        crate::gpu::shader::color::matrix::MAIN.label()
+    );
+    for node in &profile.nodes {
+        assert!(node.gpu_start <= node.gpu_end && node.gpu_end <= profile.gpu.len());
+        assert_eq!(
+            (node.gpu_end - node.gpu_start) as u64,
+            node.activity.map_or(0, |a| a.dispatches),
+            "{}",
+            node.operation
+        );
+    }
+    assert!(profile.gpu.iter().all(|pass| pass.milliseconds.is_some()));
+    let mut combined = Profile::new(Mode::Gpu);
+    engine
+        .render(
+            &source,
+            &Settings::new("Sunlight", "Standard"),
+            &mut combined,
+        )
+        .unwrap();
+    let offset = combined.gpu.len();
+    let first_node = combined.nodes.len();
+    combined.append(profile);
+    let color = combined.nodes[first_node..]
+        .iter()
+        .find(|node| node.operation == "Color" && node.executed)
+        .unwrap();
+    assert_eq!(color.gpu_start..color.gpu_end, start + offset..end + offset);
 }
 
 #[test]
@@ -192,7 +217,7 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
     let engine = Engine::new().unwrap();
     let mut outputs = Vec::new();
     let mut activities = Vec::new();
-    for mode in [Mode::Off, Mode::Wall] {
+    for mode in [Mode::Off, Mode::Wall, Mode::Gpu] {
         let engine = engine.executor(crate::priority::Priority::Viewport);
         let mut session = crate::interactive::NativePhoto::new(source.clone());
         let mut settings = Settings::new("Sunlight", "Standard");
@@ -219,7 +244,8 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
             activity.dispatches,
             activity.submissions,
             activity.readbacks,
-            activity.timestamp_resolves,
+            activity.readback_bytes,
+            activity.device_copy_bytes,
         ));
         let crate::inspection::Content::Image(image) = artifacts.pop().unwrap().content else {
             panic!("image expected")
@@ -257,6 +283,8 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
     }
     assert_eq!(activities[0], activities[1]);
     assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0], outputs[2]);
+    assert_eq!(activities[0], activities[2]);
 }
 
 #[test]
@@ -362,4 +390,71 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
     let saved = recorder.stop_save(directory, serde_json::json!({"fixture":"blue-parking-sign.x3f","workload":"warm-exposure-to-detail"})).unwrap().recv().unwrap().unwrap();
     assert!(saved.trace_bytes > 0);
     assert_eq!(engine.readback_image(&image).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn recorded_color_field_batches_share_timings_with_the_headless_profile() {
+    use crate::diagnostics::{self, CaptureConfig, Recorder};
+    let path = crate::test_originals().join("sunlit-red-flower.x3f");
+    let source = Source::open(&path).unwrap();
+    let engine = Engine::new().unwrap();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.highlight_mode = crate::render::HighlightMode::ColorField;
+
+    let recorder = Recorder::new();
+    recorder
+        .start(CaptureConfig {
+            mode: Mode::Gpu,
+            ..Default::default()
+        })
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap();
+    let _context = diagnostics::enter(diagnostics::Context {
+        task: 7,
+        revision: 11,
+        photo: diagnostics::photo_id(&path),
+        purpose: "current",
+        node: None,
+    });
+    let mut profile = Profile::new(Mode::Gpu);
+    let before = engine.gpu_activity();
+    engine
+        .render_artifacts(&source, &settings, &["highlight.layers"], &mut profile)
+        .unwrap();
+    let activity = engine.gpu_activity().since(before);
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = std::env::var_os("FOVEONIC_BATCH_TRACE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| temporary.path().join("capture"));
+    let saved = recorder
+        .stop_save(
+            directory,
+            serde_json::json!({"fixture":"sunlit-red-flower.x3f","profile":profile.gpu}),
+        )
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert!(saved.trace_bytes > 0);
+    assert_eq!(profile.gpu.len() as u64, activity.dispatches);
+    assert!(profile.gpu.iter().any(|pass| pass.dispatch > 0));
+    assert!(profile.gpu.iter().all(|pass| pass.milliseconds.is_some()));
+    for batch in profile.gpu.chunk_by(|a, b| a.submission == b.submission) {
+        for (index, pass) in batch.iter().enumerate() {
+            assert_eq!(pass.dispatch, index);
+            assert!(pass.clock_id > 0 && pass.submission > 0);
+        }
+    }
+    assert_eq!(
+        profile
+            .nodes
+            .iter()
+            .filter_map(|node| node.activity)
+            .map(|a| a.timestamp_resolves)
+            .sum::<u64>(),
+        activity.timestamp_resolves
+    );
 }

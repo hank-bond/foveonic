@@ -428,36 +428,37 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: image.description.space.into(),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let signal = graph
         .add(
-            Operation::SharpSignal {
+            Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                 space: ColorSpace::Srgb,
                 scale: 1.,
-            },
+            }),
             &[input],
         )
         .unwrap();
     let color = graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 0.,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[input, signal],
         )
         .unwrap();
     let mono = graph
         .add(
-            Operation::MonoSharpen {
+            Operation::MonoSharpen(crate::nodes::finish::sharpen::Monochrome {
                 amount: 0.,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[input, signal],
         )
         .unwrap();

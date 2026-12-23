@@ -1,6 +1,11 @@
 //! Verifies tonal weights, restrained perceptual saturation, gamut bounds and signed GPU inputs.
 
 use super::*;
+use crate::graph::contract::run_for_test;
+use crate::{
+    gpu::{Context, ReadGuard},
+    profile::Profile,
+};
 
 #[test]
 fn grading_values_round_trip_and_validate_even_when_inactive() {
@@ -30,6 +35,30 @@ fn samples(gpu: &Context, image: &ReadGuard) -> Vec<f32> {
 }
 
 #[test]
+fn tonal_masks_depend_on_the_band_and_signal_but_not_grading() {
+    let grade = |pivot, saturation| {
+        Prepared::new(
+            ColorSpace::Srgb,
+            1.,
+            pivot,
+            Controls {
+                saturation,
+                ..Default::default()
+            },
+            false,
+        )
+    };
+    let keys = |grade: &Prepared| grade.masks().map(|mask| mask.parameter_key());
+    let neutral = grade(0., 0.);
+    let active = grade(0., 0.5);
+    assert_ne!(neutral.parameter_key(), active.parameter_key());
+    assert_eq!(keys(&neutral), keys(&active));
+    assert_ne!(keys(&active), keys(&grade(1., 0.5)));
+    let [shadows, midtones, highlights] = keys(&active);
+    assert!(shadows != midtones && midtones != highlights && shadows != highlights);
+}
+
+#[test]
 #[ignore = "gpu"]
 fn gpu_perceptual_grading_preserves_neutral_and_normalized_overlaps() {
     let gpu = Context::test();
@@ -44,20 +73,35 @@ fn gpu_perceptual_grading_preserves_neutral_and_normalized_overlaps() {
     let input = gpu
         .upload("perceptual ramp and signed headroom", &values)
         .unwrap();
-    let render = |c: Controls, mask: Option<u32>| {
-        let mut p = Params::new(extent, ColorSpace::Srgb, 1., 0.18_f32.log2(), c, false);
-        if let Some(band) = mask {
-            p = p.with_mask(band);
-        }
-        samples(
-            &gpu,
-            &apply(&gpu, &input, p, extent, &mut Profile::default()).unwrap(),
+    let grade = Prepared::new(
+        ColorSpace::Srgb,
+        1.,
+        0.18_f32.log2(),
+        Controls::default(),
+        false,
+    );
+    let output = run_for_test(
+        gpu.executor(),
+        "PerceptualGrade",
+        &grade,
+        extent,
+        &[&input],
+        &mut Profile::default(),
+    )
+    .unwrap();
+    assert_eq!(samples(&gpu, output.buffer()), values);
+    let masks = grade.masks().map(|mask| {
+        let output = run_for_test(
+            gpu.executor(),
+            "PerceptualMask",
+            &mask,
+            extent,
+            &[&input],
+            &mut Profile::default(),
         )
-    };
-    assert_eq!(render(Controls::default(), None), values);
-    let masks: Vec<_> = (0..3)
-        .map(|band| render(Controls::default(), Some(band)))
-        .collect();
+        .unwrap();
+        samples(&gpu, output.buffer())
+    });
     for pixel in 0..129 {
         let sum: f32 = masks.iter().map(|mask| mask[pixel]).sum();
         assert!((sum - 1.).abs() < 1e-6);
@@ -75,18 +119,12 @@ fn gpu_perceptual_monochrome_matches_color_editor_and_keeps_signed_values_finite
     let values = [0.3_f32, 0.12, 0.05].repeat(128);
     let input = gpu.upload("flat colorful patch", &values).unwrap();
     let render = |source: &ReadGuard, controls: Controls| {
-        apply(
-            &gpu,
-            source,
-            Params::new(
-                extent,
-                ColorSpace::Srgb,
-                1.,
-                0.18_f32.log2(),
-                controls,
-                false,
-            ),
+        run_for_test(
+            gpu.executor(),
+            "PerceptualGrade",
+            &Prepared::new(ColorSpace::Srgb, 1., 0.18_f32.log2(), controls, false),
             extent,
+            &[source],
             &mut Profile::default(),
         )
         .unwrap()
@@ -96,28 +134,21 @@ fn gpu_perceptual_monochrome_matches_color_editor_and_keeps_signed_values_finite
             saturation,
             ..Default::default()
         };
-        let graded = samples(&gpu, &render(&input, c));
+        let graded = samples(&gpu, render(&input, c).buffer());
         let mut editor = super::super::color_editor::Controls::default();
         editor.master.saturation = saturation;
-        let params = super::super::color_editor::Params::new(
+        let params =
+            super::super::color_editor::Prepared::new(editor, ColorSpace::Srgb, 1., 1., 1., false);
+        let edited = run_for_test(
+            gpu.executor(),
+            "LinearColorEditor",
+            &params,
             extent,
-            editor,
-            ColorSpace::Srgb,
-            1.,
-            1.,
-            1.,
-            false,
-        );
-        let edited = super::super::color_editor::apply(
-            &gpu,
-            &input,
-            &input,
-            params,
-            extent,
+            &[&input, &input],
             &mut Profile::default(),
         )
         .unwrap();
-        for (a, b) in graded.iter().zip(samples(&gpu, &edited)) {
+        for (a, b) in graded.iter().zip(samples(&gpu, edited.buffer())) {
             assert!((a - b).abs() < 2e-5, "grade {a} versus editor {b}");
         }
     }
@@ -132,7 +163,7 @@ fn gpu_perceptual_monochrome_matches_color_editor_and_keeps_signed_values_finite
             ..Default::default()
         },
     );
-    assert!(samples(&gpu, &result).iter().all(|v| v.is_finite()));
+    assert!(samples(&gpu, result.buffer()).iter().all(|v| v.is_finite()));
 }
 
 fn grade(gpu: &Context, values: &[f32], space: ColorSpace, white: f32, c: Controls) -> Vec<f32> {
@@ -151,15 +182,17 @@ fn grade_with_protection(
     let source = gpu.upload("saturation patches", values).unwrap();
     samples(
         gpu,
-        &apply(
-            gpu,
-            &source,
-            Params::new(extent, space, white, 0.18_f32.log2(), c, false)
+        run_for_test(
+            gpu.executor(),
+            "PerceptualGrade",
+            &Prepared::new(space, white, 0.18_f32.log2(), c, false)
                 .with_clipping_protection(prevent),
             extent,
+            &[&source],
             &mut Profile::default(),
         )
-        .unwrap(),
+        .unwrap()
+        .buffer(),
     )
 }
 
@@ -548,17 +581,17 @@ fn gpu_saturation_policy_is_shared_by_global_basic_and_advanced_ranges() {
                     );
                     let mut basic = color_editor::Controls::default();
                     basic.master.saturation = amount;
-                    let edited = color_editor::apply(
-                        &gpu,
-                        &input,
-                        &guide,
-                        color_editor::Params::new(extent, basic, space, white, white, 1., false)
+                    let edited = run_for_test(
+                        gpu.executor(),
+                        "LinearColorEditor",
+                        &color_editor::Prepared::new(basic, space, white, white, 1., false)
                             .with_clipping_protection(prevent),
                         extent,
+                        &[&input, &guide],
                         &mut Profile::default(),
                     )
                     .unwrap();
-                    for (a, b) in samples(&gpu, &edited).iter().zip(&expected) {
+                    for (a, b) in samples(&gpu, edited.buffer()).iter().zip(&expected) {
                         assert!(
                             (a - b).abs() / white < 3e-5,
                             "Basic/global mismatch {space:?} {amount} {prevent}: {a} versus {b}"
@@ -574,19 +607,21 @@ fn gpu_saturation_policy_is_shared_by_global_basic_and_advanced_ranges() {
                         ..Default::default()
                     });
                     for exposure in [-2., 0., 2.] {
-                        let edited = advanced_color::apply(
-                            &gpu,
-                            &input,
-                            &guide,
-                            advanced_color::Params::new(
-                                extent, advanced, space, white, white, exposure, false, None,
-                            )
-                            .with_clipping_protection(prevent),
+                        let edited = run_for_test(
+                            gpu.executor(),
+                            "AdvancedColor",
+                            &std::sync::Arc::new(
+                                advanced_color::Prepared::new(
+                                    advanced, space, white, white, exposure, false, None,
+                                )
+                                .with_clipping_protection(prevent),
+                            ),
                             extent,
+                            &[&input, &guide],
                             &mut Profile::default(),
                         )
                         .unwrap();
-                        for (a, b) in samples(&gpu, &edited).iter().zip(&expected) {
+                        for (a, b) in samples(&gpu, edited.buffer()).iter().zip(&expected) {
                             assert!((a - b).abs() / white < 3e-5, "Advanced/global mismatch {space:?} {amount} {prevent} EV{exposure}: {a} versus {b}");
                         }
                     }

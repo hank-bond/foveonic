@@ -1,31 +1,49 @@
 //! Maps signed linear codes into root space and extracts detail with a signed separable filter.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Detail, Image, In, InitialContents, LinearCodeRgb, Out, PreparedNode, Run,
+            SignedCodeRgb, Slot, TableSlot, UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 
-/// The detail signal is a separable five-tap filter (root_detail.wgsl).
-pub(crate) const SIGNAL_SUPPORT: u32 = 2;
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::root_detail);
+}
+
+/// A separable five-tap filter reads two samples on either side.
+const SIGNAL_SUPPORT: u32 = 2;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     /// Width, height, horizontal-first flag, reserved.
-    pub shape: [u32; 4],
+    shape: [u32; 4],
     /// Visible left/top inclusive and right/bottom exclusive sensor coordinates.
-    pub crop: [u32; 4],
+    crop: [u32; 4],
     /// Q12 center, first-neighbor and second-neighbor taps, then Q14 green weight.
-    pub filter: [i32; 4],
+    weights: [i32; 4],
 }
-#[derive(Clone)]
+
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+#[derive(NodeParameters, Clone)]
 pub struct Prepared {
-    pub params: Params,
-    pub tables: Vec<i32>,
+    params: Params,
+    tables: Shared<i32>,
 }
+
 impl Prepared {
     /// Buffers retain sensor geometry. Detail borders clamp to the visible crop.
     /// Scale is filter variance in working pixels squared, with native variance one.
@@ -65,9 +83,9 @@ impl Prepared {
             params: Params {
                 shape: [extent[0], extent[1], 0, 0],
                 crop,
-                filter: [4096 - 2 * (q1 + q2), q1, q2, (green_weight * 16384.) as i32],
+                weights: [4096 - 2 * (q1 + q2), q1, q2, (green_weight * 16384.) as i32],
             },
-            tables,
+            tables: tables.into(),
         })
     }
     /// Select horizontal then vertical rounding while retaining sensor coordinates.
@@ -76,66 +94,115 @@ impl Prepared {
         self.params.shape[2] = 1;
         self
     }
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.tables)
+    pub(crate) fn extent(&self) -> [u32; 2] {
+        [self.params.shape[0], self.params.shape[1]]
     }
 }
-pub(crate) struct Output {
-    pub rgb: ReadGuard,
-    pub detail: ReadGuard,
+
+pub(crate) struct Ports {
+    pub input: In<Self, LinearCodeRgb>,
+    pub rgb: Out<Self, SignedCodeRgb>,
+    pub detail: Out<Self, Detail>,
+    first_pass: Option<Slot<Self, f32>>,
+    params: UniformSlot<Self, Params>,
+    tables: TableSlot<Self, i32>,
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [w, h, _, _] = p.params.shape;
-    let pixels = u64::from(w) * u64::from(h);
-    let mut rgb = gpu.storage("Root-space signed RGB", pixels * 12)?;
-    let mut mono = gpu.storage("Root-space weighted mono", pixels * 4)?;
-    let mut vertical = gpu.storage("Signed detail first pass", pixels * 4)?;
-    let mut detail = gpu.storage("Signed detail", pixels * 4)?;
-    let uniform = gpu.uniform(&p.params)?;
-    let tables = gpu.upload("Root and green response tables", &p.tables)?;
-    let groups = [w.div_ceil(8), h.div_ceil(8)];
-    let mut trace = gpu.trace(profile.mode.gpu(), 3);
-    gpu.dispatch(
-        Kernel::CodeRoot,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&tables)),
-            (3, Write(rgb.write())),
-            (4, Write(mono.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::CodeDetailVertical,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&mono)),
-            (5, Write(vertical.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::CodeDetailHorizontal,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&mono)),
-            (5, Read(&vertical)),
-            (6, Write(detail.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(Output { rgb, detail })
+
+impl PreparedNode for Prepared {
+    fn node_label(&self) -> &'static str {
+        "submit root-space detail"
+    }
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = (Option<Image<SignedCodeRgb>>, Option<Image<Detail>>);
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let input = b.input(LinearCodeRgb, SupportRule::Pointwise, Window::Whole);
+        let rgb = b.output("root.rgb", SignedCodeRgb, Inherited);
+        let detail = b.output_with_support_rule(
+            "detail.signal",
+            Detail,
+            Inherited,
+            SupportRule::Halo {
+                radius: SIGNAL_SUPPORT,
+                alignment: 1,
+            },
+        );
+        Ports {
+            input,
+            rgb,
+            first_pass: b.needed(&detail).then(|| {
+                b.plane(
+                    "Signed detail first pass",
+                    InitialContents::Unspecified,
+                    Inherited,
+                )
+            }),
+            detail,
+            params: b.uniform(),
+            tables: b.table_slot("Root and green response tables", self.tables.len()),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let source = ctx.read(ports.input).binding();
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        let tables = &ctx.upload_declared(ports.tables, &self.tables)?;
+        let mut rgb = ctx
+            .needed(&ports.rgb)
+            .then(|| ctx.output(ports.rgb))
+            .transpose()?;
+        let Some(first_pass) = ports.first_pass else {
+            if let Some(rgb) = &mut rgb {
+                shader::RootRgb {
+                    source,
+                    params,
+                    tables,
+                    rgb: rgb.binding(),
+                }
+                .dispatch(ctx);
+            }
+            return Ok((rgb, None));
+        };
+
+        // The final pass replaces each mono sample once its neighbours are in first_pass.
+        let mut detail = ctx.output(ports.detail)?;
+        if let Some(rgb) = &mut rgb {
+            shader::RootMap {
+                source,
+                params,
+                tables,
+                rgb: rgb.binding(),
+                mono: detail.binding(),
+            }
+            .dispatch(ctx);
+        } else {
+            shader::RootMono {
+                source,
+                params,
+                tables,
+                mono: detail.binding(),
+            }
+            .dispatch(ctx);
+        }
+        let mut vertical = ctx.acquire(first_pass)?;
+        shader::DetailVertical {
+            params,
+            mono: detail.read(),
+            vertical: vertical.write(),
+        }
+        .dispatch(ctx);
+        shader::DetailHorizontal {
+            params,
+            mono: detail.binding(),
+            vertical: vertical.read(),
+        }
+        .dispatch(ctx);
+        Ok((rgb, Some(detail)))
+    }
 }
+
 #[cfg(test)]
 #[path = "root_detail_test.rs"]
 mod tests;

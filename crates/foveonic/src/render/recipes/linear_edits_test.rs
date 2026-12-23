@@ -131,15 +131,14 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             .unwrap();
             let mut artifacts = {
                 let input = crate::render::recipes::RecipeInput::Original(&source);
-                let plan = engine
-                    .plan_artifacts(
-                        &settings,
-                        input,
-                        &mut built,
-                        &["dehaze.analysis", "final"],
-                        &mut profile,
-                        &mut execution,
-                    )
+                let plan = crate::render::artifacts::ArtifactPlan::resolve(
+                    input.context().extent(),
+                    &mut built,
+                    &["dehaze.analysis", "final"],
+                    &settings,
+                )
+                .unwrap();
+                plan.plan_regions(&settings, input, &mut built, &mut profile, &mut execution)
                     .unwrap();
                 let values = engine
                     .run_graph(
@@ -1393,8 +1392,8 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         .nodes
                         .iter()
                         .find_map(|n| match &n.operation {
-                            Operation::AdaptiveTone { params, curve, .. } => {
-                                Some((*params, curve.clone()))
+                            Operation::AdaptiveTone(node) => {
+                                Some((node.params, node.curve.clone()))
                             }
                             _ => None,
                         })
@@ -1404,28 +1403,33 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         .nodes
                         .iter()
                         .find_map(|n| match &n.operation {
-                            Operation::AdaptiveToneFit { analysis, .. } => Some(*analysis),
+                            Operation::AdaptiveToneFit(node) => Some(node.analysis),
                             _ => None,
                         })
                         .unwrap();
                     let artifacts = {
                         let input = crate::render::recipes::RecipeInput::Original(&source);
-                        let plan = engine
-                            .plan_artifacts(
-                                &settings,
-                                input,
-                                &mut built,
-                                &[
-                                    "linear.edits-input",
-                                    "base-response.mask",
-                                    "base-response.analysis",
-                                    "base-response.analysis-mask",
-                                    "base-response.rgb",
-                                ],
-                                &mut profile,
-                                &mut execution,
-                            )
-                            .unwrap();
+                        let plan = crate::render::artifacts::ArtifactPlan::resolve(
+                            input.context().extent(),
+                            &mut built,
+                            &[
+                                "linear.edits-input",
+                                "base-response.mask",
+                                "base-response.analysis",
+                                "base-response.analysis-mask",
+                                "base-response.rgb",
+                            ],
+                            &settings,
+                        )
+                        .unwrap();
+                        plan.plan_regions(
+                            &settings,
+                            input,
+                            &mut built,
+                            &mut profile,
+                            &mut execution,
+                        )
+                        .unwrap();
                         let values = engine
                             .run_graph(
                                 input.context(),
@@ -1498,7 +1502,6 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         },
                         &curve,
                         analysis_params,
-                        &mut Profile::default(),
                     )
                     .unwrap();
                     let replay = apply_response(
@@ -1510,7 +1513,6 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         &fitted,
                         &curve,
                         params,
-                        &mut Profile::default(),
                     )
                     .unwrap();
                     assert!(
@@ -1856,4 +1858,33 @@ fn a_colour_guide_window_places_each_sample_on_a_turned_lattice() {
         );
         assert_eq!(super::grid_window(guide, [14, 9], main, main_extent), None);
     }
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn white_balance_inspection_requires_an_active_bias() {
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.working_scale = Scale::new(4).unwrap();
+    let inspect = |settings: &Settings| {
+        engine.render_artifacts(
+            &source,
+            settings,
+            &["white-balance.rgb", "linear.edits-input"],
+            &mut Profile::default(),
+        )
+    };
+    settings.white_balance_bias.warmth = 0.4;
+    let pixels = inspect(&settings)
+        .unwrap()
+        .into_iter()
+        .map(|artifact| {
+            let image = artifact.content.into_image().unwrap();
+            engine.readback_image(&image).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(pixels[0] == pixels[1]);
+    settings.white_balance_bias.warmth = 0.;
+    assert!(inspect(&settings).is_err());
 }

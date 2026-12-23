@@ -1,10 +1,9 @@
-//! Runs every family's linear RGB through shared edits, a requested resize and the family's camera response.
+//! Runs every family's linear RGB through shared edits and the family's camera response.
 
 use super::linear_edits::{self, Adaptive, Context};
 use super::{requested, BuiltRecipe, RecipeInput};
 use crate::{
     color_space::ColorSpace,
-    graph::Operation,
     interactive::Execution,
     nodes::finish::dehaze::Basis,
     profile::Profile,
@@ -38,14 +37,6 @@ pub(super) trait Response: Sized {
     ) -> Result<()>;
 }
 
-/// A reduced grid's whole cells resized to a size the request names.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Resize {
-    pub output: [u32; 2],
-    /// The native samples the cells cover.
-    pub window: [u32; 4],
-}
-
 /// A family's image at the shared RGB boundary and what the shared edits need from it.
 pub(super) struct Handover<R> {
     /// Linear RGB holding real image only, with the photograph's window stated.
@@ -59,8 +50,6 @@ pub(super) struct Handover<R> {
     pub scale: f32,
     pub thumb_scale: Scale,
     pub response: R,
-    /// Applied after the shared edits and before the pointwise response.
-    pub resize: Option<Resize>,
     /// Whether Reference saturation follows the response. Classic's response contains it.
     pub reference_saturation: bool,
     /// A patch shows only its requested rectangle of the supported buffer.
@@ -84,7 +73,6 @@ pub(super) fn finish<R: Response>(
         scale,
         thumb_scale,
         mut response,
-        resize,
         reference_saturation,
         patch_view,
     } = handover;
@@ -143,30 +131,13 @@ pub(super) fn finish<R: Response>(
     if requested(&recipe.graph, names) {
         return Ok(recipe);
     }
-    // Internal guides keep the working grid. Resize only after the shared
-    // spatial edits and before the pointwise response.
-    if let Some(Resize { output, window }) = resize {
-        recipe.resize(output, window, space)?;
-    }
     response.append(&mut recipe, space, profile)?;
     execution.check()?;
     if requested(&recipe.graph, names) {
         return Ok(recipe);
     }
-    if reference_saturation && !settings.is_monochrome() && settings.reference_saturation() != 1. {
-        // Execution takes the extent from the input image.
-        let dimensions = [recipe.params.source[0], recipe.params.source[1], 0, 0];
-        recipe.final_id = recipe.graph.add(
-            Operation::Saturation {
-                params: super::saturation(
-                    dimensions,
-                    settings.reference_saturation(),
-                    settings.prevent_color_clipping,
-                ),
-                space,
-            },
-            &[recipe.final_id],
-        )?;
+    if reference_saturation {
+        recipe.final_id = super::saturation(&mut recipe.graph, recipe.final_id, space, settings)?;
         execution.check()?;
     }
     Ok(recipe)

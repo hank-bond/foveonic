@@ -1,7 +1,10 @@
 //! Prepares pooled calibrated sensor grids and frames the photograph on its whole cells.
 
 use crate::{
-    graph::{Graph, Operation},
+    graph::{
+        contract::{Kind, OutputId, PreparedNode},
+        Graph, Operation,
+    },
     nodes::sensor::{calibration::EncodeParams, pool},
     render::{Scale, WorkingGrid},
     source::Result,
@@ -17,36 +20,37 @@ pub(super) struct Grid {
     pub frame_cells: Option<[u32; 4]>,
     reduction: pool::Prepared,
     pub grid: WorkingGrid,
-    native: EncodeParams,
-    /// The photograph's whole cells on the stored samples. This grid counts
-    /// cells from the sensor's first sample, so a photograph that starts or
-    /// ends inside a cell gives up that part of a cell.
-    window: [u32; 4],
     pub encode: EncodeParams,
 }
 impl Grid {
     /// Filter triplet layers onto the same covered sensor grid.
-    pub fn append(&self, graph: &mut Graph, mut input: usize) -> Result<usize> {
+    pub fn append<T: Kind>(
+        &self,
+        graph: &mut Graph,
+        input: OutputId<T>,
+        kind: T,
+    ) -> Result<OutputId<T>> {
+        let input = input.index();
         // Recovery and Compact despeckle share the same pooled sensor codes.
-        if let Some(node) = graph.nodes.iter().find(|node| {
-            matches!(&node.operation, Operation::ReduceLayers { prepared, .. }
-                if prepared.key() == self.reduction.key())
-                && node.inputs == [input]
-        }) {
-            return Ok(node.outputs[0]);
+        for node in &graph.nodes {
+            let Operation::ReduceLayers(pool) = &node.operation else {
+                continue;
+            };
+            if pool.grid().key() == self.reduction.key() && node.inputs == [input] {
+                let slot = pool.handles().image.output().slot();
+                return graph.output_id(node.outputs[slot], kind);
+            }
         }
         let scope = graph.outputs[input].cache_name();
         let data = graph.outputs[input].data;
-        input = graph.add_scoped(
-            Operation::ReduceLayers {
-                prepared: self.reduction,
-                data,
-            },
-            &[input],
+        let pooled = graph.connect(
+            self.reduction.layers(data)?,
             &format!("sensor-grid/{scope}/{}", self.grid.scale.divisor()),
+            |p| Ok([p.image.input().from(input)]),
         )?;
-        graph.retain_as_sensor_data(input);
-        Ok(input)
+        let output = pooled.id(pooled.ports.image.output())?.index();
+        graph.retain_as_sensor_data(output);
+        graph.output_id(output, kind)
     }
 
     /// Retain noise controls on a smaller grid, using complete aligned processing tiles.
@@ -60,7 +64,7 @@ impl Grid {
         params.sampling = [divisor, 32_u32.div_ceil(divisor).max(1), 0, 0];
         // One working-grid step spans d native steps. Keep the recursive mean's
         // flat-field decay distance in native pixels rather than preview pixels.
-        params.filter[3] = params.filter[3].powf(divisor as f32);
+        params.filtering[3] = params.filtering[3].powf(divisor as f32);
         // The native-code signal mean is unchanged by pooling. Only coefficients
         // representing its independent sensor noise change: layer models are
         // variances, while the luminance diffusion polynomial is a sigma.
@@ -101,11 +105,7 @@ impl Grid {
         Ok(params)
     }
 
-    pub fn new(
-        mut encode: EncodeParams,
-        output_size: Option<[u32; 2]>,
-        quality: Scale,
-    ) -> Result<Self> {
+    pub fn new(mut encode: EncodeParams, quality: Scale) -> Result<Self> {
         let native = encode;
         let grid = WorkingGrid::new([encode.source[0], encode.source[1]], quality, 8)?
             .with_halo(FILTER_HALO)?;
@@ -113,9 +113,8 @@ impl Grid {
         if quality.is_native() {
             return Err("sensor reduction requires a reduced working scale".into());
         }
-        let reduction = pool::Prepared::new(grid.native, divisor, pool::Signal::Rgb)?
+        let reduction = pool::Prepared::new(grid.native, divisor, quality, pool::Signal::Rgb)?
             .with_extent(grid.extent)?
-            .with_working_scale(quality)
             .with_origin(grid.origin);
         let extent = reduction.output_extent();
         encode.source[..2].copy_from_slice(&extent);
@@ -133,13 +132,11 @@ impl Grid {
         } else {
             cells
         };
-        encode.output[..2].copy_from_slice(&output_size.unwrap_or(shown));
+        encode.output[..2].copy_from_slice(&shown);
         Ok(Self {
             frame_cells: None,
             reduction,
             grid,
-            native,
-            window,
             encode,
         })
     }
@@ -156,19 +153,6 @@ impl Grid {
             frame[3] / divisor + y,
         ]);
         self
-    }
-
-    /// The size a request names for the photograph's cells, in stored
-    /// orientation. When it equals the cells' own size nothing is resized.
-    pub fn resize(&self) -> super::super::handover::Resize {
-        let mut output = [self.encode.output[0], self.encode.output[1]];
-        if matches!(self.native.source[2], 90 | 270) {
-            output.swap(0, 1);
-        }
-        super::super::handover::Resize {
-            output,
-            window: self.window,
-        }
     }
 }
 

@@ -1,6 +1,6 @@
 //! Lists the Merrill stages that can be inspected and what each is compared against.
 
-use crate::render::Settings;
+use crate::{nodes::finish::reference_saturation, render::Settings};
 
 /// The camera stages these settings run, in pipeline order.
 pub(super) fn outputs(settings: &Settings) -> Vec<&'static str> {
@@ -41,7 +41,7 @@ pub(super) fn outputs(settings: &Settings) -> Vec<&'static str> {
         if settings.despeckle {
             names.push("mono.despeckle");
         }
-        if settings.monochrome.detail().is_some() {
+        if settings.monochrome.has_texture_output() {
             names.push("mono.texture");
         }
         names.extend(["detail.signal", "monochrome.rgb"]);
@@ -73,7 +73,7 @@ pub(super) fn outputs(settings: &Settings) -> Vec<&'static str> {
         names.extend(["shadow-neutralize.input", "shadow-neutralize.rgb"]);
     }
     names.push("tone.rgb");
-    if settings.reference_saturation() != 1. {
+    if !reference_saturation::is_identity(settings.reference_saturation()) {
         names.push("saturation.rgb");
     }
     if settings.sharpen_selected() {
@@ -159,7 +159,9 @@ pub(super) fn comparison(settings: &Settings, output: &str) -> Option<&'static s
                 base
             })
         }
-        "saturation.rgb" if settings.reference_saturation() != 1. => Some("tone.rgb"),
+        "saturation.rgb" if !reference_saturation::is_identity(settings.reference_saturation()) => {
+            Some("tone.rgb")
+        }
         _ => None,
     }
 }

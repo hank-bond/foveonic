@@ -3,8 +3,12 @@
 use super::super::requested;
 use super::{preview, region};
 use crate::{
-    graph::{Graph, Operation},
+    graph::{
+        contract::{CalibratedLayers, FilteredTiles, OutputId},
+        Graph,
+    },
     interactive::Execution,
+    nodes::color::directional_banding::{Pass, Plane},
     noise::{Controls, Parameters},
     profile::Profile,
     render::Settings,
@@ -28,7 +32,7 @@ pub(super) struct Request<'a> {
 
 pub(super) struct Reconstructed {
     pub params: Parameters,
-    pub tiles: usize,
+    pub tiles: OutputId<FilteredTiles>,
     pub color: crate::nodes::sensor::calibration::ColorParams,
     pub mode: crate::nodes::color::color_mode::Settings,
 }
@@ -37,7 +41,7 @@ pub(super) struct Reconstructed {
 pub(super) fn append(
     request: Request<'_>,
     graph: &mut Graph,
-    calibrated: usize,
+    calibrated: OutputId<CalibratedLayers>,
     controls: Controls,
     prepare_color: impl FnOnce(
         &mut Profile,
@@ -81,21 +85,45 @@ pub(super) fn append(
     } else {
         native_params
     };
-    let base_inputs = if params.uses_global_context() {
-        let context = graph.add(Operation::NoiseContext(params.full_frame()), &[calibrated])?;
-        let edges = graph.named_output(context, "noise.global-edges")?;
+    use crate::graph::contract::{ConditionedTiles, EdgeTiles};
+    use crate::nodes::color::reconstruction::{Column, NoiseBase, NoiseContext, Ratio, Stitch};
+    let node = NoiseBase(params);
+    let noise = if params.uses_global_context() {
+        let context = graph.connect(NoiseContext::new(params)?, "", |p| {
+            Ok([p.input.bind(calibrated)])
+        })?;
+        let layers = context.id(&context.ports.layers)?;
+        let edges = context.id(&context.ports.edges)?;
         if patch {
-            graph.retain_for_session(context);
-            graph.retain_for_session(edges);
+            graph.retain_for_session(layers.index());
+            graph.retain_for_session(edges.index());
         }
-        vec![context, edges]
+        graph.connect(node, "", |ports| {
+            let edge_input = ports
+                .context_edges
+                .as_ref()
+                .ok_or("missing global noise input")?;
+            Ok([ports.input.bind(layers), edge_input.bind(edges)])
+        })?
     } else {
-        vec![calibrated]
+        graph.connect(node, "", |ports| Ok([ports.input.bind(calibrated)]))?
     };
-    let base = graph.add(Operation::NoiseBase(params), &base_inputs)?;
-    // Whole-image context has its own coarse inspection grid. NoiseBase
-    // projects every image port back to this camera-owned sensor frame.
-    show(graph, base, request.view);
+    let tiles = noise.id(&noise.ports.tiles)?;
+    let edge_tiles = noise.id(&noise.ports.edges)?;
+    let seed = noise.id(&noise.ports.seed)?;
+    let layers = graph.connect(
+        Stitch::new(params, FilteredTiles, "noise.layers"),
+        "",
+        |ports| Ok([ports.input.bind(tiles)]),
+    )?;
+    let layers = layers.id(&layers.ports.output)?.index();
+    let edges = graph.connect(Stitch::new(params, EdgeTiles, "noise.edges"), "", |ports| {
+        Ok([ports.input.bind(edge_tiles)])
+    })?;
+    let edges = edges.id(&edges.ports.output)?.index();
+    for id in [layers, edges] {
+        graph.set_view(id, request.view);
+    }
     checkpoint!();
     let native_columns = if effects.noise {
         profile.measure("prepare column cuts", || {
@@ -112,7 +140,7 @@ pub(super) fn append(
         native_columns
     };
     let conditioned = if request.directional_banding && effects.noise {
-        let bands = append_banding(
+        let (bands, _) = append_banding(
             graph,
             calibrated,
             Arc::new(crate::noise::banding_parameters(
@@ -127,42 +155,47 @@ pub(super) fn append(
             )?),
         )?;
         if patch {
-            graph.retain_for_session(bands);
+            graph.retain_for_session(bands.index());
         }
         // Bands cover the whole sensor's tiles. Select a rectangle's tiles
         // only when it does not keep them all.
-        if request.region.is_some() && column_params.window != native_columns.window {
-            graph.add(
-                Operation::DirectionalBanding {
-                    stage: crate::nodes::color::directional_banding::Stage::Window,
-                    prepared: Arc::new(crate::noise::banding_parameters(
-                        request.source.metadata(),
-                        column_params,
-                        request.settings.merrill_banding,
-                        None,
-                    )?),
-                },
-                &[bands],
-            )?
+        let id = if request.region.is_some() && column_params.window != native_columns.window {
+            let pass = Pass {
+                stage: crate::nodes::color::directional_banding::Stage::Window,
+                prepared: Arc::new(crate::noise::banding_parameters(
+                    request.source.metadata(),
+                    column_params,
+                    request.settings.merrill_banding,
+                    None,
+                )?),
+            };
+            let node = graph.connect(pass, "", |p| Ok([p.input.bind(bands)]))?;
+            node.id(&node.ports.result)?
         } else {
             bands
-        }
+        };
+        graph.output_id(id.index(), ConditionedTiles)?
     } else {
-        graph.add(
-            Operation::Column {
+        let column = graph.connect(
+            Column {
                 params: column_params,
                 enabled: effects.noise && request.settings.reference_banding_selected(),
             },
-            &[calibrated],
-        )?
+            "",
+            |ports| Ok([ports.input.bind(calibrated)]),
+        )?;
+        column.id(&column.ports.tiles)?
     };
-    show(graph, conditioned, request.view);
+    show(graph, conditioned.index(), request.view);
     checkpoint!();
     let inspected = |name| request.names.contains(&name);
     let inspect_pattern = inspected("detail.ratio") || inspected("pattern.mask");
     let ratio = if effects.strength[2] != 0. || inspect_pattern || inspected("detail.raw-ratio") {
-        let ratio = graph.add(Operation::Ratio(params), &[conditioned, base])?;
-        show(graph, ratio, request.view);
+        let node = graph.connect(Ratio(params), "", |ports| {
+            Ok([ports.conditioned.bind(conditioned), ports.base.bind(tiles)])
+        })?;
+        let ratio = node.id(&node.ports.tiles)?;
+        show(graph, ratio.index(), request.view);
         checkpoint!();
         let prepared = profile.measure("prepare pattern recipe", || {
             crate::noise::pattern_parameters(request.source.metadata(), params)
@@ -170,9 +203,11 @@ pub(super) fn append(
         let blends = prepared.blends();
         // Inspection adds the node without changing which ratio the image reads.
         if blends || inspect_pattern {
-            let seed = graph.named_output(base, "noise.pattern-seed-tiles")?;
-            let pattern = graph.add(Operation::Pattern { params, prepared }, &[ratio, seed])?;
-            show(graph, pattern, request.view);
+            let pattern = graph.connect(prepared, "", |ports| {
+                Ok([ports.original.bind(ratio), ports.seed.bind(seed)])
+            })?;
+            let pattern = pattern.id(&pattern.ports.tiles)?;
+            show(graph, pattern.index(), request.view);
             checkpoint!();
             Some(if blends { pattern } else { ratio })
         } else {
@@ -193,15 +228,28 @@ pub(super) fn append(
         request.settings.parameters.working_scale.factor(),
         texture_color,
     )?;
-    let mut texture_inputs = vec![conditioned];
-    if prepared.needs_base() {
-        texture_inputs.push(base);
-    }
-    if prepared.needs_ratio() {
-        texture_inputs.push(ratio.ok_or("missing luminance conditioning")?);
-    }
-    let restored = graph.add(Operation::Texture { params, prepared }, &texture_inputs)?;
-    show(graph, restored, request.view);
+    let restore = crate::nodes::color::texture::Restore { params, prepared };
+    let texture = match (prepared.needs_base(), prepared.needs_ratio()) {
+        (_, true) => graph.connect(restore, "", |p| {
+            Ok([
+                p.raw.bind(conditioned),
+                p.base.as_ref().unwrap().bind(tiles),
+                p.ratio
+                    .as_ref()
+                    .unwrap()
+                    .bind(ratio.ok_or("missing luminance conditioning")?),
+            ])
+        })?,
+        (true, false) => graph.connect(restore, "", |p| {
+            Ok([
+                p.raw.bind(conditioned),
+                p.base.as_ref().unwrap().bind(tiles),
+            ])
+        })?,
+        (false, false) => graph.connect(restore, "", |p| Ok([p.raw.bind(conditioned)]))?,
+    };
+    let restored = texture.id(&texture.ports.layers)?;
+    show(graph, restored.index(), request.view);
     checkpoint!();
     Ok(Some(Reconstructed {
         params,
@@ -224,37 +272,41 @@ pub(super) fn show(graph: &mut Graph, id: usize, view: crate::image::View) {
 /// Freeze both Fine axes before fitting residual Coarse, with independent measurement keys.
 pub(super) fn append_banding(
     graph: &mut Graph,
-    calibrated: usize,
+    calibrated: OutputId<CalibratedLayers>,
     prepared: Arc<crate::nodes::color::directional_banding::Prepared>,
-) -> Result<usize> {
+) -> Result<(OutputId<Plane>, OutputId<CalibratedLayers>)> {
     use crate::nodes::color::directional_banding::{Axis, Band, Stage};
-    let mut tiles = graph.add(
-        Operation::DirectionalBanding {
-            stage: Stage::Tiles,
-            prepared: prepared.clone(),
-        },
-        &[calibrated],
-    )?;
+    let pass = |stage| Pass {
+        stage,
+        prepared: prepared.clone(),
+    };
+    let first = graph.connect(pass(Stage::Tiles), "", |p| {
+        Ok([p.input.from(calibrated.index())])
+    })?;
+    let mut tiles = first.id(&first.ports.result)?;
+    let mut projection = None;
     for band in [Band::Fine, Band::Coarse] {
         for axis in [Axis::Columns, Axis::Rows] {
-            let estimates = graph.add(
-                Operation::DirectionalBanding {
-                    stage: Stage::Measure(band, axis),
-                    prepared: prepared.clone(),
-                },
-                &[tiles],
-            )?;
-            // Compact offset tables survive activation so the first strength
-            // adjustment can reuse them within the existing cache budget.
-            graph.retain_for_session(estimates);
-            tiles = graph.add(
-                Operation::DirectionalBanding {
-                    stage: Stage::Correct(band, axis),
-                    prepared: prepared.clone(),
-                },
-                &[tiles, estimates],
-            )?;
+            let node = graph.connect(pass(Stage::Measure(band, axis)), "", |p| {
+                Ok([p.input.bind(tiles)])
+            })?;
+            let estimates = node.id(&node.ports.result)?;
+            // Compact offset tables let a strength adjustment skip measurement.
+            graph.retain_for_session(estimates.index());
+            let node = graph.connect(pass(Stage::Correct(band, axis)), "", |p| {
+                Ok([
+                    p.input.bind(tiles),
+                    p.estimates
+                        .as_ref()
+                        .ok_or("missing band measurement port")?
+                        .bind(estimates),
+                ])
+            })?;
+            tiles = node.id(&node.ports.result)?;
+            if let Some(port) = &node.ports.projection {
+                projection = Some(node.id(port)?);
+            }
         }
     }
-    Ok(tiles)
+    Ok((tiles, projection.ok_or("missing band projection")?))
 }

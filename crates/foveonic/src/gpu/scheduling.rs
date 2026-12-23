@@ -40,7 +40,7 @@ impl Observed {
                 .group_sizes
                 .lock()
                 .unwrap()
-                .entry(kernel as usize)
+                .entry(kernel.index())
                 .or_insert_with(|| group_size(kernel));
             self.kernels.lock().unwrap().insert(kernel.label());
             let invocations = workgroups.max(1) * size;

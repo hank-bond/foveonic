@@ -32,7 +32,7 @@ pub(super) fn build(
         profile,
         execution,
     )? {
-        technical::Prepared::Requested(recipe) | technical::Prepared::Linear(recipe, _, _) => {
+        technical::Prepared::Requested(recipe) | technical::Prepared::Linear(recipe, _) => {
             Ok(recipe)
         }
     }

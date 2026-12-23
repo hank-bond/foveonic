@@ -35,7 +35,7 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     let adaptive: Vec<f32> = (0..16384).map(|i| 0.75 + (i % 64) as f32 * 0.005).collect();
     let range: Vec<f32> = (0..2048).map(|i| (-(i as f32) / 320.0).exp()).collect();
 
-    // Direct CPU oracle for standalone `apply_range` covering tiled (radius <= 8)
+    // Direct CPU oracle for standalone range filtering covering tiled (radius <= 8)
     // and untiled fallback (radius = 9), adaptive and non-adaptive, and bottom-edge truncation.
     let oracle_range = |pixels: &[f32],
                         extent: [u32; 2],
@@ -128,8 +128,21 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
             use_adaptive.then(|| adaptive.clone()),
         )
         .unwrap();
-        let out = apply_range(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&out).unwrap();
+        let mut copies = Vec::new();
+        let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
+        let mut out = ctx
+            .scratch_plane::<[f32; 3]>("Standalone RGB range filter", Unspecified)
+            .unwrap()
+            .flatten();
+        prepared
+            .apply(
+                ctx,
+                prepared.declare(&mut Builder::kernel(extent)),
+                ReadBinding::new(&input),
+                out.write(),
+            )
+            .unwrap();
+        let bytes = gpu.readback(out.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = oracle_range(
             &pixels,
@@ -177,8 +190,29 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     .unwrap()
     .with_checkerboard_taps();
     gpu.executor().drop_spare();
-    let fresh = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
-    let fresh_rgb = gpu.readback(&fresh.rgb).unwrap();
+    let mut copies = Vec::new();
+    let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
+    let run = |ctx: &mut Run<()>| {
+        let mut b = Builder::kernel(extent);
+        let balanced = prepared
+            .balance(&mut b)
+            .apply(ctx, ReadBinding::new(&input), &prepared)
+            .unwrap();
+        let mut plane = ctx
+            .acquire(b.plane::<[f32; 3]>(
+                "Test conversion",
+                Unspecified,
+                foveonic_engine::Geometry::Inherited,
+            ))
+            .unwrap()
+            .flatten();
+        prepared
+            .filter(&mut b)
+            .apply(ctx, balanced.read(), &mut plane, &prepared)
+            .unwrap()
+    };
+    let fresh = run(ctx);
+    let fresh_rgb = gpu.readback(fresh.buffer()).unwrap();
 
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     let poison = gpu
@@ -191,8 +225,8 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     gpu.copy(&poison, seed.write(), bytes);
     drop(seed);
 
-    let recycled = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
-    let recycled_rgb = gpu.readback(&recycled.rgb).unwrap();
+    let recycled = run(ctx);
+    let recycled_rgb = gpu.readback(recycled.buffer()).unwrap();
     assert_eq!(
         recycled_rgb, fresh_rgb,
         "output_storage reuse must be bit-identical to a fresh run"

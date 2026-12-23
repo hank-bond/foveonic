@@ -1,5 +1,6 @@
 //! Checks the quantized histogram filter domain, weight cutoffs and recorded parallel output.
 use super::*;
+use crate::gpu::Context;
 use crate::test_fixtures::{self, fixture};
 
 /// Largest difference from the recorded output, since parallel histogram
@@ -40,6 +41,16 @@ fn blend_table(level: usize) -> Vec<f32> {
     }
     result[ADAPTIVE_LENGTH - 1] = points[14] as f32;
     result
+}
+
+#[test]
+fn shared_tables_keep_the_established_key() {
+    let filter = Prepared::new([17, 64], 11, VARIANCE, 0.1, 0.25, blend_table(2), 13000.).unwrap();
+    let expected = Key::pod(&filter.params)
+        .slice(&filter.ranges)
+        .slice(&filter.weights)
+        .slice(&filter.adaptive);
+    assert_eq!(filter.key(), expected);
 }
 
 #[test]
@@ -99,14 +110,16 @@ fn parallel_filter_keeps_histogram_and_blend_output() {
                 13000.,
             )
             .unwrap();
-            let output = apply(
-                &gpu,
-                &gpu.upload("Fixture scalar codes", &pixels).unwrap(),
-                &prepared,
-                &mut Profile::default(),
-            )
-            .unwrap();
-            let bytes = gpu.readback(&output).unwrap();
+            let mut copies = Vec::new();
+            let ctx = &mut Run::kernel(&gpu, prepared.extent(), &mut copies);
+            let output = prepared
+                .declare(&mut Builder::kernel(prepared.extent()))
+                .apply(
+                    ctx,
+                    ReadBinding::new(&gpu.upload("Fixture scalar codes", &pixels).unwrap()),
+                )
+                .unwrap();
+            let bytes = gpu.readback(output.buffer()).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             if !test_fixtures::updating() {
                 let expected = &fixture["cases"][case];

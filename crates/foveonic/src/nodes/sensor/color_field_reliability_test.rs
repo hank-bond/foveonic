@@ -1,5 +1,6 @@
 //! Checks original-sample reliability quantization separately from the floating field equations.
 use super::*;
+use crate::gpu::shader::sensor::color_field as shader;
 
 pub(super) fn masks(gpu: &Context, params: &Params, original: &[f32], black: &[f32]) -> Vec<u32> {
     let n = (original.len() / 3) as u32;
@@ -89,13 +90,7 @@ fn field_masks_with_clipping(
             .unwrap(),
         ),
     ];
-    dispatch(
-        gpu,
-        Kernel::FieldPrepare,
-        &mut resources,
-        n,
-        &mut gpu.trace(false, 2),
-    );
+    dispatch(gpu, shader::PREPARE_SOURCE, &mut resources, n);
     words(gpu, buffer(&resources, 4)).unwrap()
 }
 
@@ -104,6 +99,7 @@ fn field_masks_with_clipping(
 fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     use crate::{
         inspection::Content,
+        profile::Profile,
         render::{Engine, Settings},
         source::Source,
     };
@@ -121,16 +117,7 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     let Content::Table { values: black, .. } = &values[0].content else {
         panic!("black table")
     };
-    let calibration =
-        super::super::calibration::prepare(&source.metadata, &settings.white_balance).unwrap();
-    let prepared = prepare(
-        &source.metadata,
-        &settings.white_balance,
-        calibration.params,
-        true,
-        Controls::default(),
-    )
-    .unwrap();
+    let prepared = crate::render::test_color_field(&source.metadata, &settings);
     let original = (0..4096).flat_map(|i| [i as f32; 3]).collect::<Vec<_>>();
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let actual = masks(&gpu, &prepared.params, &original, black);

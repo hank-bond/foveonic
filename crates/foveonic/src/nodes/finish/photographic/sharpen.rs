@@ -1,90 +1,140 @@
 //! Sharpens square-root brightness with independent threshold and halo restraint.
 
-use super::{validate_geometry, Params, GAUSSIAN_SUPPORT_SIGMAS};
+use super::{luminance, spatial, Params};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    color_space::ColorSpace,
+    graph::contract::{
+        Builder, Image, In, InitialContents::Unspecified, Linear, Out, PreparedNode, Run, Slot,
+        UniformSlot,
     },
-    profile::Profile,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 
-fn blur_radius(p: &Params) -> u32 {
-    (GAUSSIAN_SUPPORT_SIGMAS * p.values[3]).ceil() as u32
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::photographic::sharpen);
 }
 
-/// The separable blur's radius, plus the 3x3 extrema clamp on the source.
-pub(crate) fn support(p: &Params) -> u32 {
-    blur_radius(p) + 1
+#[derive(foveonic_derive::NodeParameters)]
+pub(crate) struct Prepared {
+    space: ColorSpace,
+    luma: [f32; 4],
+    amount: f32,
+    threshold: f32,
+    halo_suppression: f32,
+    sigma: f32,
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    source: &ReadGuard,
-    mut p: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    validate_geometry(source, extent)?;
-    p.shape[..2].copy_from_slice(&extent);
-    let count = u64::from(extent[0]) * u64::from(extent[1]);
-    let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
-    let mut output = gpu.output_storage("Universal sharpening", count * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 4);
+impl Prepared {
+    pub(crate) fn new(
+        space: ColorSpace,
+        controls: super::Sharpening,
+        sampling: f32,
+        white: f32,
+    ) -> Self {
+        const MIN_SIGMA: f32 = 0.3;
+        Self {
+            space,
+            luma: luminance(space).map(|v| v / white),
+            amount: controls.amount,
+            threshold: controls.threshold,
+            halo_suppression: controls.halo_suppression,
+            sigma: (controls.radius * sampling).max(MIN_SIGMA),
+        }
+    }
 
-    let mut signal = gpu.output_storage("Sharpen brightness", count * 4)?;
-    let uniform = gpu.uniform(&p)?;
-    gpu.dispatch(
-        Kernel::UniversalSharpExtract,
-        &mut [
-            (0, Read(source)),
-            (1, Read(&uniform)),
-            (5, Write(signal.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    let mut horizontal = gpu.output_storage("Sharpen horizontal base", count * 4)?;
-    let mut base = gpu.output_storage("Sharpen base", count * 4)?;
-    let mut blur = p;
-    blur.shape[2] = blur_radius(&p);
-    blur.values[0] = p.values[3];
-    let uniform = gpu.uniform(&blur)?;
-    gpu.dispatch(
-        Kernel::UniversalSharpBlur,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&signal)),
-            (5, Write(horizontal.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    blur.shape[3] = 1;
-    let uniform = gpu.uniform(&blur)?;
-    gpu.dispatch(
-        Kernel::UniversalSharpBlur,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&horizontal)),
-            (5, Write(base.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    let uniform = gpu.uniform(&p)?;
-    gpu.dispatch(
-        Kernel::UniversalSharpen,
-        &mut [
-            (0, Read(source)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-            (4, Read(&base)),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    fn blur_radius(&self) -> u32 {
+        const GAUSSIAN_SUPPORT_SIGMAS: f32 = 3.;
+        (GAUSSIAN_SUPPORT_SIGMAS * self.sigma).ceil() as u32
+    }
+
+    /// Include the 3 × 3 extrema clamp around the source pixel.
+    fn support(&self) -> u32 {
+        self.blur_radius() + 1
+    }
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, Linear>,
+    signal: Slot<Self, f32>,
+    horizontal: Slot<Self, f32>,
+    params: [UniformSlot<Self, Params>; 4],
+    base: Slot<Self, f32>,
+}
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Linear>;
+
+    fn node_label(&self) -> &'static str {
+        "linear.sharpen"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        let (input, output) = spatial(b, self.node_label(), self.space, self.support());
+        Ports {
+            input,
+            output,
+            signal: b.plane("Sharpen brightness", Unspecified, Inherited),
+            horizontal: b.plane("Sharpen horizontal base", Unspecified, Inherited),
+            params: std::array::from_fn(|_| b.uniform()),
+            base: b.plane("Sharpen base", Unspecified, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let mut output = ctx.output(ports.output)?;
+        let [width, height] = ctx.extent;
+
+        let p = Params {
+            shape: [width, height, 0, 0],
+            values: [
+                self.amount,
+                self.threshold,
+                self.halo_suppression,
+                self.sigma,
+            ],
+            luma: self.luma,
+        };
+        let [extract, blur_x, blur_y, apply] = ports.params;
+        let mut signal = ctx.acquire(ports.signal)?;
+        shader::SharpExtract {
+            source: input.binding(),
+            p: &ctx.upload_uniform(extract, &p)?,
+            scalar_output: signal.write(),
+        }
+        .dispatch(ctx);
+
+        let mut horizontal = ctx.acquire(ports.horizontal)?;
+        let mut base = ctx.acquire(ports.base)?;
+        let mut blur = p;
+        blur.shape[2] = self.blur_radius();
+        blur.values[0] = self.sigma;
+        shader::SharpBlur {
+            p: &ctx.upload_uniform(blur_x, &blur)?,
+            scalar: signal.read(),
+            scalar_output: horizontal.write(),
+        }
+        .dispatch(ctx);
+        blur.shape[3] = 1;
+        shader::SharpBlur {
+            p: &ctx.upload_uniform(blur_y, &blur)?,
+            scalar: horizontal.read(),
+            scalar_output: base.write(),
+        }
+        .dispatch(ctx);
+
+        shader::UniversalSharpen {
+            source: input.binding(),
+            p: &ctx.upload_uniform(apply, &p)?,
+            output: output.binding(),
+            scalar: base.read(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }

@@ -66,9 +66,11 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
             })
             .collect();
         let expected_yuv = cpu_convert(&pixels, RGB_TO_YUV);
+        let mut copies = Vec::new();
+        let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
         let rgb_buf = gpu.upload("UV synthetic RGB", &pixels).unwrap();
-        let yuv_buf = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV, &mut Profile::default()).unwrap();
-        let actual_yuv_bytes = gpu.readback(&yuv_buf).unwrap();
+        let yuv_buf = convert(ctx, ReadBinding::new(&rgb_buf), extent, RGB_TO_YUV).unwrap();
+        let actual_yuv_bytes = gpu.readback(yuv_buf.buffer()).unwrap();
         let actual_yuv = bytemuck::cast_slice::<u8, f32>(&actual_yuv_bytes);
         let max_conv = actual_yuv
             .iter()
@@ -81,13 +83,13 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
         );
 
         let prepared = Prepared::new(extent, model, intensity.clone(), threshold).unwrap();
-        let result = apply(&gpu, &rgb_buf, &yuv_buf, &prepared, &mut Profile::default()).unwrap();
-        let out_yuv_bytes = gpu.readback(&result.yuv).unwrap();
-        let out_guide_bytes = gpu.readback(&result.guide).unwrap();
-        let out_mask_bytes = gpu.readback(&result.mask).unwrap();
+        let result = apply(ctx, ReadBinding::new(&rgb_buf), yuv_buf.read(), &prepared).unwrap();
+        let out_yuv_bytes = gpu.readback(result.yuv.buffer()).unwrap();
+        let out_guide_bytes = gpu.readback(result.guide.buffer()).unwrap();
+        let out_mask_bytes = gpu.readback(result.mask.buffer()).unwrap();
         let out_yuv = bytemuck::cast_slice::<u8, f32>(&out_yuv_bytes);
         let out_guide = bytemuck::cast_slice::<u8, i32>(&out_guide_bytes);
-        let out_mask = bytemuck::cast_slice::<u8, u32>(&out_mask_bytes);
+        let out_mask = bytemuck::cast_slice::<u8, f32>(&out_mask_bytes);
 
         let mut saw_mask = [false; 3];
         for y in 0..h {
@@ -97,7 +99,7 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
                 if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
                     assert_eq!(&out_yuv[i..i + 3], &actual_yuv[i..i + 3]);
                     assert_eq!(out_guide[p], 0);
-                    assert_eq!(out_mask[p], 0);
+                    assert_eq!(out_mask[p], 0.);
                     continue;
                 }
                 let mut variance = [0.0_f64; 3];
@@ -156,7 +158,10 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
                     );
                 }
                 assert_eq!(out_guide[p], exp_guide, "extent {extent:?} ({x},{y}) guide");
-                assert_eq!(out_mask[p], exp_mask, "extent {extent:?} ({x},{y}) mask");
+                assert_eq!(
+                    out_mask[p], exp_mask as f32,
+                    "extent {extent:?} ({x},{y}) mask"
+                );
                 saw_mask[exp_mask as usize] = true;
             }
         }
@@ -180,23 +185,18 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
             ]
         })
         .collect();
+    let mut copies = Vec::new();
+    let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
     let rgb_buf = gpu.upload("UV recycle RGB", &pixels).unwrap();
     let prepared = Prepared::new(extent, model, intensity, threshold).unwrap();
 
     gpu.executor().drop_spare();
-    let fresh_yuv = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV, &mut Profile::default()).unwrap();
-    let fresh = apply(
-        &gpu,
-        &rgb_buf,
-        &fresh_yuv,
-        &prepared,
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let fresh_yuv = convert(ctx, ReadBinding::new(&rgb_buf), extent, RGB_TO_YUV).unwrap();
+    let fresh = apply(ctx, ReadBinding::new(&rgb_buf), fresh_yuv.read(), &prepared).unwrap();
     let fresh_out = (
-        gpu.readback(&fresh.yuv).unwrap(),
-        gpu.readback(&fresh.guide).unwrap(),
-        gpu.readback(&fresh.mask).unwrap(),
+        gpu.readback(fresh.yuv.buffer()).unwrap(),
+        gpu.readback(fresh.guide.buffer()).unwrap(),
+        gpu.readback(fresh.mask.buffer()).unwrap(),
     );
 
     let poison_rgb = gpu
@@ -218,17 +218,25 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
     gpu.copy(&poison_scalar, s_sc2.write(), pixels_count * 4);
     drop((s_rgb1, s_rgb2, s_sc1, s_sc2));
 
-    let recycled_yuv =
-        convert(&gpu, &rgb_buf, extent, RGB_TO_YUV, &mut Profile::default()).unwrap();
+    let recycled_yuv = convert(ctx, ReadBinding::new(&rgb_buf), extent, RGB_TO_YUV).unwrap();
     let recycled = apply(
-        &gpu,
-        &rgb_buf,
-        &recycled_yuv,
+        ctx,
+        ReadBinding::new(&rgb_buf),
+        recycled_yuv.read(),
         &prepared,
-        &mut Profile::default(),
     )
     .unwrap();
-    assert_eq!(gpu.readback(&recycled.yuv).unwrap(), fresh_out.0);
-    assert_eq!(gpu.readback(&recycled.guide).unwrap(), fresh_out.1);
-    assert_eq!(gpu.readback(&recycled.mask).unwrap(), fresh_out.2);
+    assert_eq!(gpu.readback(recycled.yuv.buffer()).unwrap(), fresh_out.0);
+    assert_eq!(gpu.readback(recycled.guide.buffer()).unwrap(), fresh_out.1);
+    assert_eq!(gpu.readback(recycled.mask.buffer()).unwrap(), fresh_out.2);
+}
+
+fn apply(
+    ctx: &mut Run<()>,
+    rgb: ReadBinding<f32>,
+    yuv: ReadBinding<f32>,
+    prepared: &Prepared,
+) -> Result<Classification> {
+    let work = prepared.declare(&mut Builder::kernel(prepared.extent()));
+    classify(ctx, work, rgb, yuv, prepared)
 }

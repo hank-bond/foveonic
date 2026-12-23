@@ -1,78 +1,112 @@
 //! Applies anchored linear brightness and post-appearance contrast.
 
-use super::{validate_geometry, Params};
+use super::{luminance, Params};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    color_space::ColorSpace,
+    graph::{
+        contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, UniformSlot},
+        SupportRule, Window,
     },
-    profile::Profile,
+    recipe::{NodeParameters, ParameterVisitor},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 
-pub(crate) fn apply(
-    gpu: &Context,
-    source: &ReadGuard,
-    p: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    dispatch(
-        gpu,
-        source,
-        p,
-        extent,
-        profile,
-        Kernel::PhotographicTone,
-        "finish.tone",
-    )
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::photographic::tone);
 }
 
-pub(crate) fn brightness(
-    gpu: &Context,
-    source: &ReadGuard,
-    p: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    dispatch(
-        gpu,
-        source,
-        p,
-        extent,
-        profile,
-        Kernel::PhotographicBrightness,
-        "linear.brightness",
-    )
+pub(crate) type Brightness = Curve<Linear>;
+pub(crate) type Contrast = Curve<Mapped>;
+
+pub(crate) struct Curve<T> {
+    rgb: T,
+    amount: f32,
+    luma: [f32; 4],
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch(
-    gpu: &Context,
-    source: &ReadGuard,
-    mut p: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-    kernel: Kernel,
-    name: &str,
-) -> Result<ReadGuard> {
-    validate_geometry(source, extent)?;
-    p.shape[..2].copy_from_slice(&extent);
-    let count = u64::from(extent[0]) * u64::from(extent[1]);
-    let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
-    let mut output = gpu.output_storage(name, count * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    let uniform = gpu.uniform(&p)?;
-    gpu.dispatch(
-        kernel,
-        &mut [
-            (0, Read(source)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+impl Brightness {
+    pub(crate) fn new(space: ColorSpace, brightness: f32, exposure: f32, white: f32) -> Self {
+        const STOPS_PER_UNIT: f32 = 2.;
+        // Camera response applies exposure later. Measure exposed luminance here
+        // and transfer only the brightness gain to the linear samples.
+        Self {
+            rgb: Linear(space),
+            amount: (STOPS_PER_UNIT * brightness).exp2(),
+            luma: luminance(space).map(|v| v * exposure.exp2() / white),
+        }
+    }
 }
+
+impl Contrast {
+    pub(crate) fn new(space: ColorSpace, contrast: f64) -> Self {
+        // UI contrast spans -2..2. The cubic uses a normalized -1..1 amount.
+        const CONTRAST_CONTROL_SCALE: f32 = 0.5;
+        Self {
+            rgb: Mapped(space),
+            amount: contrast as f32 * CONTRAST_CONTROL_SCALE,
+            luma: luminance(space),
+        }
+    }
+}
+
+impl<T> NodeParameters for Curve<T> {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&self.amount);
+        visitor.scalar(&self.luma);
+    }
+}
+
+pub(crate) struct Ports<T> {
+    pub input: In<Self, T>,
+    pub output: Out<Self, T>,
+    params: UniformSlot<Self, Params>,
+}
+
+macro_rules! curve_node {
+    ($rgb:ident, $name:literal, $kernel:ident) => {
+        impl PreparedNode for Curve<$rgb> {
+            const DECLARES_SCRATCH: bool = true;
+            type Ports = Ports<$rgb>;
+            type Output = Image<$rgb>;
+
+            fn node_label(&self) -> &'static str {
+                $name
+            }
+
+            fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+                Ports {
+                    params: b.uniform(),
+                    input: b.input(self.rgb, SupportRule::Pointwise, Window::Keeps),
+                    output: b.output($name, self.rgb, Inherited),
+                }
+            }
+
+            fn execute(
+                &self,
+                ctx: &mut Run<Self::Ports>,
+                ports: Self::Ports,
+            ) -> Result<Self::Output> {
+                let input = ctx.read(ports.input);
+                let mut output = ctx.output(ports.output)?;
+                let [width, height] = ctx.extent;
+                let params = Params {
+                    shape: [width, height, 0, 0],
+                    values: [self.amount, 0., 0., 0.],
+                    luma: self.luma,
+                };
+                shader::$kernel {
+                    source: input.binding(),
+                    p: &ctx.upload_uniform(ports.params, &params)?,
+                    output: output.binding(),
+                }
+                .dispatch(ctx);
+                Ok(output)
+            }
+        }
+    };
+}
+
+curve_node!(Linear, "linear.brightness", PhotographicBrightness);
+curve_node!(Mapped, "finish.tone", PhotographicTone);

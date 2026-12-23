@@ -19,6 +19,8 @@ CLI and GUI reports must use structured JSON with a common envelope and mode. Th
 
 Reports must identify the source, settings, output and fresh versus session execution where applicable. A changed algorithm's settings and stage labels must distinguish it from existing methods. Repeated passes must remain distinguishable in raw records and aggregate by meaningful stage, with counts and per-render totals rather than unstable list positions.
 
+Each observed dispatch should carry the device clock, submission, index within the submission, kernel, workgroup grid and stage. A launch without usable timestamps must stay visible. Reports must identify incomplete coverage before presenting totals or ranking costs. Each node owns a disjoint range of pass observations within its profile. A shared ancestor can contribute to several outputs and counts once in their union. Count diagnostic resolves separately from photographic work.
+
 X3F decoder comparisons must report CAMF separately from sensor decoding and preparation. Identify whether each reader decodes the full calibration block or reads selected entries. Record decoded CAMF bytes where available.
 
 ## Reusable measurements
@@ -55,4 +57,4 @@ Compare matched workloads per photograph and workflow so aggregate improvements 
 
 Measure process memory separately from latency runs. Compare the exact whole-process peak each trial records, with the metric that names what the host measures. Record any sampled settled usage with its sampling interval and measured stages. Include applicable GPU memory separately where available. Missing measurements and a previous release that cannot complete a workload are unavailable comparisons, not performance passes. Publication with missing comparisons or unresolved regressions requires an explicit release-specific owner decision.
 
-The [finishing optimization plan](../../plans/archived/finishing-optimization.md) records the fresh-processing baseline and comparison-tool extension. Remaining workflow baseline linkage is tracked in the [performance-diagnostics plan](../../plans/performance-diagnostics.md#release-workflow-baseline-follow-up).
+The [finishing optimization plan](../../plans/archived/finishing-optimization.md) records the fresh-processing baseline and comparison-tool extension. The earlier workflow baseline gaps are recorded in the [performance-diagnostics plan](../../plans/archived/performance-diagnostics.md#release-workflow-baseline-follow-up).

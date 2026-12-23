@@ -1,9 +1,12 @@
 //! Regresses complete camera list order, raw-signal detection, packed cluster matching, and the reported dark flower defect.
 
 use super::*;
+use crate::gpu::shader::sensor::{camera_repair as camera, cluster_repair as cluster};
 use crate::gpu::Binding::{Read, Write};
-use crate::source::{Matrix, Metadata};
+use crate::render::{prepare_merrill_repair as prepare, RepairThreshold as Threshold};
+use crate::source::{Matrix, MatrixEncoding, Metadata};
 use crate::test_fixtures::{self, fixture};
+use crate::{gpu::Context, graph::contract::check_allocation, profile::Profile};
 fn matrix(dimensions: Vec<usize>, values: Vec<f64>, encoding: MatrixEncoding) -> Matrix {
     Matrix {
         dimensions,
@@ -114,28 +117,32 @@ fn assert_phase_dependencies(p: &Prepared) {
 }
 #[test]
 fn phases_preserve_neighbors_duplicates_anti_dependencies_and_skip_invalid_records() {
-    let mut p = Prepared {
-        params: Params {
-            source: [10, 10, 9, 0],
-            selection: [2, 999, 9, 0],
-            ..Default::default()
-        },
-        records: vec![
-            [33, 0x43ff],
-            [77, 0x43ff],
-            [34, 0x43ff],
-            [33, 0x43ff],
-            [43, 0x43ff],
-            [31, 0x43ff],
-            [76, 0x43ff],
-            [99, 0x43ff],
-            [55, 0x4300],
-        ],
+    let params = Params {
+        source: [10, 10, 9, 0],
+        selection: [2, 999, 9, 0],
         ..Default::default()
     };
-    prepare_phases(&mut p);
-    assert_eq!(p.repair_order, [0, 1, 2, 6, 3, 4]);
-    assert_eq!(p.phases, [[0, 2], [2, 2], [4, 1], [5, 1]]);
+    let records = vec![
+        [33, 0x43ff],
+        [77, 0x43ff],
+        [34, 0x43ff],
+        [33, 0x43ff],
+        [43, 0x43ff],
+        [31, 0x43ff],
+        [76, 0x43ff],
+        [99, 0x43ff],
+        [55, 0x4300],
+    ];
+    let (order, phases) = prepare_phases(&params, &records);
+    assert_eq!(order, [0, 1, 2, 6, 3, 4]);
+    assert_eq!(phases, [[0, 2], [2, 2], [4, 1], [5, 1]]);
+    let p = Prepared {
+        params,
+        records: records.into(),
+        repair_order: order.into(),
+        phases: phases.into(),
+        ..Default::default()
+    };
     assert_phase_dependencies(&p);
 }
 #[test]
@@ -166,9 +173,8 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                     u64::from(n + capacity + 1) * 8,
                 )
                 .unwrap();
-            let mut trace = Default::default();
             gpu.dispatch(
-                Kernel::CameraPrefix,
+                camera::DETECTION_PREFIX,
                 &mut [
                     (2, Read(&uniform)),
                     (4, Read(&input)),
@@ -176,17 +182,15 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                     (8, Write(blocks.write())),
                 ],
                 [n.div_ceil(256), 1],
-                &mut trace,
             );
             gpu.dispatch(
-                Kernel::CameraBlocks,
+                camera::DETECTION_BLOCK_PREFIX,
                 &mut [
                     (1, Write(records.write())),
                     (2, Read(&uniform)),
                     (8, Write(blocks.write())),
                 ],
                 [1, 1],
-                &mut trace,
             );
             let local_bytes = gpu.readback(&local).unwrap();
             let local = bytemuck::cast_slice::<u8, u32>(&local_bytes);
@@ -234,16 +238,37 @@ fn original_metadata_repair_dependency_phase_counts() {
 }
 
 #[test]
+fn repair_tables_are_counted_once_across_parameters_and_key() {
+    use crate::recipe::RetainedBytes;
+
+    let (metadata, _) = fixture();
+    let prepared = prepare(&metadata, Threshold::Manual(2)).unwrap();
+    let key = prepared.parameter_key();
+    let mut key_only = RetainedBytes::default();
+    key.account(&mut key_only);
+
+    let mut parameters_first = RetainedBytes::default();
+    prepared.visit(&mut parameters_first);
+    assert!(parameters_first.bytes() > 0);
+    key.account(&mut parameters_first);
+    assert_eq!(parameters_first.bytes(), key_only.bytes());
+
+    prepared.visit(&mut key_only);
+    assert_eq!(key_only.bytes(), parameters_first.bytes());
+}
+
+#[test]
 fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     let (m, _) = fixture();
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
     assert_eq!(p.params.source, [64, 64, 6, 5]);
     assert_eq!(p.params.selection, [2, 999, 11, 0]);
+    assert!(p.recorded_pixels().eq(p.records[..11].iter().map(|r| r[0])));
     assert_eq!(p.records[1], p.records[2]);
     assert_eq!(p.records[1][1], 0x40df);
     assert_eq!(p.clusters.len(), 2);
     assert_eq!(p.clusters[0].indices[1], 6);
-    for cluster in &p.clusters {
+    for cluster in p.clusters.iter() {
         let start = cluster.indices[0] as usize;
         let end = start + cluster.indices[1] as usize;
         assert!(p.members[start..end].windows(2).all(|m| m[0][2] >= m[1][2]));
@@ -305,7 +330,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
         let mut output = gpu.upload("Tie pixels", &pixels).unwrap();
         let mut masks = gpu.upload("Tie masks", &[known; 96]).unwrap();
         gpu.dispatch(
-            Kernel::ClusterRepair,
+            cluster::MAIN,
             &mut [
                 (0, Write(output.write())),
                 (1, Read(&clusters)),
@@ -314,7 +339,6 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
                 (4, Read(&params)),
             ],
             [1, 1],
-            &mut Default::default(),
         );
         let bytes = gpu.readback(&output).unwrap();
         let values = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -325,11 +349,23 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
     }
 }
 
+fn detect(gpu: &Context, original: &crate::gpu::ReadGuard, p: &Prepared) -> Scratch<[u32; 2]> {
+    let [width, height, ..] = p.params.source;
+    let extent = [width, height];
+    let mut copies = Vec::new();
+    let ctx = Run::kernel(gpu, extent, &mut copies);
+    Detection::declare(&mut Builder::kernel(extent), p)
+        .unwrap()
+        .select_bad_reds(&ctx, ReadBinding::new(original), p)
+        .unwrap()
+        .0
+}
+
 #[test]
 #[ignore = "gpu"]
 fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
     let (m, f) = fixture();
-    let p = prepare(&m, Threshold::Manual(2)).unwrap();
+    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
     let gpu = Context::test();
     let raw: Vec<_> = numbers(&f["original"])
         .into_iter()
@@ -346,8 +382,18 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
         let input = gpu
             .upload("Immutable calibrated fixture", &samples)
             .unwrap();
-        let result = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&result).unwrap()).to_vec();
+        let [width, height, ..] = p.params.source;
+        let extent = [width, height];
+        let result = check_allocation(
+            gpu.executor(),
+            "Repair",
+            &p,
+            extent,
+            &[(&input, extent), (&original, extent)],
+            &[true],
+        );
+        let actual =
+            bytemuck::cast_slice::<u8, f32>(&gpu.readback(result.buffer()).unwrap()).to_vec();
         if gain == 1. {
             repaired = actual.clone();
         }
@@ -373,36 +419,8 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
         );
     }
     // Independently inspect runtime main overrides and the ordered dynamic list.
-    let mut output = gpu
-        .upload(
-            "Detector output backing",
-            &numbers(&f["input"])
-                .into_iter()
-                .map(|v| v as f32)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-    let mut records = gpu.upload("Detector records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params).unwrap();
-    select_bad_reds(
-        &gpu,
-        &original,
-        &mut records,
-        &uniform,
-        p.params,
-        &mut Default::default(),
-    )
-    .unwrap();
-    correct_lists(
-        &gpu,
-        &records,
-        &mut output,
-        &uniform,
-        &p,
-        &mut Default::default(),
-    )
-    .unwrap();
-    let bytes = gpu.readback(&records).unwrap();
+    let records = detect(&gpu, &original, &p);
+    let bytes = gpu.readback(records.buffer()).unwrap();
     let r = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes);
     let overrides: Vec<u32> = r[..p.params.selection[2] as usize]
         .iter()
@@ -434,38 +452,27 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         vec![0.; 9],
         vec![],
     );
-    let p = prepare(&m, Threshold::Manual(2)).unwrap();
+    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
     let gpu = Context::test();
     let original = gpu
         .upload("Capacity raw signal", &[10_f32, 0., 0.].repeat(32 * 32))
         .unwrap();
-    let mut output = gpu
+    let input = gpu
         .upload(
             "Capacity calibrated output",
             &[30_f32, 20., 10.].repeat(32 * 32),
         )
         .unwrap();
-    let mut records = gpu.upload("Capacity records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params).unwrap();
-    select_bad_reds(
-        &gpu,
-        &original,
-        &mut records,
-        &uniform,
-        p.params,
-        &mut Default::default(),
-    )
-    .unwrap();
-    correct_lists(
-        &gpu,
-        &records,
-        &mut output,
-        &uniform,
+    check_allocation(
+        gpu.executor(),
+        "Repair",
         &p,
-        &mut Default::default(),
-    )
-    .unwrap();
-    let bytes = gpu.readback(&records).unwrap();
+        [32, 32],
+        &[(&input, [32, 32]), (&original, [32, 32])],
+        &[true],
+    );
+    let records = detect(&gpu, &original, &p);
+    let bytes = gpu.readback(records.buffer()).unwrap();
     let records = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes);
     assert_eq!(records[150 + 999], [999, 0]);
     assert!(records[..124].iter().all(|r| r[1] == 255));
@@ -492,7 +499,7 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
         })
         .collect();
     let m = metadata(9, 9, vec![], jpeg, vec![0.; 9], vec![]);
-    let p = prepare(&m, Threshold::Manual(2)).unwrap();
+    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
     let gpu = Context::test();
     let original = gpu
         .upload(
@@ -509,8 +516,18 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
         let input = gpu
             .upload("Dark defect camera code fixture", &samples)
             .unwrap();
-        let output = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
+        let [width, height, ..] = p.params.source;
+        let extent = [width, height];
+        let result = check_allocation(
+            gpu.executor(),
+            "Repair",
+            &p,
+            extent,
+            &[(&input, extent), (&original, extent)],
+            &[true],
+        );
+        let actual =
+            bytemuck::cast_slice::<u8, f32>(&gpu.readback(result.buffer()).unwrap()).to_vec();
         assert_eq!(
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&samples)
@@ -595,7 +612,7 @@ fn flower_dark_defect_is_restored_by_complete_camera_repair() {
 
 #[test]
 fn independent_cluster_batches_keep_overlapping_searches_in_order() {
-    let mut p = Prepared::default();
+    let mut original = Vec::new();
     for (i, rect) in [
         [0, 0, 10, 10],
         [30, 0, 10, 10],
@@ -606,17 +623,16 @@ fn independent_cluster_batches_keep_overlapping_searches_in_order() {
     .into_iter()
     .enumerate()
     {
-        p.clusters.push(Cluster {
+        original.push(Cluster {
             rect,
             indices: [0, 0, 0, i as u32],
         });
     }
-    let original = p.clusters.clone();
-    prepare_cluster_batches(&mut p);
-    assert_eq!(p.cluster_batches, [[0, 2], [2, 2], [4, 1]]);
+    let (clusters, batches) = prepare_cluster_batches(&original);
+    assert_eq!(batches, [[0, 2], [2, 2], [4, 1]]);
     let mut levels = vec![0; original.len()];
-    for (level, &[start, count]) in p.cluster_batches.iter().enumerate() {
-        for c in &p.clusters[start as usize..(start + count) as usize] {
+    for (level, &[start, count]) in batches.iter().enumerate() {
+        for c in &clusters[start as usize..(start + count) as usize] {
             levels[c.indices[3] as usize] = level;
         }
     }
@@ -630,9 +646,8 @@ fn independent_cluster_batches_keep_overlapping_searches_in_order() {
             }
         }
     }
-    let mut empty = Prepared::default();
-    prepare_cluster_batches(&mut empty);
-    assert!(empty.cluster_batches.is_empty());
+    let (clusters, batches) = prepare_cluster_batches(&[]);
+    assert!(clusters.is_empty() && batches.is_empty());
 }
 
 #[test]
@@ -641,16 +656,9 @@ fn independent_cluster_batches_match_ordered_dispatches() {
     let gpu = Context::test();
     let width = 160usize;
     let height = 96usize;
-    let mut p = Prepared {
-        params: Params {
-            source: [width as u32, height as u32, 0, 0],
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut words = Vec::new();
+    let mut packed = PackedClusters::default();
     for (x, y) in [
-        (16u16, 16u16),
+        (16, 16),
         (64, 16),
         (112, 16),
         (20, 18),
@@ -660,20 +668,18 @@ fn independent_cluster_batches_match_ordered_dispatches() {
         (88, 64),
         (136, 64),
     ] {
-        words.extend([
-            2u16 << 14 | 2 << 7 | 2,
-            y,
-            x,
-            8 << 8 | 2,
-            7,
-            1 << 10 | 1 << 4 | 2,
-        ]);
+        packed
+            .append(
+                [width as u32, height as u32],
+                [x, y, 2, 2],
+                8,
+                [[0, 0, 7], [1, 1, 2]].into_iter(),
+            )
+            .unwrap();
     }
-    prepare_clusters(&mut p, &words, 2, 8).unwrap();
-    let original = p.clusters.clone();
-    prepare_cluster_batches(&mut p);
-    assert!(p.cluster_batches.iter().any(|b| b[1] > 1));
-    assert!(p.cluster_batches.len() > 1);
+    let (clusters, batches) = prepare_cluster_batches(&packed.clusters);
+    assert!(batches.iter().any(|b| b[1] > 1));
+    assert!(batches.len() > 1);
     let samples: Vec<f32> = (0..width * height * 3)
         .map(|i| ((i * 8191 + i / 17) % 4093) as f32 * 0.13)
         .collect();
@@ -683,15 +689,17 @@ fn independent_cluster_batches_match_ordered_dispatches() {
             .upload("Cluster scheduling descriptors", clusters)
             .unwrap();
         let members = gpu
-            .upload("Cluster scheduling members", &p.members)
+            .upload("Cluster scheduling members", &packed.members)
             .unwrap();
-        let mut masks = gpu.upload("Cluster scheduling masks", &p.masks).unwrap();
+        let mut masks = gpu
+            .upload("Cluster scheduling masks", &packed.masks)
+            .unwrap();
         for &[first, count] in batches {
             let uniform = gpu
                 .uniform(&[width as u32, height as u32, first, 0])
                 .unwrap();
             gpu.dispatch(
-                Kernel::ClusterRepair,
+                cluster::MAIN,
                 &mut [
                     (0, Write(output.write())),
                     (1, Read(&clusters)),
@@ -700,7 +708,6 @@ fn independent_cluster_batches_match_ordered_dispatches() {
                     (4, Read(&uniform)),
                 ],
                 [count, 1],
-                &mut Default::default(),
             );
         }
         (
@@ -708,8 +715,78 @@ fn independent_cluster_batches_match_ordered_dispatches() {
             gpu.readback(&masks).unwrap(),
         )
     };
-    let ordered: Vec<_> = (0..original.len() as u32).map(|i| [i, 1]).collect();
-    let serial = run(&original, &ordered);
-    let concurrent = run(&p.clusters, &p.cluster_batches);
+    let ordered: Vec<_> = (0..packed.clusters.len() as u32).map(|i| [i, 1]).collect();
+    let serial = run(&packed.clusters, &ordered);
+    let concurrent = run(&clusters, &batches);
     assert_eq!(serial, concurrent);
+
+    let extent = [width as u32, height as u32];
+    let prepared = std::sync::Arc::new(
+        super::prepare(Input {
+            extent,
+            records: vec![],
+            main_count: 0,
+            cutoff: 0,
+            model: [0.; 9],
+            clusters: packed,
+        })
+        .unwrap(),
+    );
+    let input = gpu.upload("Cluster-only input", &samples).unwrap();
+    let before = gpu.executor().activity();
+    let output = check_allocation(
+        gpu.executor(),
+        "Repair",
+        &prepared,
+        extent,
+        &[(&input, extent), (&input, extent)],
+        &[true],
+    );
+    assert_eq!(
+        gpu.executor().activity().since(before).dispatches,
+        batches.len() as u64
+    );
+    assert_eq!(gpu.readback(output.buffer()).unwrap(), serial.0);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn repair_requires_original_and_calibrated_layers_on_the_record_grid() {
+    use crate::graph::contract::run_for_test_with_grids;
+
+    let (metadata, _) = fixture();
+    let repair = std::sync::Arc::new(prepare(&metadata, Threshold::Manual(2)).unwrap());
+    let [width, height, ..] = repair.params.source;
+    let extent = [width, height];
+    let other = [width * 2, height / 2];
+    let samples = (width * height * 3) as usize;
+    let gpu = Context::test();
+    let calibrated = gpu
+        .upload("Calibrated layers", &vec![1_f32; samples])
+        .unwrap();
+    let original = gpu
+        .upload("Original layers", &vec![1_f32; samples])
+        .unwrap();
+    let extra = gpu
+        .upload("Extra sensor pixel", &vec![1_f32; samples + 3])
+        .unwrap();
+    for (grid, raw, raw_grid) in [
+        (extent, &original, other),
+        (other, &original, other),
+        (extent, &extra, extent),
+    ] {
+        let result = run_for_test_with_grids(
+            gpu.executor(),
+            "Repair",
+            &repair,
+            grid,
+            &[(&calibrated, grid), (raw, raw_grid)],
+            &mut Profile::default(),
+        );
+        assert!(
+            result.is_err(),
+            "accepted {grid:?} and {raw_grid:?} with {} original bytes",
+            raw.size()
+        );
+    }
 }

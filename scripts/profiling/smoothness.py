@@ -1,4 +1,4 @@
-"""Record and compare portable UI hitching, single/multi-edit consistency, and GPU saturation."""
+"""Record and compare portable UI hitching, single/multi-edit consistency, and GPU pass sums."""
 
 import argparse
 import json
@@ -9,7 +9,11 @@ import subprocess
 import sys
 
 from interaction_latency import summarize_distribution, summarize_paint_hitches
-from summarize import parse_record
+from summarize import incomplete_gpu_profile, parse_record, stats
+
+
+GPU_RATIO_NOTE = ('GPU passes can overlap, so their summed durations can exceed 100% '
+                  'of the group wall time measured in a separate Off run.')
 
 
 HITCHING_CASES = (
@@ -86,7 +90,7 @@ HEADLESS_EDIT_CASES = (
 
 
 def parse_editing_jsonl(path):
-    """Parse profile_editing JSONL into group/photo consistency and GPU saturation stats."""
+    """Parse profile_editing JSONL into group/photo consistency and GPU pass sums."""
     records = []
     for line in Path(path).read_text().splitlines():
         if not line.strip():
@@ -116,14 +120,15 @@ def parse_editing_jsonl(path):
         'storage_bytes': [],
         'reused_bytes': [],
     }
+    incomplete = sum(map(incomplete_gpu_profile, kept_photos))
     for row in kept_photos:
         act = row.get('activity') or {}
         for key in activity_totals:
             if key in act:
                 activity_totals[key].append(act[key])
         gpu_passes = (row.get('profile') or {}).get('gpu') or []
-        if gpu_passes:
-            total_gpu = sum(item.get('milliseconds', 0.0) for item in gpu_passes)
+        if row['mode'] == 'gpu' and gpu_passes and not incomplete:
+            total_gpu = sum(item['milliseconds'] for item in gpu_passes)
             gpu_photo_totals.append(total_gpu)
             round_idx = row.get('round', 0)
             gpu_by_round[round_idx] = gpu_by_round.get(round_idx, 0.0) + total_gpu
@@ -132,7 +137,7 @@ def parse_editing_jsonl(path):
                 gpu_ratios.append(100.0 * total_gpu / wall)
             for item in gpu_passes:
                 stage = item.get('stage', 'unknown')
-                kernel_totals[stage] = kernel_totals.get(stage, 0.0) + item.get('milliseconds', 0.0)
+                kernel_totals[stage] = kernel_totals.get(stage, 0.0) + item['milliseconds']
 
     gpu_group_totals = [gpu_by_round[r] for r in sorted(gpu_by_round)]
     count_gpu = len(gpu_photo_totals)
@@ -151,9 +156,10 @@ def parse_editing_jsonl(path):
         'scale_divisor': setup.get('nominal_scale_divisor'),
         'group_ms': summarize_distribution(group_ms),
         'photo_ms': summarize_distribution(photo_ms),
+        'incomplete_gpu_profiles': incomplete,
         'gpu_pass_sum_ms': summarize_distribution(gpu_group_totals) if gpu_group_totals else None,
         'gpu_photo_pass_sum_ms': summarize_distribution(gpu_photo_totals) if gpu_photo_totals else None,
-        'gpu_saturation_pct': summarize_distribution(gpu_ratios) if gpu_ratios else None,
+        'gpu_pass_sum_over_photo_wall_pct': stats(gpu_ratios) if gpu_ratios else None,
         'mean_activity': {k: mean_or_none(v) for k, v in activity_totals.items()},
         'top_kernels': top_kernels,
     }
@@ -265,14 +271,13 @@ def run_headless_case(editing_binary, sources, edit_kind, resolution, reduced,
     invoke(gpu_jsonl, 'gpu', max(3, min(repeats, 5)))
     off_stats = parse_editing_jsonl(off_jsonl)
     gpu_stats = parse_editing_jsonl(gpu_jsonl)
-    # Compute whole-GPU saturation as (median group GPU pass sum from GPU run) / (median Off group wall time).
     off_wall = off_stats['group_ms']['median_ms']
     gpu_pass = gpu_stats['gpu_pass_sum_ms']['median_ms'] if gpu_stats.get('gpu_pass_sum_ms') else None
-    off_saturation = (100.0 * gpu_pass / off_wall) if (off_wall and gpu_pass is not None and off_wall > 0) else None
+    pass_ratio = (100.0 * gpu_pass / off_wall) if (off_wall and gpu_pass is not None and off_wall > 0) else None
     return {
         'off': off_stats,
         'gpu': gpu_stats,
-        'gpu_over_off_wall_pct': off_saturation,
+        'gpu_pass_sum_over_off_wall_pct': pass_ratio,
     }
 
 
@@ -383,21 +388,21 @@ def format_report(report):
 
     headless = report.get('headless_edits') or {}
     if headless:
-        lines.append('## Headless Slider Matrix & GPU Saturation')
-        lines.append('| Case | Off Group med / p95 / max (ms) | Off IQR (ms) | <=8.3ms | Group GPU Sum (ms) | GPU Sat (GPU/Off) | Per-Photo Reused / Storage (MiB) |')
+        lines.extend(['## Headless slider timings', '', GPU_RATIO_NOTE, ''])
+        lines.append('| Case | Off Group med / p95 / max (ms) | Off IQR (ms) | <=8.3ms | Group GPU pass sum (ms) | GPU pass sum / Off wall | Per-Photo Reused / Storage (MiB) |')
         lines.append('| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
         for label, entry in headless.items():
             off = entry['off']
             g = off['group_ms']
             gpu_sum = (entry['gpu'].get('gpu_pass_sum_ms') or {}).get('median_ms')
-            sat = entry.get('gpu_over_off_wall_pct')
+            ratio = entry.get('gpu_pass_sum_over_off_wall_pct')
             act = off.get('mean_activity') or {}
             reused = (act.get('reused_bytes') or 0) / (1024 * 1024)
             storage = (act.get('storage_bytes') or 0) / (1024 * 1024)
             lines.append(
                 f"| {label} | {_fmt(g['median_ms'])} / {_fmt(g['p95_ms'])} / {_fmt(g['max_ms'])} | "
                 f"{_fmt(g['iqr_ms'])} | {_fmt(g['within_120hz_pct'], 0, '%')} | "
-                f"{_fmt(gpu_sum)} | {_fmt(sat, 1, '%')} | {reused:.1f} / {storage:.1f} |"
+                f"{_fmt(gpu_sum)} | {_fmt(ratio, 1, '%')} | {reused:.1f} / {storage:.1f} |"
             )
         lines.append('')
     return '\n'.join(lines)
@@ -447,8 +452,8 @@ def format_comparison(before, after):
     ae = after.get('headless_edits') or {}
     shared_e = [k for k in be if k in ae]
     if shared_e:
-        lines.append('## Headless Slider Comparison (Before -> After)')
-        lines.append('| Case | Off med (ms) | Off p95 (ms) | GPU Sat |')
+        lines.extend(['## Headless Slider Comparison (Before -> After)', '', GPU_RATIO_NOTE, ''])
+        lines.append('| Case | Off med (ms) | Off p95 (ms) | GPU pass sum / Off wall |')
         lines.append('| --- | ---: | ---: | ---: |')
         for label in shared_e:
             b, a = be[label], ae[label]
@@ -458,7 +463,7 @@ def format_comparison(before, after):
             lines.append(
                 f"| {label} | {_fmt(bm)} -> {_fmt(am)}{delta} | "
                 f"{_fmt(b['off']['group_ms']['p95_ms'])} -> {_fmt(a['off']['group_ms']['p95_ms'])} | "
-                f"{_fmt(b.get('gpu_over_off_wall_pct'), 1, '%')} -> {_fmt(a.get('gpu_over_off_wall_pct'), 1, '%')} |"
+                f"{_fmt(b.get('gpu_pass_sum_over_off_wall_pct'), 1, '%')} -> {_fmt(a.get('gpu_pass_sum_over_off_wall_pct'), 1, '%')} |"
             )
         lines.append('')
     return '\n'.join(lines)

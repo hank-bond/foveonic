@@ -1,10 +1,8 @@
 // Repair serial-matched locations only when they are outliers in the current shot.
 struct Params {
     source: vec4<u32>, // Native extent, sparse count and clipped-only flag.
-    area: vec4<u32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
-@group(0) @binding(1) var<storage, read> original: array<f32>;
 // The defect set's entries: pixel and channel mask (defect_search.wgsl).
 @group(0) @binding(7) var<storage, read> defect_entries: array<vec2<u32>>;
 @group(0) @binding(8) var<storage, read_write> repaired: array<f32>;
@@ -28,7 +26,7 @@ fn calibrated_defect_repair(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= p.source.z { return; }
     let pixel = defect_entries[id.x].x;
     let mask = defect_entries[id.x].y;
-    let triplet = vec3(original[pixel * LAYERS], original[pixel * LAYERS + 1u], original[pixel * LAYERS + 2u]);
+    let triplet = vec3(repaired[pixel * LAYERS], repaired[pixel * LAYERS + 1u], repaired[pixel * LAYERS + 2u]);
     if p.source.w != 0u && !any(triplet >= vec3(CLIPPED_CODE)) { return; }
     let point = vec2(pixel % p.source.x, pixel / p.source.x);
     for (var c = 0u; c < LAYERS; c++) {
@@ -42,7 +40,7 @@ fn calibrated_defect_repair(@builtin(global_invocation_id) id: vec3<u32>) {
                 let y = reflect(i32(point.y) + dy, p.source.y);
                 let neighbor = y * p.source.x + x;
                 if (defect_state(neighbor, p.source.z) & (1u << c)) != 0u { continue; }
-                let value = original[neighbor * LAYERS + c];
+                let value = repaired[neighbor * LAYERS + c];
                 var j = n;
                 loop {
                     if j == 0u { break; }

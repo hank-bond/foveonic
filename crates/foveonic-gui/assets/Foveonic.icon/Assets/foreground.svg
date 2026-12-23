@@ -1,64 +1,123 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <svg width="921.6" height="921.6" viewBox="40.814 49.761 355.048 247.2705" role="img" aria-labelledby="title desc" x="51.19999999999999" y="51.19999999999999">
-    <title id="title">Four-layer X logo</title>
-    <desc id="desc">Orthographic X slabs with a softly lit graphite face above cobalt blue, yellow-green, and vermilion layers. The thicker slabs improve small-size separation.</desc>
-    <defs>
-      <polygon id="x-face" points="96.006,65.599 182.025,60.436 212.691,98.469 267.078,55.330 359.862,49.761 245.946,139.661 309.503,218.551 223.484,223.714 190.860,183.200 132.632,229.167 40.814,234.678 157.696,142.091" />
-      <linearGradient id="top-light" x1="0" y1="0" x2="0.65" y2="1">
-        <stop offset="0" stop-color="#525964" />
-        <stop offset="0.48" stop-color="#333a45" />
-        <stop offset="1" stop-color="#181d26" />
-      </linearGradient>
-    </defs>
-    <g id="red-layer" transform="translate(30 51.9615)">
-      <polygon points="359.862,49.761 245.946,139.661 251.946,150.053 365.862,60.153" fill="#bd2d27" />
-      <polygon points="309.503,218.551 223.484,223.714 229.484,234.106 315.503,228.943" fill="#a92421" />
-      <polygon points="223.484,223.714 190.860,183.200 196.860,193.592 229.484,234.106" fill="#7f1c1c" />
-      <polygon points="190.860,183.200 132.632,229.167 138.632,239.559 196.860,193.592" fill="#bd2d27" />
-      <polygon points="132.632,229.167 40.814,234.678 46.814,245.070 138.632,239.559" fill="#a92421" />
-      <polygon points="157.696,142.091 96.006,65.599 102.006,75.991 163.696,152.483" fill="#7f1c1c" />
-      <use xlink:href="#x-face" fill="#f0463c" />
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 800 800" role="img" aria-labelledby="title desc">
+  <title id="title">Foveonic italic f</title>
+  <desc id="desc">An italic f with curled ends stacked over thick blue, green and red plates.</desc>
+  <style>
+    @media (max-width: 224px) {
+      #inset-face { stroke-width: 10; }
+      #face-tint { opacity: .14; }
+    }
+    @media (max-width: 160px) {
+      #inset-face { stroke-width: 4; }
+      #face-tint { opacity: 0; }
+    }
+    @media (max-width: 80px) {
+      #inset-face { stroke-width: 0; }
+    }
+  </style>
+  <defs>
+    <path id="italic-f" d="       M 315 305       C 343.2 182.86 435.12 73.53 558.27 73.53       C 632.47 73.53 681.68 113.23 681.68 157.51       C 681.68 193.03 649.99 223.58 615.86 223.58       C 586.41 223.58 562.58 200.85 562.58 173.17       C 562.58 150.24 578.95 128.14 604 120       C 592.01 112.21 577.9 109.13 565.46 109.13       C 495.52 109.13 455.52 206.46 435 303       L 570 301 536 359 423 360       C 390.96 524.84 327.94 681.48 189.03 681.48       C 126.07 681.48 89.18 649.28 89.18 612.55       C 89.18 578 121.83 546.44 157.12 546.44       C 187.31 546.44 211.41 569.54 211.41 597.08       C 211.41 616.97 198.85 635.98 179 644       C 211.96 649.22 239.47 606.53 258.72 556.39       C 281.14 497.98 292.32 429.44 303 362       L 191 363 228 307 Z" />
+    <path id="joins" d="       M 666.39 116.32 l 12 15 -30 20 -12 -15 Z       M 573.37 203.53 l 12 15 30 -20 -12 -15 Z       M 200.62 566.88 l 12 15 -30 20 -12 -15 Z       M 101.98 647.9 l 12 15 30 -20 -12 -15 Z       M 191 363 l 12 15 112 -1 -12 -15 Z       M 570 301 l 12 15 -34 58 -12 -15 Z" />
+    <path id="underside" d="M 191 363 l 12 15 112 -1 -12 -15 Z M 423 360 l 12 15 113 -1 -12 -15 Z" fill="#06122a" opacity=".24" />
+    <linearGradient id="side-light" gradientUnits="userSpaceOnUse" x1="80" y1="620" x2="690" y2="132">
+      <stop stop-color="#06122a" stop-opacity=".65" />
+      <stop offset=".06" stop-color="#06122a" stop-opacity=".46" />
+      <stop offset=".18" stop-color="#06122a" stop-opacity=".32" />
+      <stop offset=".36" stop-color="#06122a" stop-opacity=".27" />
+      <stop offset=".56" stop-color="#06122a" stop-opacity=".38" />
+      <stop offset=".75" stop-color="#06122a" stop-opacity=".25" />
+      <stop offset=".83" stop-color="#06122a" stop-opacity=".58" />
+      <stop offset=".91" stop-color="#06122a" stop-opacity=".34" />
+      <stop offset="1" stop-color="#06122a" stop-opacity=".12" />
+    </linearGradient>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse" x1="102" y1="85" x2="293.18" y2="667.12">
+      <stop offset="0" stop-color="#738397" />
+      <stop offset=".22" stop-color="#455263" />
+      <stop offset=".38" stop-color="#263043" />
+      <stop offset=".43" stop-color="#242e40" />
+      <stop offset=".55" stop-color="#455264" />
+      <stop offset=".61" stop-color="#455163" />
+      <stop offset=".79" stop-color="#202a3c" />
+      <stop offset="1" stop-color="#121822" />
+    </linearGradient>
+    <clipPath id="bevel">
+      <use xlink:href="#italic-f" />
+    </clipPath>
+    <linearGradient id="upper-turn" gradientUnits="userSpaceOnUse" x1="548" y1="96" x2="657" y2="204">
+      <stop offset="0" stop-color="#839bb5" />
+      <stop offset="0.15" stop-color="#cedcf0" />
+      <stop offset="0.4" stop-color="#839bb5" />
+      <stop offset="0.6" stop-color="#415372" />
+      <stop offset="0.78" stop-color="#0d1622" />
+      <stop offset="1" stop-color="#192535" />
+    </linearGradient>
+    <linearGradient id="lower-turn" gradientUnits="userSpaceOnUse" x1="107" y1="560" x2="216" y2="662">
+      <stop offset="0" stop-color="#cedcf0" />
+      <stop offset="0.14" stop-color="#839bb5" />
+      <stop offset="0.33" stop-color="#526882" />
+      <stop offset="0.5" stop-color="#192535" />
+      <stop offset="0.67" stop-color="#0d1622" />
+      <stop offset="0.84" stop-color="#192535" />
+    </linearGradient>
+    <linearGradient id="stem-light" gradientUnits="userSpaceOnUse" x1="210" y1="578" x2="492" y2="112">
+      <stop offset="0" stop-color="#526882" />
+      <stop offset="0.23" stop-color="#839bb5" />
+      <stop offset="0.34" stop-color="#cedcf0" />
+      <stop offset="0.49" stop-color="#526882" />
+      <stop offset="0.79" stop-color="#839bb5" />
+      <stop offset="0.9" stop-color="#cedcf0" />
+      <stop offset="1" stop-color="#839bb5" />
+    </linearGradient>
+    <linearGradient id="stem-shade" gradientUnits="userSpaceOnUse" x1="287" y1="650" x2="510" y2="172">
+      <stop offset="0" stop-color="#192535" />
+      <stop offset="0.32" stop-color="#415372" />
+      <stop offset="0.48" stop-color="#192535" />
+      <stop offset="0.7" stop-color="#415372" />
+      <stop offset="1" stop-color="#0d1622" />
+    </linearGradient>
+  </defs>
+  <g id="logo" transform="translate(-20 -20)">
+    <g id="red-layer" transform="translate(60 75)" fill="#ff3723">
+      <use xlink:href="#joins" />
+      <use xlink:href="#joins" fill="url(#side-light)" />
+      <use xlink:href="#italic-f" x="12" y="15" />
+      <use xlink:href="#italic-f" x="12" y="15" fill="url(#side-light)" />
+      <use xlink:href="#underside" />
+      <use xlink:href="#italic-f" />
     </g>
-    <g id="green-layer" transform="translate(20 34.641)">
-      <polygon points="359.862,49.761 245.946,139.661 251.946,150.053 365.862,60.153" fill="#4e942a" />
-      <polygon points="309.503,218.551 223.484,223.714 229.484,234.106 315.503,228.943" fill="#438024" />
-      <polygon points="223.484,223.714 190.860,183.200 196.860,193.592 229.484,234.106" fill="#315c1d" />
-      <polygon points="190.860,183.200 132.632,229.167 138.632,239.559 196.860,193.592" fill="#4e942a" />
-      <polygon points="132.632,229.167 40.814,234.678 46.814,245.070 138.632,239.559" fill="#438024" />
-      <polygon points="157.696,142.091 96.006,65.599 102.006,75.991 163.696,152.483" fill="#315c1d" />
-      <use xlink:href="#x-face" fill="#73c842" />
+    <g id="green-layer" transform="translate(40 50)" fill="#73e228">
+      <use xlink:href="#joins" />
+      <use xlink:href="#joins" fill="url(#side-light)" />
+      <use xlink:href="#italic-f" x="12" y="15" />
+      <use xlink:href="#italic-f" x="12" y="15" fill="url(#side-light)" />
+      <use xlink:href="#underside" />
+      <use xlink:href="#italic-f" />
     </g>
-    <g id="blue-layer" transform="translate(10 17.3205)">
-      <polygon points="359.862,49.761 245.946,139.661 251.946,150.053 365.862,60.153" fill="#1c4dac" />
-      <polygon points="309.503,218.551 223.484,223.714 229.484,234.106 315.503,228.943" fill="#183f90" />
-      <polygon points="223.484,223.714 190.860,183.200 196.860,193.592 229.484,234.106" fill="#142d60" />
-      <polygon points="190.860,183.200 132.632,229.167 138.632,239.559 196.860,193.592" fill="#1c4dac" />
-      <polygon points="132.632,229.167 40.814,234.678 46.814,245.070 138.632,239.559" fill="#183f90" />
-      <polygon points="157.696,142.091 96.006,65.599 102.006,75.991 163.696,152.483" fill="#142d60" />
-      <use xlink:href="#x-face" fill="#2767db" />
+    <g id="blue-layer" transform="translate(20 25)" fill="#237aff">
+      <use xlink:href="#joins" />
+      <use xlink:href="#joins" fill="url(#side-light)" />
+      <use xlink:href="#italic-f" x="12" y="15" />
+      <use xlink:href="#italic-f" x="12" y="15" fill="url(#side-light)" />
+      <use xlink:href="#underside" />
+      <use xlink:href="#italic-f" />
     </g>
-    <g id="black-layer">
-      <polygon points="359.862,49.761 245.946,139.661 251.946,150.053 365.862,60.153" fill="#252d38" />
-      <polygon points="309.503,218.551 223.484,223.714 229.484,234.106 315.503,228.943" fill="#202630" />
-      <polygon points="223.484,223.714 190.860,183.200 196.860,193.592 229.484,234.106" fill="#121720" />
-      <polygon points="190.860,183.200 132.632,229.167 138.632,239.559 196.860,193.592" fill="#252d38" />
-      <polygon points="132.632,229.167 40.814,234.678 46.814,245.070 138.632,239.559" fill="#202630" />
-      <polygon points="157.696,142.091 96.006,65.599 102.006,75.991 163.696,152.483" fill="#121720" />
-      <use xlink:href="#x-face" fill="url(#top-light)" />
-      <g id="directional-bevel">
-        <polygon points="96.0060,65.5990 182.0250,60.4360 181.3883,61.8767 98.8004,66.8338" fill="#5e6979" />
-        <polygon points="182.0250,60.4360 212.6910,98.4690 212.4729,100.4289 181.3883,61.8767" fill="#2c3441" />
-        <polygon points="212.6910,98.4690 267.0780,55.3300 267.6023,56.7010 212.4729,100.4289" fill="#687484" />
-        <polygon points="267.0780,55.3300 359.8620,49.7610 355.4926,51.4258 267.6023,56.7010" fill="#5e6979" />
-        <polygon points="359.8620,49.7610 245.9460,139.6610 243.9686,139.4381 355.4926,51.4258" fill="#10151d" />
-        <polygon points="245.9460,139.6610 309.5030,218.5510 306.7103,217.3161 243.9686,139.4381" fill="#2c3441" />
-        <polygon points="309.5030,218.5510 223.4840,223.7140 224.1213,222.2732 306.7103,217.3161" fill="#141a23" />
-        <polygon points="223.4840,223.7140 190.8600,183.2000 191.0808,181.2420 224.1213,222.2732" fill="#29313e" />
-        <polygon points="190.8600,183.2000 132.6320,229.1670 132.1095,227.7958 191.0808,181.2420" fill="#10151d" />
-        <polygon points="132.6320,229.1670 40.8140,234.6780 45.1692,233.0141 132.1095,227.7958" fill="#141a23" />
-        <polygon points="40.8140,234.6780 157.6960,142.0910 159.6724,142.3115 45.1692,233.0141" fill="#687484" />
-        <polygon points="157.6960,142.0910 96.0060,65.5990 98.8004,66.8338 159.6724,142.3115" fill="#29313e" />
+    <g id="top-layer" fill="#27354a">
+      <use xlink:href="#joins" />
+      <use xlink:href="#joins" fill="url(#side-light)" />
+      <use xlink:href="#italic-f" x="12" y="15" />
+      <use xlink:href="#italic-f" x="12" y="15" fill="url(#side-light)" />
+      <use xlink:href="#underside" />
+      <g clip-path="url(#bevel)">
+        <rect x="90" y="70" width="600" height="620" fill="url(#stem-shade)" />
+        <path fill="url(#stem-light)" d="M 315 305 L 326.37 318.74 369 307 Q 420 92 557 92 V 52 H 276 Z           M 179 644 L 194 640 217 617 240 472 303 362 319.42 347.85 379 373 Q 300 662 175 663 L 155 640 Z" />
+        <path fill="url(#upper-turn)" d="M 542 55 H 700 V 240 H 530 V 140 L 604 120 625 129 607 92 H 542 Z" />
+        <path fill="url(#lower-turn)" d="M 80 530 H 217 V 617 L 194 640 179 644 155 640 175 663 236 664 V 690 H 80 Z" />
+        <path fill="#839bb5" d="M 228 307 L 315 305 326.37 318.74 235.64 320.83 Z           M 435 303 L 570 301 545.35 315.36 417.85 317.26 Z" />
+        <path fill="#526882" d="M 228 307 L 235.64 320.83 217.18 348.76 191 363 Z" />
+        <path fill="#415372" d="M 570 301 L 536 359 527.94 345.07 545.35 315.36 Z" />
+        <path fill="#0d1622" d="M 191 363 L 217.18 348.76 319.42 347.85 303 362 Z           M 423 360 L 411.39 346.1 527.94 345.07 536 359 Z" />
       </g>
+      <use id="face-tint" xlink:href="#italic-f" fill="url(#face)" opacity=".28" />
+      <path id="inset-face" fill="url(#face)" stroke="url(#face)" stroke-width="14" d="         M 326.37 318.74         C 350.7 196 440.9 87.53 558.27 87.53         C 628.9 87.53 667.68 124.8 667.68 157.51         C 667.68 185 642.1 209.58 615.86 209.58         C 593.5 209.58 576.58 192.5 576.58 173.17         C 576.58 150 598 130 625 129         C 612 105 587 95.13 565.46 95.13         C 476.8 95.13 436.8 217.9 417.85 317.26         L 545.35 315.36 527.94 345.07 411.39 346.1         C 379.8 516.5 317.9 667.48 189.03 667.48         C 129.9 667.48 103.18 638.3 103.18 612.55         C 103.18 586.4 129.5 560.44 157.12 560.44         C 180.3 560.44 197.41 578 197.41 597.08         C 197.41 618 178 637 155 640         C 201 692 250 618 271.79 561.41         C 296.8 496.2 307.9 420.4 319.42 347.85         L 217.18 348.76 235.64 320.83 Z" />
     </g>
-  </svg>
+  </g>
 </svg>

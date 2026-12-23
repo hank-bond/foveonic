@@ -1,8 +1,8 @@
-//! Checks each operation's declared reach on noise: samples outside what a rectangle's footprints read never change it.
+//! Checks that changing samples outside each input’s support region leaves the render region unchanged.
 
 use super::*;
 use crate::{
-    graph::{DataType, Demand, Footprint, Operation},
+    graph::{DataType, Demand, SupportRule},
     image::{Description, Layout, Space},
     interactive::Cache,
     render::{
@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-/// A small rectangle of output, so its footprint is much smaller than the image.
+/// A small rectangle of output, so its support region is much smaller than the image.
 const RECTANGLE: [u32; 2] = [13, 9];
 /// How far around each read rectangle the noise is redrawn. An operation
 /// whose real reach exceeds its declaration by less than this is caught.
@@ -47,13 +47,18 @@ struct NoiseLayout {
 }
 
 /// The layout of an input of `data` over `extent`, for the data a noise input
-/// can stand in for: images of floats and packed Lab codes.
+/// can stand in for, including non-displayable per-pixel buffers.
 fn layout(data: DataType, extent: [u32; 2]) -> Option<NoiseLayout> {
-    if data == DataType::PackedLabCodes {
+    let packed = match data {
+        DataType::PackedLabCodes => Some((3, (0., 65535.))),
+        DataType::ShadowColorGuide => Some((4, (-0.125, 0.125))),
+        _ => None,
+    };
+    if let Some((components, range)) = packed {
         return Some(NoiseLayout {
             extent,
-            components: 3,
-            range: (0., 65535.),
+            components,
+            range,
             description: None,
         });
     }
@@ -78,6 +83,24 @@ fn layout(data: DataType, extent: [u32; 2]) -> Option<NoiseLayout> {
         range,
         description: Some(description),
     })
+}
+
+#[test]
+fn shadow_guide_noise_fits_the_declared_grid() {
+    let extent = [5, 3];
+    let data = DataType::ShadowColorGuide;
+    let guide = layout(data, extent).unwrap();
+    let mut slot = Slot {
+        layout: guide,
+        samples: vec![0.; 15 * guide.components],
+    };
+    redraw(&mut slot, [1, 1, 4, 2], &mut Noise(1));
+    assert_eq!(
+        data.byte_len(extent),
+        Some(std::mem::size_of_val(slot.samples.as_slice()) as u64)
+    );
+    assert!(slot.samples[0] != 0.);
+    assert_eq!(&slot.samples[24..36], &[0.; 12]);
 }
 
 /// One input slot: its layout and noise.
@@ -113,6 +136,8 @@ fn run(
             ))
         })
         .collect::<crate::source::Result<Vec<_>>>()?;
+    // Seed the real connections so every input keeps its own grid. A stand-alone
+    // RenderedInput would inherit the camera's storage dimensions instead.
     let mut cache = Cache::holding(graph, values);
     let mut execution = Execution {
         cache: Some(&mut cache),
@@ -147,8 +172,8 @@ fn redraw(slot: &mut Slot, kept: [u32; 4], noise: &mut Noise) {
     }
 }
 
-/// The rectangles to check: two corners and the interior at several phases
-/// of the coarsest alignment its footprints depend on.
+/// Check two corners and several interior positions across the alignment
+/// phases required by the support rules.
 fn rectangles(extent: [u32; 2], alignment: u32) -> Vec<[u32; 4]> {
     let size = [RECTANGLE[0].min(extent[0]), RECTANGLE[1].min(extent[1])];
     let mut corners = vec![[0, 0], [extent[0] - size[0], extent[1] - size[1]]];
@@ -176,13 +201,11 @@ fn same_inside(extent: [u32; 2], a: &[u8], b: &[u8], rectangle: [u32; 4]) -> boo
     })
 }
 
-/// Check node `index` of `graph` alone on noise: its main output and each
-/// side output, through the footprints each declares. Returns what was
-/// found: None when the node has nothing a rectangle can be checked on.
+/// Check each output on noise using its declared support rules.
 fn check_node(
     engine: &Engine,
     source: &Source,
-    graph: &mut Graph,
+    graph: &Graph,
     extents: &[[u32; 2]],
     index: usize,
     seed: u64,
@@ -191,20 +214,7 @@ fn check_node(
     if node.inputs.is_empty() {
         return None;
     }
-    // Each output's footprint on every slot. A side output that does not
-    // read a slot leaves it as it is.
-    let reads: Vec<Vec<Footprint>> = {
-        let reach = node.operation.reach();
-        let mut reads = vec![reach.inputs.iter().map(|input| input.footprint).collect()];
-        for side in &reach.sides {
-            let mut footprints = vec![Footprint::Global; node.inputs.len()];
-            for &(slot, footprint) in side {
-                footprints[slot] = footprint;
-            }
-            reads.push(footprints);
-        }
-        reads
-    };
+    let reach = node.operation.region_requirements();
     let mut noise = Noise(seed);
     let mut slots = Vec::new();
     for &id in &node.inputs {
@@ -214,50 +224,22 @@ fn check_node(
         let samples = (0..count).map(|_| noise.sample(layout.range)).collect();
         slots.push(Slot { layout, samples });
     }
-    let extent = extents[node.outputs[0]];
     // An output laid out other than by pixel, such as a compact guide or a
     // table, cannot be compared rectangle by rectangle.
-    let checked: Vec<usize> = (0..node.outputs.len())
-        .filter(|&output| {
-            reads[output]
-                .iter()
-                .any(|footprint| *footprint != Footprint::Global)
-                && layout(graph.outputs[node.outputs[output]].data, extent).is_some()
-        })
-        .collect();
-    if checked.is_empty() {
-        return None;
-    }
-    let data: Vec<_> = node
-        .inputs
-        .iter()
-        .map(|&id| graph.outputs[id].data)
-        .collect();
-    let operation = std::mem::replace(&mut graph.nodes[index].operation, Operation::Source);
-    let mut alone = Graph::default();
-    let inputs: Vec<usize> = data
-        .into_iter()
-        .enumerate()
-        .map(|(slot, data)| {
-            alone
-                .add_scoped(
-                    Operation::RenderedInput { data },
-                    &[],
-                    &format!("slot {slot}"),
-                )
-                .unwrap()
-        })
-        .collect();
-    if let Err(error) = alone.add(operation, &inputs) {
-        return Some(Err(format!("cannot run alone: {error}")));
-    }
-    let outputs = alone.nodes.last().unwrap().outputs.clone();
-    let mut tight = Tight::Pointwise;
-    for output in checked {
-        let footprints = &reads[output];
-        let name = alone.outputs[outputs[output]].name;
+    let mut tight = None;
+    for (slot, &id) in node.outputs.iter().enumerate() {
+        let extent = extents[id];
+        let output = &graph.outputs[id];
+        let support_rules: Vec<_> = reach.support_rules(slot).collect();
+        if support_rules.iter().all(|&f| f == SupportRule::Global)
+            || layout(output.data, extent).is_none()
+        {
+            continue;
+        }
+        tight.get_or_insert(Tight::Pointwise);
+        let name = output.name;
         let output_of = |slots: &[Slot]| {
-            run(engine, source, &alone, &inputs, slots, outputs[output])
+            run(engine, source, graph, &node.inputs, slots, id)
                 .map_err(|error| format!("{name}: {error}"))
         };
         let base = match output_of(&slots) {
@@ -270,8 +252,8 @@ fn check_node(
             Err(error) => return Some(Err(error)),
         }
         // The output after redrawing every input outside what `rectangle`
-        // reads through each slot's footprint, as `adjust` changes it.
-        let mut redrawn = |rectangle: [u32; 4], adjust: &dyn Fn(Footprint) -> Footprint| {
+        // reads through each input’s support rule, as `adjust` changes it.
+        let mut redrawn = |rectangle: [u32; 4], adjust: &dyn Fn(SupportRule) -> SupportRule| {
             let mut redrawn: Vec<Slot> = slots
                 .iter()
                 .map(|slot| Slot {
@@ -279,8 +261,8 @@ fn check_node(
                     ..*slot
                 })
                 .collect();
-            for (slot, &footprint) in redrawn.iter_mut().zip(footprints) {
-                let read = adjust(footprint);
+            for (slot, &support_rule) in redrawn.iter_mut().zip(&support_rules) {
+                let read = adjust(support_rule);
                 match crate::graph::input_demand(
                     read,
                     Demand::Region(rectangle),
@@ -293,45 +275,45 @@ fn check_node(
             }
             output_of(&redrawn).map_err(|error| format!("{rectangle:?}: {error}"))
         };
-        // Every phase the footprints depend on together, as a patch aligns.
-        let alignment = footprints
-            .iter()
-            .fold(1, |alignment, footprint| match footprint {
-                Footprint::Halo { alignment: a, .. } => crate::graph::lcm(alignment, *a),
-                _ => alignment,
-            });
+        // Align the patch to every grid phase required by the support rules.
+        let alignment =
+            support_rules
+                .iter()
+                .fold(1, |alignment, support_rule| match support_rule {
+                    SupportRule::Halo { alignment: a, .. } => crate::graph::lcm(alignment, *a),
+                    _ => alignment,
+                });
         let rectangles = rectangles(extent, alignment);
         for &rectangle in &rectangles {
-            let changed = match redrawn(rectangle, &|footprint| footprint) {
+            let changed = match redrawn(rectangle, &|support_rule| support_rule) {
                 Ok(changed) => changed,
                 Err(error) => return Some(Err(error)),
             };
             if !same_inside(extent, &base, &changed, rectangle) {
                 return Some(Err(format!(
-                    "{name}: {rectangle:?} of {extent:?} changed when samples outside {footprints:?} did"
+                    "{name}: {rectangle:?} of {extent:?} changed after redrawing outside the support regions for {support_rules:?}"
                 )));
             }
         }
-        // Whether a main output's halo one sample narrower would already
-        // miss a read, on noise.
-        let narrower = |footprint| match footprint {
-            Footprint::Halo { radius, alignment } if radius > 0 => Footprint::Halo {
+        // Would narrowing this halo by one sample miss a read on noise?
+        let narrower = |support_rule| match support_rule {
+            SupportRule::Halo { radius, alignment } if radius > 0 => SupportRule::Halo {
                 radius: radius - 1,
                 alignment,
             },
-            footprint => footprint,
+            support_rule => support_rule,
         };
-        if output != 0 || footprints.iter().all(|&f| narrower(f) == f) {
+        if matches!(tight, Some(Tight::Unread)) || support_rules.iter().all(|&f| narrower(f) == f) {
             continue;
         }
         let interior = rectangles[rectangles.len() / 2];
-        tight = match redrawn(interior, &narrower) {
+        tight = Some(match redrawn(interior, &narrower) {
             Ok(changed) if same_inside(extent, &base, &changed, interior) => Tight::Unread,
             Ok(_) => Tight::Read,
             Err(error) => return Some(Err(error)),
-        };
+        });
     }
-    Some(Ok(tight))
+    tight.map(Ok)
 }
 
 /// Whether a halo's outermost ring is read on noise.
@@ -345,14 +327,12 @@ enum Tight {
     Unread,
 }
 
-/// Every operation that reads less than its whole input, run alone on noise:
-/// redrawing the samples outside what its footprints say a rectangle reads,
-/// at corners, in the interior and at every alignment phase, leaves that
-/// rectangle byte-identical. This covers operations before a patch's cut,
-/// which no patch compares.
+/// Redraw noise outside each input’s support region and check that the
+/// render region stays byte-identical. Test the corners, the interior and
+/// selected alignment phases, including operations before the patch’s cut.
 #[test]
 #[ignore = "gpu originals"]
-fn every_operation_reads_no_further_than_its_footprints() {
+fn every_operation_reads_only_within_its_support_regions() {
     let root = crate::test_originals();
     let engine = Engine::test_executor();
     let plain = || {
@@ -406,8 +386,8 @@ fn every_operation_reads_no_further_than_its_footprints() {
                 &mut Profile::default(),
                 &mut Execution::default(),
             );
-            let mut graph = match prepared {
-                Ok(prepared) => prepared.built.graph,
+            let graph = match prepared {
+                Ok((prepared, _)) => prepared.built.graph,
                 Err(error) => {
                     unbuilt.push(format!("{name}: {error}"));
                     continue;
@@ -415,8 +395,12 @@ fn every_operation_reads_no_further_than_its_footprints() {
             };
             let extents = graph.extents(RecipeInput::Original(&source).context().extent());
             for index in 0..graph.nodes.len() {
-                let main = graph.nodes[index].outputs[0];
-                let output = graph.outputs[main].name;
+                let output = graph.nodes[index]
+                    .outputs
+                    .iter()
+                    .map(|&id| graph.outputs[id].name)
+                    .min()
+                    .unwrap();
                 let key = graph.nodes[index].operation.key(output);
                 if checked
                     .iter()
@@ -429,7 +413,7 @@ fn every_operation_reads_no_further_than_its_footprints() {
                 match check_node(
                     &engine,
                     &source,
-                    &mut graph,
+                    &graph,
                     &extents,
                     index,
                     checked.len() as u64,

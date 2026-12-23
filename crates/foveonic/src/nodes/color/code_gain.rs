@@ -1,13 +1,22 @@
 //! Applies a bounded Q12 gain to signed linear RGB codes independently of filtering.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, In, LinearCodeRgb, NormalizedCodeRgb, Out, PreparedNode, Run,
+            UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
     source::Result,
 };
+
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Prepared as Params;
+    crate::gpu::bindings!(color::code_gain);
+}
 
 const Q12_UNIT: f32 = 4096.;
 
@@ -28,45 +37,48 @@ impl Prepared {
             shape: [extent[0], extent[1], (gain * Q12_UNIT) as u32, 0],
         })
     }
+}
 
-    pub(crate) fn with_extent(mut self, extent: [u32; 2]) -> Result<Self> {
-        if extent.contains(&0) {
-            return Err("invalid signed code gain extent".into());
-        }
-        self.shape[..2].copy_from_slice(&extent);
-        Ok(self)
-    }
+pub(crate) struct Ports {
+    params: UniformSlot<Self, Prepared>,
+    pub input: In<Self, NormalizedCodeRgb>,
+    pub output: Out<Self, LinearCodeRgb>,
+}
 
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(self)
+impl crate::recipe::NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height, _, _] = prepared.shape;
-    let mut output = gpu.storage(
-        "Gained signed RGB codes",
-        u64::from(width) * u64::from(height) * 12,
-    )?;
-    let uniform = gpu.uniform(prepared)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::CodeGain,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "submit signed code gain"
+    }
+    type Ports = Ports;
+    type Output = Image<LinearCodeRgb>;
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.shape[0], self.shape[1]]);
+        Ports {
+            params: b.uniform(),
+            input: b.input(NormalizedCodeRgb, SupportRule::Pointwise, Window::Whole),
+            output: b.output("color.gained-codes", LinearCodeRgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let mut gained = ctx.zeroed(ports.output, "Gained signed RGB codes")?;
+        shader::Main {
+            source: input.binding(),
+            params: &ctx.upload_uniform(ports.params, self)?,
+            destination: gained.binding(),
+        }
+        .dispatch(ctx);
+        Ok(gained)
+    }
 }
 
 #[cfg(test)]

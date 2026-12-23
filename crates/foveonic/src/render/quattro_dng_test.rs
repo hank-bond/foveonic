@@ -180,3 +180,35 @@ fn quattro_monochrome_dng_freezes_mix_and_defers_inactive_appearance() {
     assert_eq!(engine.gpu.readback(base.buffer()).unwrap(), expected);
     assert_eq!(base.settings().monochrome.mix, frozen_mix);
 }
+
+#[test]
+#[ignore = "gpu originals"]
+fn quattro_dng_bakes_edits_on_the_already_cropped_grid() {
+    let source = original();
+    let engine = Engine::test_executor();
+    let mut plain = controls(&source);
+    plain.photographic.tone_method = PhotographicMethod::Universal;
+    let (base, original) = samples(&engine, &source, &plain);
+    let mut gain = plain.clone();
+    gain.tonal_ranges.shadows = 0.5;
+    let mut color = plain;
+    color.color_editor_enabled = true;
+    color.photographic.color_editor.master.hue = 0.3;
+    for edit in [gain, color] {
+        let (image, pixels) = samples(&engine, &source, &edit);
+        assert_eq!(image.view(), base.view());
+        assert_eq!(image.description(), base.description());
+        assert!(pixels != original);
+        assert!(bytemuck::cast_slice::<_, f32>(&pixels)
+            .iter()
+            .all(|sample| sample.is_finite()));
+        dng::encode(
+            &engine,
+            &source,
+            &edit.for_export(),
+            &image,
+            &mut Default::default(),
+        )
+        .unwrap();
+    }
+}

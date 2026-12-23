@@ -3,12 +3,8 @@
 //! The finite positive-RGB contract follows the reference implementation's CSR worker.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
-    },
-    profile::Profile,
-    recipe::Key,
+    graph::contract::{Builder, ReadBinding, Run, TableSlot, UniformSlot, WriteBinding},
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -25,8 +21,8 @@ struct Params {
 
 pub(crate) struct Prepared {
     params: Params,
-    coefficients: Vec<[f32; 2]>,
-    intensity: Vec<f32>,
+    coefficients: Shared<[f32; 2]>,
+    intensity: Shared<f32>,
 }
 
 impl Prepared {
@@ -65,50 +61,68 @@ impl Prepared {
                 padding: [0; 2],
                 gains: [gains[0] as f32, gains[1] as f32, gains[2] as f32, 0.],
             },
-            coefficients,
-            intensity,
+            coefficients: coefficients.into(),
+            intensity: intensity.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.params.extent
     }
+    pub(super) fn account(&self, bytes: &mut RetainedBytes) {
+        self.intensity.account(bytes);
+        self.coefficients.account(bytes);
+    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.coefficients)
-            .slice(&self.intensity)
+            .with_shared(&self.coefficients)
+            .with_shared(&self.intensity)
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let extent = prepared.extent();
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if input.size() != bytes {
-        return Err("chromatic ratio input size does not match its extent".into());
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::chromatic_ratio);
+}
+
+pub(super) struct Work<P> {
+    params: UniformSlot<P, Params>,
+    coefficients: TableSlot<P, [f32; 2]>,
+    intensity: TableSlot<P, f32>,
+}
+
+impl Prepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            params: b.uniform(),
+            coefficients: b.table_slot("Chromatic ratio coefficients", self.coefficients.len()),
+            intensity: b.table_slot("Chromatic ratio intensity strengths", self.intensity.len()),
+        }
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let coefficients = gpu.upload("Chromatic ratio coefficients", &prepared.coefficients)?;
-    let intensity = gpu.upload("Chromatic ratio intensity strengths", &prepared.intensity)?;
-    let mut output = gpu.storage("Chromatic ratio noise suppression", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ChromaticRatio,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&coefficients)),
-            (3, Read(&intensity)),
-            (4, Write(output.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    pub(super) fn apply<P>(
+        &self,
+        ctx: &mut Run<P>,
+        work: Work<P>,
+        source: ReadBinding<f32>,
+        destination: WriteBinding<f32>,
+    ) -> Result<()> {
+        let [width, height] = self.extent();
+        source.check_size([width, height, 3])?;
+        let params = &ctx.upload_uniform(work.params, &self.params)?;
+        shader::ChromaticRatio {
+            source,
+            p: params,
+            coefficients: ctx
+                .upload_declared(work.coefficients, &self.coefficients)?
+                .binding(),
+            intensity: ctx
+                .upload_declared(work.intensity, &self.intensity)?
+                .binding(),
+            destination,
+        }
+        .dispatch(ctx);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

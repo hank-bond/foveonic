@@ -24,6 +24,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[camera_repair.rs](./camera_repair.rs)** Prepares ordered camera pixel repairs and dependency-safe batches of cluster searches.
 - **[chroma_clusters.rs](./chroma_clusters.rs)** Repairs ordered RGB clusters by matching nearby valid three-by-three templates.
 - **[chroma_repair.rs](./chroma_repair.rs)** Repairs ordered RGB defect records with directional and masked-neighborhood passes.
+- **[clipping_layout.rs](./clipping_layout.rs)** Defines the packed clipping layout shared by sensor preparation and WGSL.
 - **[color_field.rs](./color_field.rs)** Owns original evidence and working-grid GPU brightness/color recovery.
 - **[column_gain.rs](./column_gain.rs)** Applies per-column affine gains while preserving triplet or six-channel sensor storage.
 - **[defect_set.rs](./defect_set.rs)** Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
@@ -45,9 +46,9 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[phase_gain.rs](./phase_gain.rs)** Resizes interleaved phase gain maps and corrects blue samples below a supplied threshold.
 - **[pool.rs](./pool.rs)** Pools corrected numerical signals with complete edge cells and categorical provenance.
 - **[red_detail.rs](./red_detail.rs)** Adds signed red-channel detail using a separable five-row binomial support.
-- **[repair.rs](./repair.rs)** Selects camera-derived cutoffs and preserves ordered camera records for masked GPU correction.
 - **[rgb_despeckle.rs](./rgb_despeckle.rs)** Removes isolated RGB excursions using immutable five-by-five neighborhoods.
 - **[row_guard.rs](./row_guard.rs)** Bounds row offsets with scale-aware image evidence, Gaussian supports and layer covariance.
+- **[shaders.rs](./shaders.rs)** Assembles the sensor shaders and their shared WGSL for kernel discovery.
 - **[shield_noise.rs](./shield_noise.rs)** Predicts native green-magenta row and column errors from the original shield samples.
 - **[signed_repair.rs](./signed_repair.rs)** Repairs signed RGB code values with ordered packed records or a vertically ordered despeckle sweep.
 - **[sparse_repair.rs](./sparse_repair.rs)** Repairs sparse RGB defects with optional four-phase blue ghost and pattern passes.

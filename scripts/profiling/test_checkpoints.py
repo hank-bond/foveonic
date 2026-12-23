@@ -22,15 +22,15 @@ def fixture():
         {'id':0, 'name':'sensor', 'producer':0, 'dependencies':[], 'data_type':'rgb', 'session_hint':False, 'sensor_data':False},
         {'id':1, 'name':'linear', 'producer':1, 'dependencies':[0], 'data_type':'rgb', 'session_hint':True, 'sensor_data':False},
         {'id':2, 'name':'final', 'producer':2, 'dependencies':[0,1], 'data_type':'rgb', 'session_hint':False, 'sensor_data':False}]}
-    def node(ordinal, rid, start, end, shared_start=None, shared_end=None):
+    def node(ordinal, rid, start, end):
         return {'graph_id':1, 'ordinal':ordinal, 'operation':f'op{ordinal}', 'executed':True,
-                'started_ms':ordinal*2., 'host_milliseconds':0.5, 'nested_gpu_start':start, 'nested_gpu_end':end,
-                'shared_gpu_start':shared_start, 'shared_gpu_end':shared_end,
+                'started_ms':ordinal*2., 'host_milliseconds':0.5, 'gpu_start':start, 'gpu_end':end,
+                'activity':{'dispatches':end-start},
                 'outputs':[{'id':ordinal, 'resource':rid, 'required':True, 'cached_available':False, 'requested_for_execution':True, 'published':True}],
                 'memory_before':{'union_bytes':1}, 'memory_after_publication':{'union_bytes':2},
                 'memory_after_retirement':{'union_bytes':1}}
     profile={'graphs':[graph], 'gpu':[{'milliseconds':1.}, {'milliseconds':2.}, {'milliseconds':3.}],
-             'nodes':[node(0,resource(1,100),0,1,1,2), node(1,resource(2,100),1,2,1,2), node(2,resource(3,20),2,3)]}
+             'nodes':[node(0,resource(1,100),0,1), node(1,resource(2,100),1,2), node(2,resource(3,20),2,3)]}
     return profile,snapshot
 
 
@@ -44,7 +44,7 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'conflicting sizes'): cache_inventory(snapshot)
         self.assertEqual(unique_allocations([resource(1,100,0),resource(1,100,1)])['unique_bytes'],100)
 
-    def test_ancestor_union_deduplicates_node_and_nested_shared_gpu_ranges(self):
+    def test_ancestor_union_counts_shared_producers_once(self):
         profile,snapshot=fixture(); graph=profile['graphs'][0]
         union=theoretical_avoidance(profile,graph,[1,2])
         self.assertEqual(union['node_ordinals'],[0,1,2])
@@ -62,6 +62,44 @@ class CheckpointTests(unittest.TestCase):
         result=theoretical_avoidance(profile,graph,[1])
         self.assertEqual(result['unobserved_output_ids'], [0])
         self.assertFalse(result['complete_ancestor_observation'])
+
+    def test_untimed_dispatches_block_ranking_but_a_forwarded_output_does_not(self):
+        profile, snapshot = fixture()
+        profile['nodes'][1]['activity']['dispatches'] = 2
+        for timed in (1, 0):
+            profile['nodes'][1]['gpu_end'] = 1 + timed
+            graph = analyze_profile(profile, snapshot)['graphs'][0]
+            self.assertEqual([row['output_id'] for row in graph['theoretical_rank']], [0])
+            self.assertIsNone(graph['node_boundaries'][1]['gpu_ms'])
+            cost = graph['candidates'][2]['ancestor_gpu']
+            self.assertFalse(cost['complete_ancestor_observation'])
+            self.assertIsNone(cost['observed_ancestor_gpu_ms'])
+        profile['nodes'][1]['activity']['dispatches'] = 0
+        graph = analyze_profile(profile, snapshot)['graphs'][0]
+        self.assertIsNone(graph['node_boundaries'][1]['gpu_ms'])
+        self.assertEqual(graph['candidates'][2]['ancestor_gpu']['observed_ancestor_gpu_ms'], 4.)
+
+    def test_overlapping_node_ranges_exclude_both_owners_and_their_descendants(self):
+        profile, snapshot = fixture()
+        profile['nodes'][1].update(gpu_start=0, gpu_end=1)
+        graph = analyze_profile(profile, snapshot)['graphs'][0]
+        self.assertEqual(graph['theoretical_rank'], [])
+        self.assertEqual([node['gpu_ms'] for node in graph['node_boundaries']], [None, None, 3.])
+        for candidate in graph['candidates']:
+            cost = candidate['ancestor_gpu']
+            self.assertFalse(cost['complete_ancestor_observation'])
+            self.assertIsNone(cost['observed_ancestor_gpu_ms'])
+
+    def test_null_interval_retains_its_launch_but_excludes_partial_ancestry(self):
+        profile, snapshot = fixture()
+        profile['gpu'][1]['milliseconds'] = None
+        graph = analyze_profile(profile, snapshot)['graphs'][0]
+        node = graph['node_boundaries'][1]
+        self.assertEqual(node['gpu_timing_indices'], [1])
+        self.assertFalse(node['gpu_timing_complete'])
+        self.assertIsNone(node['gpu_ms'])
+        self.assertEqual([row['output_id'] for row in graph['theoretical_rank']], [0])
+        self.assertIsNone(graph['candidates'][2]['ancestor_gpu']['observed_ancestor_gpu_ms'])
 
     def test_cached_sibling_is_not_ranked_as_new_producer_work(self):
         profile,snapshot=fixture()
@@ -86,6 +124,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result[0]['candidates'][0]['resource']['allocation_id'],1)
         self.assertEqual(result[1]['candidates'][0]['resource']['allocation_id'],77)
         self.assertEqual(result[1]['candidates'][0]['checkpoint_aliases'],[])
+        self.assertEqual([graph['theoretical_rank'] for graph in result], [[], []])
         profile['nodes'][0]['outputs'][0]['resource']['generation']=1
         changed=analyze_profile(profile,snapshot)['graphs'][0]['candidates'][0]
         self.assertEqual(changed['checkpoint_aliases'],[])
@@ -100,7 +139,7 @@ class CheckpointTests(unittest.TestCase):
                 data={'case':'photo','control':'exposure','trial':trial,'phase':phase,
                       'settings':{},'completed_ms':trial+1.,'render_call_ms':trial+.5,
                       'profile':deepcopy(profile),'checkpoints':deepcopy(snapshot),
-                      'activity':{},'resources':{},'engine_preparation_bytes':10,'rendered_image':{}}
+                      'activity':{'dispatches':3},'resources':{},'engine_preparation_bytes':10,'rendered_image':{}}
                 records.append(record('checkpoint_render', data))
                 if trial == 0 and phase == 'base':
                     records.append(record('checkpoint_verify', {'case':'photo','control':'exposure',
@@ -113,6 +152,20 @@ class CheckpointTests(unittest.TestCase):
         self.assertIsNone(out['phases'][1]['verification'])
         self.assertTrue(out['performance_evidence_complete'])
         self.assertFalse(out['performance_usable'])
+        self.assertTrue(out['diagnostic_evidence_complete'])
+        partial = deepcopy(records)
+        partial[1]['data']['profile']['nodes'][0]['activity']['dispatches'] = 2
+        result = analyze_records(partial)
+        self.assertFalse(result['capture_complete'])
+        self.assertEqual(result['cases'][0]['missing_diagnostics'], [{'trial': 0, 'phase': 'base'}])
+        overlap = deepcopy(records)
+        overlap[1]['data']['profile']['nodes'][1].update(gpu_start=0, gpu_end=1)
+        self.assertFalse(analyze_records(overlap)['capture_complete'])
+        standalone = deepcopy(records)
+        render = standalone[1]['data']
+        render['profile']['gpu'].append({'milliseconds': 10.})
+        render['activity']['dispatches'] += 1
+        self.assertTrue(analyze_records(standalone)['capture_complete'])
         off = deepcopy(records)
         for record in off:
             record['mode'] = 'off'
@@ -130,7 +183,7 @@ class CheckpointTests(unittest.TestCase):
         session={'case':'photo','controls':['exposure','noise'],'repeats':2,'verify':True,'timing_usable':False}
         data={'case':'photo','control':'exposure','trial':0,'phase':'base',
               'settings':{},'completed_ms':1.,'render_call_ms':.5,'profile':profile,'checkpoints':snapshot,
-              'activity':{},'resources':{},'engine_preparation_bytes':10,'rendered_image':{}}
+              'activity':{'dispatches':3},'resources':{},'engine_preparation_bytes':10,'rendered_image':{}}
         records=[record('checkpoint_session',session),record('checkpoint_render',data)]
         result=analyze_records(records)
         self.assertFalse(result['capture_complete'])
@@ -242,7 +295,7 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'cyclic'): ancestry(graph,[2])
         graph['outputs'][0]['dependencies']=[99]
         with self.assertRaisesRegex(ValueError,'missing'): ancestry(graph,[2])
-        graph['outputs'][0]['dependencies']=[]; profile['nodes'][0]['nested_gpu_end']=99
+        graph['outputs'][0]['dependencies']=[]; profile['nodes'][0]['gpu_end']=99
         with self.assertRaisesRegex(ValueError,'GPU timing'): theoretical_avoidance(profile,graph,[2])
 
 

@@ -1,5 +1,5 @@
 // Dedicated sensor-layer monochrome processing. Adapted from the reference implementation.
-struct Parameters { source:vec4<u32>, mix:vec4<f32>, filtering:vec4<f32>, area:vec4<u32>, detail:vec4<f32>, spatial:vec4<u32> }
+struct Parameters { source:vec4<u32>, mix:vec4<f32>, filter_values:vec4<f32>, area:vec4<u32>, detail:vec4<f32>, spatial:vec4<u32> }
 @group(0) @binding(0) var<storage,read> input_pixels:array<f32>;
 @group(0) @binding(1) var<storage,read> neighbor_pixels:array<f32>;
 @group(0) @binding(2) var<uniform> params:Parameters;
@@ -47,7 +47,7 @@ fn column(@builtin(global_invocation_id)id:vec3<u32>){
     let radius=(params.source.z-1u)/2u;
     for(var y=start;y<end;y++){
         let p=y*w+id.x;var value=input_pixels[p];
-        if id.x>=radius && id.x+radius<w{let mask=select(0.0,1.0,abs(params.filtering.z*value)>abs(delta));value=clamp(fma(-mask,delta,value),0.0,32766.0);}
+        if id.x>=radius && id.x+radius<w{let mask=select(0.0,1.0,abs(params.filter_values.z*value)>abs(delta));value=clamp(fma(-mask,delta,value),0.0,32766.0);}
         output_pixels[p]=value;
     }
 }
@@ -115,8 +115,8 @@ fn despeckle(@builtin(global_invocation_id)id:vec3<u32>){
         let left=bounds(left_x,y);let middle=bounds(middle_x,y);let right=bounds(x+1u,y);
         let center=neighbor_pixels[p];let above=neighbor_pixels[p-w];let below=neighbor_pixels[p+w];
         var corrected=false;
-        if center==middle.x && (center>right.x || center>left.x){let bound=max(below,max(above,max(right.x,left.x)));if center-bound>params.filtering.w{value=bound;corrected=true;}}
-        if !corrected && center==middle.y && (center<right.y || center<left.y){let bound=min(below,min(above,min(right.y,left.y)));if center-bound<params.filtering.w{value=bound;}}
+        if center==middle.x && (center>right.x || center>left.x){let bound=max(below,max(above,max(right.x,left.x)));if center-bound>params.filter_values.w{value=bound;corrected=true;}}
+        if !corrected && center==middle.y && (center<right.y || center<left.y){let bound=min(below,min(above,min(right.y,left.y)));if center-bound<params.filter_values.w{value=bound;}}
     }
     output_pixels[p]=value;
 }

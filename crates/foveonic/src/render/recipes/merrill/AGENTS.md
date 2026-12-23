@@ -18,6 +18,7 @@ Monochrome branches after the same sensor corrections, then uses its dedicated m
 - **[controls.rs](./controls.rs)** Answers what Merrill offers the editor and fits recipes to it.
 - **[dng_base.rs](./dng_base.rs)** Composes Merrill technical DNG samples independently of shared photographic edits.
 - **[inspection.rs](./inspection.rs)** Lists the Merrill stages that can be inspected and what each is compared against.
+- **[layer_color.rs](./layer_color.rs)** Reads Merrill white-balance factors and the sensor color inputs for highlight recovery.
 - **[layer_noise.rs](./layer_noise.rs)** Prepares native layer noise and shield correction in camera color coordinates.
 - **[monochrome.rs](./monochrome.rs)** Authors sensor-layer monochrome filtering and finishing without the color reconstruction path.
 - **[native_layers.rs](./native_layers.rs)** Composes Merrill native layer corrections before Color and Monochrome diverge.
@@ -25,6 +26,7 @@ Monochrome branches after the same sensor corrections, then uses its dedicated m
 - **[preview.rs](./preview.rs)** Prepares pooled calibrated sensor grids and frames the photograph on its whole cells.
 - **[reconstruction.rs](./reconstruction.rs)** Composes Merrill tiled noise, directional conditioning and texture reconstruction.
 - **[region.rs](./region.rs)** Describes the Merrill image frame, or a requested rectangle of it, as a buffer with a window.
+- **[repair.rs](./repair.rs)** Selects camera-derived cutoffs and preserves ordered camera records for masked GPU correction.
 - **[technical.rs](./technical.rs)** Coordinates Merrill native layers, tiled reconstruction and technical RGB finishing.
 
 <!-- INDEX:END -->

@@ -6,7 +6,7 @@ use crate::{
     source::{Metadata, ProcessingFamily, Source, SourceStorage},
 };
 
-fn source() -> Source {
+pub(super) fn source() -> Source {
     Source {
         origin: Default::default(),
         storage: SourceStorage::PackedRgbBluePhases,
@@ -188,12 +188,138 @@ fn planes_keep_their_extents_and_retained_siblings() {
         .is_err());
 }
 
+#[test]
+#[ignore = "gpu"]
+fn phase_cell_upload_rejects_transposed_dimensions_with_the_same_byte_count() {
+    use crate::graph::Graph;
+    let engine = Engine::test_executor();
+    let source = source();
+    let mut graph = Graph::default();
+    let cells = graph
+        .add(
+            crate::graph::boundary::SourcePhaseCells { extent: [2, 3] }.into(),
+            &[],
+        )
+        .unwrap();
+    let result = engine.run_graph(
+        super::execute::Input::Source(&source),
+        &graph,
+        &[cells],
+        &mut Profile::default(),
+        &mut Default::default(),
+    );
+    let error = result.err().expect("transposed grid accepted");
+    assert!(
+        error
+            .to_string()
+            .contains("source storage does not match graph input"),
+        "{error}"
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn retained_cells_and_rgb_keep_the_color_grid_after_source_release() {
+    use super::execute::Input;
+    use crate::{
+        graph::{DataType, Graph},
+        interactive::{Cache, Execution},
+        nodes::sensor::phase_extraction,
+    };
+
+    let engine = Engine::test_executor();
+    for keep_cells in [true, false] {
+        let source = source();
+        let mut graph = Graph::default();
+        let cells = graph
+            .add(
+                crate::graph::boundary::SourcePhaseCells { extent: [3, 2] }.into(),
+                &[],
+            )
+            .unwrap();
+        let params = phase_extraction::Params::new(3, 2).unwrap();
+        let pair = graph
+            .connect(params, "", |p| Ok([p.input.from(cells)]))
+            .unwrap();
+        let rgb = pair.id(&pair.ports.rgb).unwrap().index();
+        let alias = graph
+            .add(
+                crate::graph::boundary::ImageAlias {
+                    data: DataType::SensorRgb,
+                    output: "alias",
+                    dehaze_basis: None,
+                }
+                .into(),
+                &[rgb],
+            )
+            .unwrap();
+        let keep = if keep_cells { cells } else { rgb };
+        graph.retain_for_session(keep);
+        let mut cache = Cache::default();
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        execution.plan(&graph, &[rgb]).unwrap();
+        let fresh = engine
+            .run_graph(
+                Input::Source(&source),
+                &graph,
+                &[rgb],
+                &mut Profile::default(),
+                &mut execution,
+            )
+            .unwrap();
+        let metadata = source.metadata.clone();
+        drop(source);
+
+        let context = Input::Metadata(&metadata);
+        execution.plan(&graph, &[alias]).unwrap();
+        let traversal = engine
+            .start_graph(
+                context,
+                &graph,
+                &[alias],
+                &mut Profile::default(),
+                &mut execution,
+                None,
+            )
+            .unwrap();
+        let plan = traversal.allocation_plan(&graph, context).unwrap();
+        assert_eq!(
+            plan[graph.outputs[alias].producer].input_extent,
+            Some([3, 2])
+        );
+        drop(traversal);
+        let values = engine
+            .run_graph(
+                context,
+                &graph,
+                &[alias],
+                &mut Profile::default(),
+                &mut execution,
+            )
+            .unwrap();
+        assert_eq!(values[0].description.unwrap().extent, [3, 2]);
+        assert_eq!(
+            engine.gpu.readback(&values[0].buffer).unwrap(),
+            engine.gpu.readback(&fresh[0].buffer).unwrap()
+        );
+        assert_eq!(
+            values[0].buffer.shares_storage(&fresh[0].buffer),
+            !keep_cells
+        );
+    }
+}
+
 /// The memory plan sizes each output as the render does. The blue plane has
 /// twice the colour grid's width and height, and the nodes reading it keep it.
 #[test]
 #[ignore = "gpu"]
 fn blue_plane_outputs_are_planned_at_their_rendered_size() {
-    let engine = Engine::test_executor();
+    // Earlier renders on a shared device can teach the planner the capacity
+    // of an oversized recycled buffer. Check the declared sizes on a fresh device.
+    let engine = Engine::new().unwrap();
     let source = supported_source();
     let input = recipes::RecipeInput::Original(&source);
     let settings = Settings::new("", "");
@@ -202,7 +328,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
     let mut rendered = Vec::new();
     for name in names {
         let (mut profile, mut execution) = (Profile::default(), Default::default());
-        let mut prepared = engine
+        let (mut prepared, plan) = engine
             .prepare_recipe(
                 input,
                 &settings,
@@ -211,16 +337,14 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
                 &mut execution,
             )
             .unwrap();
-        let plan = engine
-            .plan_artifacts(
-                &prepared.settings,
-                input,
-                &mut prepared.built,
-                &[name],
-                &mut profile,
-                &mut execution,
-            )
-            .unwrap();
+        plan.plan_regions(
+            &prepared.settings,
+            input,
+            &mut prepared.built,
+            &mut profile,
+            &mut execution,
+        )
+        .unwrap();
         let graph = &prepared.built.graph;
         let traversal = engine
             .start_graph(
@@ -232,14 +356,16 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
                 None,
             )
             .unwrap();
-        let costs = traversal
-            .allocation_plan(&engine.gpu, graph, input.context())
-            .unwrap();
-        planned.push(
-            costs[graph.outputs[plan.roots[0]].producer]
-                .allocation
-                .output_bytes,
-        );
+        let costs = traversal.allocation_plan(graph, input.context()).unwrap();
+        let producer = graph.outputs[plan.roots[0]].producer;
+        if name == "sensor.blue" {
+            assert_eq!(
+                costs[producer].released_bytes,
+                (source.pixels.len() * size_of::<f32>()) as u64,
+                "last read of the uploaded phase cells"
+            );
+        }
+        planned.push(costs[producer].allocation.output_bytes);
         let artifacts = engine
             .render_artifacts(&source, &settings, &[name], &mut Profile::default())
             .unwrap();

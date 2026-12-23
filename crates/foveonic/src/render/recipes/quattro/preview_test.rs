@@ -38,7 +38,7 @@ fn extreme_graph_probe(
     let mut retained = Vec::new();
     for (id, output) in recipe.graph.outputs.iter().enumerate() {
         let name = output.cache_name();
-        if let Some(value) = execution.seed(&name) {
+        if let Some(value) = execution.cached(&name) {
             if value.buffer.size() <= 4 * 1024 * 1024 {
                 targets.push(id);
                 retained.push(Some((
@@ -145,6 +145,21 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
     let mut controls = controls::default_noise_controls();
     controls.luminance = 2;
     settings.reconstruction = Some(controls);
+    let blue = Quattro
+        .build(
+            &engine,
+            super::super::RecipeInput::Original(&source),
+            &settings,
+            &["blue-channel.codes"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap();
+    assert_eq!(blue.graph.outputs[blue.final_id].name, "blue-channel.codes");
+    assert!(matches!(
+        blue.graph.nodes.last().unwrap().operation,
+        Operation::ExtractBlue(_)
+    ));
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         settings.rendering = rendering;
         settings.monochrome.noise = 2;
@@ -289,15 +304,14 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
         );
         let mut artifacts = {
             let input = crate::render::recipes::RecipeInput::Original(&source);
-            let plan = engine
-                .plan_artifacts(
-                    &settings,
-                    input,
-                    &mut recipe,
-                    &["phase-detection.blue", "extraction.blue"],
-                    &mut profile,
-                    &mut execution,
-                )
+            let plan = crate::render::artifacts::ArtifactPlan::resolve(
+                input.context().extent(),
+                &mut recipe,
+                &["phase-detection.blue", "extraction.blue"],
+                &settings,
+            )
+            .unwrap();
+            plan.plan_regions(&settings, input, &mut recipe, &mut profile, &mut execution)
                 .unwrap();
             let values = engine
                 .run_graph(
@@ -424,10 +438,23 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
         } else {
             native = Some(histories);
         }
+        let extent = color_grid(&source.metadata, quality).unwrap().extent;
+        let sector = recipe
+            .graph
+            .outputs
+            .iter()
+            .position(|o| o.name == "sector-color.rgb")
+            .unwrap();
+        let resolved = recipe.graph.extents(source.metadata.record.extent.stored)[sector];
+        assert_eq!(resolved, extent);
+        let bytes = recipe.graph.outputs[sector].data.byte_len(resolved);
+        assert_eq!(
+            bytes,
+            Some(u64::from(extent[0]) * u64::from(extent[1]) * 12)
+        );
         if quality == Scale::NATIVE {
             continue;
         }
-        let extent = color_grid(&source.metadata, quality).unwrap().extent;
         let blue_extent = output_grid(&source.metadata, quality).unwrap().extent;
         let pools: Vec<_> = recipe
             .graph
@@ -435,7 +462,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .iter()
             .filter_map(|node| {
                 if let Operation::PoolSignal(p) = &node.operation {
-                    Some(p)
+                    Some(p.grid())
                 } else {
                     None
                 }
@@ -460,14 +487,11 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             assert_eq!(pools[1].output_extent(), blue_extent);
             assert_eq!(pools[2].output_extent(), extent);
         }
-        assert!(pools
-            .iter()
-            .all(|pool| pool.working_scale() == Some(quality)));
+        assert!(pools.iter().all(|pool| pool.working_scale() == quality));
         for node in &recipe.graph.nodes {
             match &node.operation {
                 Operation::TwoScaleNoise(p) => assert_eq!(p.extent(), extent),
                 Operation::RawColorBlend(p) => assert_eq!(p.extent(), extent),
-                Operation::SectorColor(p) => assert_eq!(p.extent(), extent),
                 Operation::BlueGuidedReconstruct(p) => {
                     assert_eq!(p.extent(), extent);
                     assert_eq!(p.blue_extent(), blue_extent);
@@ -552,6 +576,31 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
         );
         assert!(edited_bytes != bytes);
         assert!(engine.readback_image(&image).unwrap() == bytes);
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn finishing_requests_expose_only_the_raw_color_result() {
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Auto", "Standard");
+    settings.parameters.working_scale = Scale::new(4).unwrap();
+    let inspect = |name: &str| {
+        engine.render_artifacts(
+            &source,
+            &settings,
+            &["finish.base", name],
+            &mut Profile::default(),
+        )
+    };
+    let artifacts = inspect("raw-color.rgb").unwrap();
+    assert_eq!(artifacts[1].name, "raw-color.rgb");
+    for name in ["raw-color.neutralized", "raw-color.response"] {
+        assert!(
+            inspect(name).is_err(),
+            "exposed private raw color buffer {name}"
+        );
     }
 }
 
@@ -839,4 +888,42 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn tiger_half_scale_pools_coverage_and_recovery_flags_by_their_own_rules() {
+    use crate::nodes::sensor::pool::Signal;
+    let source = Source::open(crate::test_originals().join("sd-quattro-h.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Auto", "Standard");
+    settings.parameters.working_scale = Scale::new(2).unwrap();
+    settings.reconstruction = Some(controls::default_noise_controls());
+    let recipe = Quattro
+        .build(
+            &engine,
+            super::super::RecipeInput::Original(&source),
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap();
+    let graph = &recipe.graph;
+    let reduction = |input: &str| {
+        graph.nodes.iter().find_map(|node| match &node.operation {
+            Operation::PoolSignal(p) if graph.outputs[node.inputs[0]].name == input => {
+                Some(p.grid().signal())
+            }
+            _ => None,
+        })
+    };
+    assert!(matches!(
+        reduction("highlight-restoration.mask"),
+        Some(Signal::Mask)
+    ));
+    assert!(matches!(
+        reduction("highlight-restoration.recovery-flags"),
+        Some(Signal::Flags)
+    ));
 }

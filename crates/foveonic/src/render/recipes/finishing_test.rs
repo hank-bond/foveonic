@@ -1,5 +1,6 @@
 //! Checks shared editing across original camera families, caches and export boundaries.
 use super::*;
+use crate::gpu::shader;
 use crate::render::Engine;
 use crate::{
     profile::Profile,
@@ -7,6 +8,32 @@ use crate::{
     source::{ProcessingFamily, Source},
 };
 use std::sync::Arc;
+
+#[test]
+fn saturation_inspection_requires_an_active_stage() {
+    use crate::{color_space::ColorSpace, graph::Graph};
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.photographic.saturation_method = Method::Reference;
+    let mut graph = Graph::default();
+    let space = ColorSpace::Srgb;
+    let input = graph
+        .add(
+            crate::graph::boundary::RenderedInput {
+                data: DataType::ToneMappedRgb(space),
+            }
+            .into(),
+            &[],
+        )
+        .unwrap();
+    let neutral = super::super::saturation(&mut graph, input, space, &settings).unwrap();
+    assert_eq!(neutral, input);
+    assert!(!super::super::requested(&graph, &["saturation.rgb"]));
+
+    settings.saturation = 1.5;
+    let active = super::super::saturation(&mut graph, input, space, &settings).unwrap();
+    assert_eq!(graph.outputs[active].name, "saturation.rgb");
+    assert_eq!(graph.outputs[active].data, DataType::ToneMappedRgb(space));
+}
 
 #[test]
 fn tone_selection_bypasses_inactive_controls_without_overwriting_them() {
@@ -453,13 +480,13 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
             session_image(&engine, session, settings, &mut profile);
             profile.gpu
         };
-        let fits = |stages: &[crate::profile::Timing]| {
+        let fits = |stages: &[crate::profile::GpuTiming]| {
             stages
                 .iter()
-                .filter(|t| t.stage == "adaptive tone joint histogram")
+                .filter(|t| t.stage == shader::finish::adaptive_tone::HISTOGRAM.label())
                 .count()
         };
-        let fitted = |stages: &[crate::profile::Timing]| fits(stages) > 0;
+        let fitted = |stages: &[crate::profile::GpuTiming]| fits(stages) > 0;
         settings.parameters.preview_region = None;
         let whole = stages(&settings, &mut NativePhoto::new(source.clone()));
         assert_eq!(
@@ -471,10 +498,11 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
         settings.parameters.preview_region = Some([400, 300, 721, 539]);
         let first = stages(&settings, &mut session);
         assert_eq!(fits(&first), 1, "{policy:?} patch ran more than one fit");
-        let applied = |stages: &[crate::profile::Timing]| {
-            stages
-                .iter()
-                .any(|t| t.stage.starts_with("adaptive tone") && t.stage.ends_with("gains"))
+        let applied = |stages: &[crate::profile::GpuTiming]| {
+            stages.iter().any(|t| {
+                t.stage == shader::finish::adaptive_gain::MAIN.label()
+                    || t.stage == shader::finish::adaptive_gain_same_grid::MAIN.label()
+            })
         };
 
         settings.parameters.preview_region = Some([900, 700, 1221, 939]);
@@ -517,6 +545,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     settings.photographic.tone_method = PhotographicMethod::Universal;
     settings.photographic.color_editor.master.hue = 0.3;
     settings.photographic.color_editor.master.saturation = -0.2;
+    settings.photographic.brightness = 0.25;
     settings.photographic.local_contrast = 0.4;
     settings.photographic.sharpening.method = PhotographicMethod::Universal;
     settings.photographic.sharpening.amount = 0.8;
@@ -925,4 +954,115 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
     let resized = session_image(&engine, &mut session, &settings, &mut Profile::default());
     assert!(resized.settings().parameters.preview_region.is_none());
     assert_eq!(resized.view().extent, [320, 240]);
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn curve_parameters_follow_edits_independently_of_the_working_grid() {
+    use super::super::{build_photographic, RecipeInput};
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let keys = |scale, brightness, contrast, exposure| {
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(scale).unwrap();
+        settings.photographic.tone_method = Method::Universal;
+        settings.photographic.brightness = brightness;
+        settings.tone.contrast = contrast;
+        settings.exposure = exposure;
+        let recipe = build_photographic(
+            &engine,
+            RecipeInput::Original(&source),
+            &settings,
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap();
+        let key = |name| {
+            let output = recipe
+                .graph
+                .outputs
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap();
+            recipe.graph.nodes[output.producer].operation.key(name)
+        };
+        (
+            recipe.rgb_extent,
+            key("linear.brightness"),
+            key("finish.tone"),
+        )
+    };
+    let (grid, brightness, contrast) = keys(1, 0.25, 0.4, 0.);
+    let (smaller, b, c) = keys(4, 0.25, 0.4, 0.);
+    assert_ne!(grid, smaller);
+    assert_eq!([b == brightness, c == contrast], [true, true]);
+    let (_, b, c) = keys(1, 0.5, 0.4, 0.);
+    assert!(b != brightness && c == contrast);
+    let (_, b, c) = keys(1, 0.25, 0.6, 0.);
+    assert!(b == brightness && c != contrast);
+    let (_, b, c) = keys(1, 0.25, 0.4, 1.);
+    assert!(b != brightness && c == contrast);
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn spatial_parameters_distinguish_sampling_from_patch_dimensions() {
+    use super::super::{Recipe, RecipeInput};
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let keys = |region, divisor| {
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.preview_region = region;
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
+        settings.photographic.tone_method = Method::Universal;
+        settings.photographic.local_contrast = 0.35;
+        settings.photographic.sharpening.method = Method::Universal;
+        settings.photographic.sharpening.amount = 0.55;
+        settings.photographic.sharpening.radius = 2.;
+        settings.photographic.saturation_method = Method::Universal;
+        settings.photographic.perceptual.saturation = 0.15;
+        settings.photographic.color_editor.master.lightness = 0.2;
+        let mut range = crate::render::AdvancedColorRange::default();
+        range.adjustment.saturation = 0.5;
+        settings.photographic.color_editor.advanced.push(range);
+        let (prepared, _) = engine
+            .prepare_recipe(
+                RecipeInput::Original(&source),
+                &settings,
+                Recipe::Photographic(&["final"]),
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let recipe = prepared.built;
+        let key = |name| {
+            let output = recipe
+                .graph
+                .outputs
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap();
+            recipe.graph.nodes[output.producer].operation.key(name)
+        };
+        (
+            recipe.rgb_extent,
+            [
+                "linear.local-contrast",
+                "linear.sharpen",
+                "color-editor.rgb",
+                "advanced-color.rgb",
+                "perceptual.rgb",
+            ]
+            .map(key),
+        )
+    };
+    let (whole, original) = keys(None, 1);
+    let (patch, cropped) = keys(Some([400, 400, 820, 670]), 1);
+    assert_ne!(whole, patch);
+    let changes = |keys: [_; 5]| std::array::from_fn(|i| keys[i] != original[i]);
+    assert_eq!(changes(cropped), [false; 5]);
+    let (_, reduced) = keys(None, 4);
+    assert_eq!(changes(reduced), [true, true, true, false, false]);
 }

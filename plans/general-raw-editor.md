@@ -4,6 +4,10 @@ summary: "Make Foveonic a general raw editor with Fujifilm RAF as the stress tes
 
 # General raw editor
 
+**Next** — Review the handover and catalogue X3F assumptions for the command-line RAF probe. Implementation waits for the [cleanup review](./coherence-cleanup.md).
+
+**Review goal** — One agreed RAF reaches the shared RGB adjustments. Record which source and recipe boundaries it tested and which mosaic questions remain.
+
 ## Direction (owner, 2026-11-26)
 
 Simplification continues under the first [design principle](../docs/architecture/principles.md#keep-one-owner-and-one-path). Branches on the camera are scattered through the app. Each concept gets one home, with one place to edit and test it.
@@ -18,12 +22,24 @@ Simplification comes first (owner, 2026-11-26). Supporting several cameras will 
 
 Each item below needs a design discussion and owner approval before implementation. This plan does not authorize implementation. The agreed decisions are in [camera pipelines](../docs/specs/camera-pipelines.md).
 
+## Identifying and decoding a source
+
+The [family owns decoding](../docs/specs/camera-pipelines.md#decisions). Today [opening a source](../crates/foveonic/src/source.rs) and [reading metadata alone](../crates/foveonic/src/render.rs) both call X3F directly. The [full reader](../crates/foveonic/src/x3f/mod.rs) decompresses samples before resolving the family from camera properties. Shared source validation still checks individual Sigma models and the sample layouts cover only RGB triplets and packed Quattro cells.
+
+**Refactor scope.** Migrate the existing X3F paths together. The [CLI](../crates/foveonic/src/main.rs) and [folder browser](../crates/foveonic-gui/src/browser/folders.rs) filter candidates with `is_x3f`. The [preview reader](../crates/foveonic/src/preview.rs) parses X3F directly. Keep directory filtering cheap. Only inspect file contents when a caller asks to read a candidate.
+
+**Tick.** Compare passing the reader’s parsed sections directly to family code with retaining a reader that answers subsequent requests. Exercise a direct open and a metadata-only read. Measure bytes read, repeated parsing, peak memory and latency. Keep the simplest design that lets families reuse a decoder and preserves selective reads.
+
+**Checks.** Exercise Classic, Merrill and Quattro through the same interface. Include an EXIF fallback, an unknown model and a damaged file. Verify matching capture facts, preview pixels and full renders. Check that metadata and preview requests skip sensor decompression and a direct open reuses information already read during identification. Preserve file-change detection and cancellation.
+
+Use a second reader in tests to expose assumptions about X3F properties and layouts. Confirm the boundary with the RAF probe in item 8. Adding a format should require a reader and registration, with any new family’s own code. Discovery, shared loading and existing host callers should stay unchanged.
+
 ## Work
 
 Order follows dependency. The probe starts early so that it shapes items 2 to 5. Done so far: the [camera family](./archived/camera-family.md) (item 1's first part), the [capture record's first three steps](./archived/capture-record-slices.md) (item 5) and the [sensor-to-RGB boundary](./archived/sensor-to-rgb-boundary.md).
 
-- [ ] **1. One camera description per photo.** Its [camera family](./archived/camera-family.md) slices are done. It owns the family, supported controls, defaults, preview scales, exposure range and the stage list. Other code reads it. Carries [one source for the camera family](./coherence-cleanup.md) and [one source of a photograph's defaults](./coherence-cleanup.md).
-- [ ] **2. A recipe organised by step.** Its first two slices are done: the `RenderParameters` type and `RenderParameters::for_export`. The step-organised recipe remains. Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, absent means default, and the recipe is organised by step.
+- [ ] **1. One camera description per photo.** Its [camera family](./archived/camera-family.md) slices are done. It owns the family, supported controls, defaults, preview scales, exposure range and the stage list. Other code reads it. The [cleanup tracks](./coherence-cleanup.md#tracks) check how callers choose the family and the photograph's defaults.
+- [ ] **2. A recipe organised by step.** Its first two slices are done: the `RenderParameters` type and `RenderParameters::for_export`. The step-organised recipe remains. Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, omitted steps use the default after [recipe migration](../docs/specs/camera-pipelines.md#decisions), and the recipe is organised by step.
   - [x] The nine request fields are one `RenderParameters` type, still carried by the recipe as a never-saved field. Output size and TIFF color space stop being saved. TIFF renders are byte-identical; DNGs differ only in the embedded recipe text, with identical image data in all eight pairs.
   - [x] `RenderParameters::for_export` states what an export changes. The GUI's comparison helpers stay: they count output size and tone tuning as part of the edits and ignore only scale, quality, region and the estimate request, so they are not simply "everything but the parameters".
   - Not lifting `RenderParameters` out of the recipe type now (owner, 2026-11-28). The engine derives modified recipe and parameter pairs together in about forty places, so a split means either several thousand mechanical lines for an owned request or hand-kept paired clones. It adds a compile-time guarantee and nothing the next camera needs. The step-organised recipe rebuilds the type anyway, so the saved recipe separates from the engine's request then.
@@ -32,19 +48,19 @@ Order follows dependency. The probe starts early so that it shapes items 2 to 5.
 - [ ] **4. One editing panel that walks the declared steps.** Camera-specific method bodies remain as modules.
 - [ ] **5. A camera-neutral capture record: step 4, the property map leaves the record.** Steps 1 to 3 are [done](./archived/capture-record-slices.md). Continues the [capture record](../docs/specs/capture-record.md) specification.
   - Left after step 3: Classic's two exposure-bias reads (`classic/white_balance.rs`, `classic/spatial_gain.rs`) prefer the embedded EXIF bias over `EXPCOMP` and accept any number, which is not what the record's exposure compensation does, so they stay the family's own. The EXIF writer still reads `WB_DESC` for the white balance tag, and `CaptureFacts` still resolves from the property map; both go with step 4. `Metadata::new` lives in the source module and calls up into the family code for `describe`. Metadata dereferences to its calibration for reading only; tests change `metadata.calibration` by name and describe the metadata again where they then read a choice or the window. `MetadataSummary::new` still has only test callers and `Metadata::synthetic` still states a family beside the model. `render::family_of` still returns a `Result` at about 80 call sites though it cannot fail. About twenty stored-size casts remain where four-value rectangles are built.
-- [ ] **6. One owner for a supported original.** It answers which files are originals and provides the preview, capture properties and decoded source.
+- [ ] **6. [Generalise source loading](#identifying-and-decoding-a-source).** Migrate existing callers during the refactor. Use the same entry points for the RAF probe.
 - [ ] **7. A mosaic sample layout.** One plane with a color filter pattern, beside the three-layer layouts. Covers upload, reduced working scales and the disk cache.
-- [ ] **8. RAF probe, command line only.** Decode one X-Trans RAF with FlashRaw, reach the shared RGB boundary and run shared finishing. It may use FlashRaw's linear RGB output until the demosaic node exists. Record what each earlier item assumed about Foveon.
+- [ ] **8. RAF probe, command line only.** Decode one X-Trans RAF with FlashRaw, reach the shared RGB boundary and run the shared photographic adjustments. It may use FlashRaw's linear RGB output until the demosaic node exists. Record what each earlier item assumed about Foveon.
   - Moved from the handover (owner, 2026-11-30): shared edits re-enter the family through the family rather than a lookup from X3F metadata (Adaptive Tone's whole photo, the Color Editor's neutral color guide with its Foveon-only fields, the DNG bake's reference), and DNG methods move to an X3F-only trait. Done when the probe needs them, after items 5 and 6 settle how a photograph names its family.
 - [ ] **9. Demosaic node.** Port the edge-aware filter bank without its cleanup and smoothing steps.
 - [ ] **10. Uncorrected TIFF export.** Sensor RGB needs linear encoding and no destination color space. Decide which later stages are disabled and whether white balance applies.
-- [ ] **11. Ratings in the photo's sidecar (owner, 2026-12-01).** Brought in from the [coherence cleanup](./coherence-cleanup.md#carried-from-090): [Persisted stores](./archived/view-planning.md#persisted-stores-owner-direction-replaces-step-2-pieces-24) slice 3. One per-photo record holds edits and the rating, and anything else written per photograph goes through it. `ratings.json`, `foveonic::review` and the metadata loader's rating writer go, with the readers' wait for rating writes. Breaking change: existing ratings are not carried over, and the changelog says so. Its place in the order is not yet set. Item 4 of that plan's release-gate list, splitting view state out of `Settings` before the sidecar record is defined, comes first.
+- [ ] **11. Ratings in the photo's sidecar (owner, 2026-12-01).** Brought in from the [coherence cleanup](./archived/coherence-cleanup.md#carried-from-090): [Persisted stores](./archived/view-planning.md#persisted-stores-owner-direction-replaces-step-2-pieces-24) slice 3. One per-photo record holds edits and the rating, and anything else written per photograph goes through it. `ratings.json`, `foveonic::review` and the metadata loader's rating writer go, with the readers' wait for rating writes. Breaking change: existing ratings are not carried over, and the changelog says so. Its place in the order is not yet set. Item 4 of that plan's release-gate list, splitting view state out of `Settings` before the sidecar record is defined, comes first.
 
 ## Open decisions
 
 - Whether Uncorrected applies white balance, and which later stages it disables.
 - Whether steps before the shared RGB boundary and steps after it are declared the same way, or as two lists. Settled for building (2026-11-30): sensor-side builds stay hand-written in each family and everything after the handover is one shared function. Still open for the declaration of steps and methods (item 3).
-
+- **Universal contrast placement (deferred).** Keep global Universal Contrast after the camera response during the refactor. In a separate photographic trial, compare applying the same luminance adjustment before and after the response on the same edits across camera profiles. Check the midtone pivot, highlight detail and color ratios. Include a neutral control and compare DNG reader output with TIFF. Local Contrast is a separate spatial adjustment and stays fixed in this comparison.
 - Universal contrast in a DNG. With a Universal contrast of 0.3, what a DNG reader shows differs from the TIFF by mean 0.0072 and maximum 0.016 of full scale (SD9, Classic DNG residual test, 2026-11-30), against mean 0.0001 under Reference. `dng_settings` hands the contrast to the camera's own contrast curve. Universal contrast keeps each pixel's color ratios after the camera response, which a DNG profile's per-channel tone curve cannot state exactly. Awaiting the owner's choice of approach.
 
 ## Sensor-to-RGB follow-ups
@@ -86,7 +102,7 @@ These come from reading the code on 2026-11-26 unless dated otherwise.
 
 These come from reading the code on 2026-11-26.
 
-- **The recipe seam already fits.** `build_camera` selects the family once and returns the graph, the working RGB extent and its valid bounds. Shared finishing and linear edits run after it.
+- **The recipe seam already fits.** `build_camera` selects the family once and returns the graph, the working RGB extent and its valid bounds. Shared linear edits run within the camera recipe before its tone response. Universal Contrast runs after the camera recipe.
 - **The camera family is asked everywhere.** `ProcessingFamily` is matched in 29 files and derived again from the model string in at least six places.
 - **A source is an X3F.** `Source` holds a CAMF blob and three-layer sample layouts. `Metadata` is the CAMF dictionary. Shared nodes, DNG writing, inspection, the disk cache and several GUI modules read its keys by name.
 - **A saved recipe mixes three things.** `Settings` holds shared edits, Foveon-only fields and per-render parameters. Family rules live in `settings.rs`, `capabilities.rs`, `edits.rs` and the GUI's `normalize`.

@@ -43,7 +43,7 @@ The format/version marker is unchanged and no migration reader was added. Diagno
 
 The workspace tests pass with 519 core and 416 GUI tests, followed by the targeted sidecar tests, strict workspace Clippy, format/index checks and artwork checks. An isolated real-original cache check loaded the unmodified experimental hazy-coast recipe, published a Ready bundle and reopened its 48,254,976 samples through the local decoded cache. Supplied known edits in the selection snapshot matched the restored recipe. This proves the reported sidecar failure no longer blocks readiness without relying on deletion of that recipe.
 
-The owner's earlier ordinary review launch was not recorded, so its actual render scale and cache-read behavior cannot be recovered. The next review used opt-in Wall recording with ordinary application preferences/cache and a declared capture directory, but closing without manual save discarded that in-memory recording. The resulting shutdown fix is tracked in the [diagnostic plan](../performance-diagnostics.md). Controlled latency claims still require the workload check and separate Off runs.
+The owner's earlier ordinary review launch was not recorded, so its actual render scale and cache-read behavior cannot be recovered. The next review used opt-in Wall recording with ordinary application preferences/cache and a declared capture directory, but closing without manual save discarded that in-memory recording. The resulting shutdown fix is tracked in the [diagnostic plan](./performance-diagnostics.md). Controlled latency claims still require the workload check and separate Off runs.
 
 ### Earlier acceptance
 

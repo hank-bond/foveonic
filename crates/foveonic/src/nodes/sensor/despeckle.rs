@@ -4,12 +4,23 @@
 //! Tables and detector rules adapted from the reference implementation's
 //! `despeckle.rs` and `repair.rs`, audited source snapshot based on e47af35.
 
-use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Context, Kernel},
-    profile::Profile,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, NodeIdentity, Out,
+            PreparedNode, Run, SensorLayers, Slot, TableSlot, UniformSlot,
+        },
+        SupportRule::{Global, Halo},
+        Window::Whole,
+    },
+    recipe::{Key, Shared},
     source::{MatrixEncoding, Metadata, Result},
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::despeckle);
+}
 
 /// Extrema repair checks each sample's eight sensor-code neighbours.
 pub(crate) const SENSOR_CODE_REACH: u32 = 1;
@@ -28,7 +39,7 @@ pub(crate) struct Params {
 
 pub(crate) struct Prepared {
     pub params: Params,
-    pub tables: Vec<f32>,
+    pub tables: Shared<f32>,
 }
 
 impl Prepared {
@@ -40,9 +51,16 @@ impl Prepared {
     pub(crate) fn max_radius(&self) -> u32 {
         self.params.detector[1]
     }
+}
 
+pub(crate) struct Thresholds {
+    params: Params,
+    tables: Vec<f32>,
+}
+
+impl Thresholds {
     /// Keep detector support and noise thresholds in the supplied image's units.
-    pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Self {
+    pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Prepared {
         if let Some(grid) = grid {
             let divisor = grid.scale.divisor();
             let [width, height] = grid.extent;
@@ -72,7 +90,10 @@ impl Prepared {
                 *threshold *= noise;
             }
         }
-        self
+        Prepared {
+            params: self.params,
+            tables: self.tables.into(),
+        }
     }
 
     pub(crate) fn with_controls(
@@ -91,14 +112,11 @@ impl Prepared {
             0,
         ];
         if controls.threshold != 1. {
-            for value in &mut self.tables {
-                *value *= controls.threshold;
+            for threshold in &mut self.tables {
+                *threshold *= controls.threshold;
             }
         }
         Ok(self)
-    }
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.tables)
     }
 }
 
@@ -171,7 +189,7 @@ pub(crate) fn prepare(
     metadata: &Metadata,
     calibration_gains: [f32; 3],
     noise_scale: f32,
-) -> Result<Prepared> {
+) -> Result<Thresholds> {
     if !noise_scale.is_finite() || noise_scale <= 0. {
         return Err("invalid despeckle noise scale".into());
     }
@@ -193,158 +211,188 @@ pub(crate) fn prepare(
     if keep != [0, 0, stored[0], stored[1]] {
         return Err("despeckle requires full-sensor keep geometry".into());
     }
-    Ok(Prepared {
+    Ok(Thresholds {
         params: parameters(stored[0], stored[1], active)?,
         tables: tables(gains, adjustment)?,
     })
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
-    original: Option<&crate::gpu::ReadGuard>,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    let p = prepared.params;
-    let count = u64::from(p.source[0]) * u64::from(p.source[1]);
-    if input.size() != count * 12 {
-        return Err("despeckle input does not match its working extent".into());
-    }
-    let mut output = gpu.storage("Despeckled sensor layers", count * 12)?;
-    if prepared.needs_sensor_codes() {
-        let original = original.ok_or("compact despeckle requires sensor codes")?;
-        if original.size() != input.size() {
-            return Err("compact despeckle inputs must share a working extent".into());
-        }
-        let uniform = gpu.uniform(&p)?;
-        let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
-        let mut trace = gpu.trace(profile.mode.gpu(), 1);
-        gpu.dispatch(
-            Kernel::SpeckleCompact,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&lookup)),
-                (2, Read(&uniform)),
-                (3, Write(output.write())),
-                (7, Read(original)),
-            ],
-            [p.source[0].div_ceil(8), p.source[1].div_ceil(8)],
-            &mut trace,
-        );
-        gpu.finish_trace(&trace, profile)?;
-        return Ok(output);
+impl NodeIdentity for Prepared {
+    fn node_key(&self, _: &str) -> Key {
+        Key::pod(&self.params).with_shared(&self.tables)
     }
 
-    let mut marks = gpu.storage(
-        "Speckle block ranks",
-        u64::from(p.source[2]) * u64::from(BLOCK) * 4,
-    )?;
-    let mut counts = gpu.storage(
-        "Speckle block prefixes and bank counts",
-        u64::from(p.source[2] + BANKS) * 4,
-    )?;
-    let mut records = gpu.storage(
-        "Ordered speckle records",
-        u64::from(p.source[3]) * u64::from(BANKS) * 8,
-    )?;
-    let uniform = gpu.uniform(&p)?;
-    let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 7 + 2 * PARALLEL_ROUNDS);
-    gpu.dispatch(
-        Kernel::SpeckleDetect,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&lookup)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-            (4, Write(marks.write())),
-            (5, Write(counts.write())),
-        ],
-        [p.source[2], 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::SpecklePrefix,
-        &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
-        [BANKS, 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::SpeckleScatter,
-        &mut [
-            (2, Read(&uniform)),
-            (4, Write(marks.write())),
-            (5, Read(&counts)),
-            (6, Write(records.write())),
-        ],
-        [p.source[2], 1],
-        &mut trace,
-    );
-    // Scatter replaces block ranks with pending layer flags. Readiness uses a
-    // spare record bit, and each dependency round gets a dispatch boundary.
-    for _ in 0..PARALLEL_ROUNDS {
-        gpu.dispatch(
-            Kernel::SpeckleClassifyReady,
-            &mut [
-                (2, Read(&uniform)),
-                (4, Read(&marks)),
-                (5, Read(&counts)),
-                (6, Write(records.write())),
-            ],
-            [p.source[3].div_ceil(BLOCK), BANKS],
-            &mut trace,
-        );
-        gpu.dispatch(
-            Kernel::SpeckleRepairReady,
-            &mut [
-                (2, Read(&uniform)),
-                (3, Write(output.write())),
-                (4, Write(marks.write())),
-                (5, Read(&counts)),
-                (6, Read(&records)),
-            ],
-            [p.source[3].div_ceil(BLOCK), BANKS],
-            &mut trace,
-        );
+    fn account_node(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        self.tables.account(retained);
+        Some(())
     }
-    // Compact unfinished records so the ordered pass visits only the remainder.
-    gpu.dispatch(
-        Kernel::SpeckleRemaining,
-        &mut [(4, Write(marks.write())), (5, Write(counts.write()))],
-        [p.source[2], 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::SpecklePrefix,
-        &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
-        [BANKS, 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::SpeckleScatter,
-        &mut [
-            (2, Read(&uniform)),
-            (4, Write(marks.write())),
-            (5, Read(&counts)),
-            (6, Write(records.write())),
-        ],
-        [p.source[2], 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::SpeckleRepair,
-        &mut [
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-            (5, Read(&counts)),
-            (6, Read(&records)),
-        ],
-        [1, 1],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+}
+
+pub(crate) struct Ports {
+    pub layers: In<Self, CalibratedLayers>,
+    pub output: Out<Self, CalibratedLayers>,
+    params: UniformSlot<Self, Params>,
+    thresholds: TableSlot<Self, f32>,
+    detector: Detector,
+}
+
+enum Detector {
+    Compact(In<Ports, SensorLayers>),
+    Ordered(RecordPlanes),
+}
+
+struct RecordPlanes {
+    marks: Slot<Ports, u32>,
+    counts: Slot<Ports, u32>,
+    records: Slot<Ports, [u32; 2]>,
+}
+
+impl Ports {
+    pub(crate) fn original(&self) -> Option<&In<Self, SensorLayers>> {
+        match &self.detector {
+            Detector::Compact(original) => Some(original),
+            Detector::Ordered(_) => None,
+        }
+    }
+}
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<CalibratedLayers>;
+
+    fn node_label(&self) -> &'static str {
+        "submit despeckle"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let [width, height, blocks, capacity] = self.params.source;
+        b.require_extent([width, height]);
+        let halo = |radius| Halo {
+            radius,
+            alignment: 1,
+        };
+        let (layers, detector) = if self.needs_sensor_codes() {
+            (
+                b.input(CalibratedLayers, halo(self.max_radius()), Whole),
+                Detector::Compact(b.input(SensorLayers, halo(SENSOR_CODE_REACH), Whole)),
+            )
+        } else {
+            (
+                b.input(CalibratedLayers, Global, Whole),
+                Detector::Ordered(RecordPlanes {
+                    marks: b.plane("Speckle block ranks", Zeroed, Fixed([blocks, BLOCK])),
+                    counts: b.plane(
+                        "Speckle block prefixes and bank counts",
+                        Zeroed,
+                        Fixed([blocks + BANKS, 1]),
+                    ),
+                    records: b.plane("Ordered speckle records", Zeroed, Fixed([capacity, BANKS])),
+                }),
+            )
+        };
+        Ports {
+            layers,
+            detector,
+            output: b.output("despeckle.layers", CalibratedLayers, Inherited),
+            params: b.uniform(),
+            thresholds: b.table_slot("Speckle threshold tables", self.tables.len()),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input_pixels = ctx.read(ports.layers).binding();
+        let mut output = ctx.zeroed(ports.output, "Despeckled sensor layers")?;
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        let lookup = ctx.upload_declared(ports.thresholds, &self.tables)?;
+        let thresholds = lookup.binding();
+        let planes = match ports.detector {
+            Detector::Compact(original) => {
+                shader::Compact {
+                    input_pixels,
+                    thresholds,
+                    params,
+                    pixels: output.binding(),
+                    original_pixels: ctx.read(original).binding(),
+                }
+                .dispatch(ctx);
+                return Ok(output);
+            }
+            Detector::Ordered(planes) => planes,
+        };
+        let mut marks = ctx.acquire(planes.marks)?;
+        let mut counts = ctx.acquire(planes.counts)?;
+        let mut records = ctx.acquire(planes.records)?;
+        let [_, _, blocks, capacity] = self.params.source;
+        let cells = [blocks * BLOCK, 1];
+        let record_grid = [capacity, BANKS];
+        shader::Detect {
+            input_pixels,
+            thresholds,
+            params,
+            pixels: output.binding(),
+            marks: marks.write(),
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx.gpu, cells);
+        shader::Prefix {
+            params,
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx.gpu, [BANKS, 1]);
+        shader::Scatter {
+            params,
+            marks: marks.write(),
+            counts: counts.read(),
+            records: records.write(),
+        }
+        .dispatch_over(ctx.gpu, cells);
+        // Scatter replaces block ranks with pending layer flags. Readiness uses a
+        // spare record bit, and each dependency round gets a dispatch boundary.
+        for _ in 0..PARALLEL_ROUNDS {
+            shader::ClassifyReady {
+                params,
+                marks: marks.read(),
+                counts: counts.read(),
+                records: records.write(),
+            }
+            .dispatch_over(ctx.gpu, record_grid);
+            shader::RepairReady {
+                params,
+                pixels: output.binding(),
+                marks: marks.write(),
+                counts: counts.read(),
+                records: records.read(),
+            }
+            .dispatch_over(ctx.gpu, record_grid);
+        }
+        // Compact unfinished records so the ordered pass visits only the remainder.
+        shader::Remaining {
+            marks: marks.write(),
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx.gpu, cells);
+        shader::Prefix {
+            params,
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx.gpu, [BANKS, 1]);
+        shader::Scatter {
+            params,
+            marks: marks.write(),
+            counts: counts.read(),
+            records: records.write(),
+        }
+        .dispatch_over(ctx.gpu, cells);
+        shader::Repair {
+            params,
+            pixels: output.binding(),
+            counts: counts.read(),
+            records: records.read(),
+        }
+        .dispatch_over(ctx.gpu, [1, 1]);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

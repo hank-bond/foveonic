@@ -3,9 +3,17 @@
 use super::{requested, BuiltRecipe};
 use crate::{
     color_space::ColorSpace,
-    graph::{DataType, Graph, Operation},
+    graph::{
+        contract::{BrightnessGuide, DehazeAnalysis, OutputId},
+        DataType, Graph, Operation,
+    },
     interactive::Execution,
-    nodes::finish::{color_editor, perceptual_grade, photographic::Params, tone_equalizer},
+    nodes::finish::{
+        adaptive_tone, advanced_color, color_editor, dehaze, linear_basis, linear_gain,
+        perceptual_grade,
+        photographic::{local_contrast, sharpen, tone},
+        tone_equalizer,
+    },
     profile::Profile,
     render::{Engine, Rendering, Scale, Settings},
     source::Result,
@@ -14,7 +22,7 @@ use crate::{
 /// Camera response and the shared profile-dependent analysis scale.
 #[derive(Clone)]
 pub(super) struct Adaptive {
-    pub params: crate::nodes::finish::adaptive_tone::Params,
+    pub params: adaptive_tone::Params,
     pub curve: crate::recipe::Shared<f32>,
     pub analysis_scale: Scale,
 }
@@ -29,7 +37,7 @@ impl Adaptive {
     ) -> Result<Self> {
         let curve = curve.into();
         Ok(Self {
-            params: crate::nodes::finish::adaptive_tone::Params::new(
+            params: adaptive_tone::Params::new(
                 recipe.rgb_extent,
                 recipe.rgb_bounds,
                 white,
@@ -66,7 +74,7 @@ fn adaptive_analysis_scale(settings: &Settings, thumb_scale: Scale) -> Result<Sc
 /// Camera recipes supply code units and geometry. Numerical nodes do not identify cameras.
 #[derive(Clone)]
 pub(super) struct Context {
-    pub dehaze_basis: Option<crate::nodes::finish::dehaze::Basis>,
+    pub dehaze_basis: Option<dehaze::Basis>,
     pub adaptive: Option<Adaptive>,
     pub space: ColorSpace,
     /// Nominal white of the main linear image.
@@ -91,7 +99,7 @@ pub(super) fn response_curve(response: impl Fn(f64) -> f64) -> Vec<f32> {
 }
 
 pub(super) fn active(settings: &Settings) -> bool {
-    (!settings.is_monochrome() && !settings.white_balance_bias.is_neutral())
+    settings.white_balance_bias_active()
         || settings.advanced_color_active()
         || baked_active(settings)
 }
@@ -151,13 +159,14 @@ pub(super) fn alias(
     space: ColorSpace,
     output: &'static str,
 ) -> Result<()> {
-    recipe.final_id = recipe.graph.add(
-        Operation::ImageAlias {
+    recipe.final_id = super::connect_view(
+        &mut recipe.graph,
+        recipe.final_id,
+        crate::graph::boundary::ImageAlias {
             dehaze_basis: None,
             data: DataType::LinearRgb(space),
             output,
         },
-        &[recipe.final_id],
     )?;
     let mut view = recipe.view();
     view.crop = recipe.rgb_bounds;
@@ -197,13 +206,14 @@ pub(super) fn build(
     }
     if needs_dehaze(settings, names) {
         let basis = dehaze_basis.ok_or("missing Dehaze camera basis")?;
-        recipe.final_id = recipe.graph.add(
-            Operation::ImageAlias {
+        recipe.final_id = super::connect_view(
+            &mut recipe.graph,
+            recipe.final_id,
+            crate::graph::boundary::ImageAlias {
                 data: DataType::LinearRgb(space),
                 output: "dehaze.input",
                 dehaze_basis: Some(basis),
             },
-            &[recipe.final_id],
         )?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -213,15 +223,15 @@ pub(super) fn build(
         let analysis = haze_analysis(
             engine, source, settings, recipe, space, white, basis, haze_scale, profile, execution,
         )?;
-        recipe.graph.retain_for_session(analysis);
-        recipe.graph.prioritize_for_session(analysis);
+        recipe.graph.retain_for_session(analysis.index());
+        recipe.graph.prioritize_for_session(analysis.index());
         if requested(&recipe.graph, names) {
             return Ok(());
         }
         if settings.dehaze_active() {
-            recipe.final_id = recipe.graph.add(
-                Operation::Dehaze {
-                    params: crate::nodes::finish::dehaze::Params::new(
+            let node = recipe.graph.connect(
+                dehaze::Correction {
+                    params: dehaze::Params::new(
                         extent,
                         basis,
                         white,
@@ -230,8 +240,10 @@ pub(super) fn build(
                     ),
                     space,
                 },
-                &[input, analysis],
+                "",
+                |p| Ok([p.rgb.from(input), p.analysis.bind(analysis)]),
             )?;
+            recipe.final_id = node.id(&node.ports.output)?.index();
         } else {
             alias(recipe, space, "dehaze.rgb")?;
         }
@@ -294,13 +306,13 @@ pub(super) fn build(
             let guide = whole.guide(space, white)?;
             // The guide reads its RGB directly. An inspection alias in
             // between would keep a nested whole-photo build from sharing it.
-            let operation = Operation::AdaptiveToneGuide { guide, space };
-            let mask = if whole.rgb == input {
-                recipe.graph.add(operation, &[whole.rgb])?
-            } else {
-                recipe.graph.add_scoped(operation, &[whole.rgb], scope)?
-            };
-            Ok((mask, guide))
+            let scope = if whole.rgb == input { "" } else { scope };
+            let node = recipe.graph.connect(
+                tone_equalizer::AdaptiveGuide { guide, space },
+                scope,
+                |p| Ok([p.input.from(whole.rgb)]),
+            )?;
+            Ok((node.id(&node.ports.output)?, guide))
         };
         let (application_mask, application_guide) = guide(application, application_scope)?;
         let (analysis_guide_mask, analysis_guide) = if analysis.rgb == application.rgb {
@@ -315,22 +327,25 @@ pub(super) fn build(
             "base-response.mask",
             names,
         )?;
-        let analysis_rgb = recipe.graph.add(
-            Operation::ImageAlias {
+        let analysis_rgb = super::connect_view(
+            &mut recipe.graph,
+            analysis.rgb,
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::LinearRgb(space),
                 output: "base-response.analysis",
             },
-            &[analysis.rgb],
         )?;
-        let analysis_mask = recipe.graph.add(
-            Operation::ImageAlias {
+        let analysis_mask = super::connect_view(
+            &mut recipe.graph,
+            analysis_guide_mask.index(),
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::BrightnessGuide,
                 output: "base-response.analysis-guide",
             },
-            &[analysis_guide_mask],
         )?;
+        let analysis_mask = recipe.graph.output_id(analysis_mask, BrightnessGuide)?;
         mask_inspection(
             &mut recipe.graph,
             analysis_mask,
@@ -347,9 +362,9 @@ pub(super) fn build(
             (application, application_mask),
         ] {
             if whole.rgb == input {
-                recipe.graph.retain_for_session(mask);
+                recipe.graph.retain_for_session(mask.index());
             } else {
-                recipe.graph.prioritize_for_session(mask);
+                recipe.graph.prioritize_for_session(mask.index());
             }
         }
         let geometry =
@@ -365,24 +380,34 @@ pub(super) fn build(
         };
         let analysis_geometry = geometry(analysis)?;
         // The fit reads only whole-photo samples, so a moved patch reuses it.
-        let fit = recipe.graph.add(
-            Operation::AdaptiveToneFit {
+        let fit = recipe.graph.connect(
+            adaptive_tone::Fit {
                 analysis: analysis_geometry,
                 curve: curve.clone(),
                 space,
             },
-            &[analysis_rgb, analysis_mask],
+            "",
+            |p| Ok([p.rgb.from(analysis_rgb), p.guide.bind(analysis_mask)]),
         )?;
-        recipe.graph.retain_for_session(fit);
-        recipe.final_id = recipe.graph.add(
-            Operation::AdaptiveTone {
+        let fit = fit.id(&fit.ports.output)?;
+        recipe.graph.retain_for_session(fit.index());
+        let node = recipe.graph.connect(
+            adaptive_tone::Apply {
                 window: Default::default(),
                 params,
                 curve,
                 space,
             },
-            &[input, application_mask, fit],
+            "",
+            |p| {
+                Ok([
+                    p.rgb.from(input),
+                    p.guide.bind(application_mask),
+                    p.fit.bind(fit),
+                ])
+            },
         )?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         recipe.graph.retain_for_session(recipe.final_id);
         execution.check()?;
         if requested(&recipe.graph, names) {
@@ -408,8 +433,7 @@ pub(super) fn build(
         alias(recipe, space, "perceptual.input")?;
         let input = recipe.final_id;
         recipe.graph.retain_for_session(input);
-        let params = perceptual_grade::Params::new(
-            extent,
+        let grade = perceptual_grade::Prepared::new(
             space,
             white,
             tonal_pivot,
@@ -417,31 +441,21 @@ pub(super) fn build(
             settings.is_monochrome(),
         )
         .with_clipping_protection(settings.prevent_color_clipping);
-        for (band, name) in [
-            "perceptual.shadows",
-            "perceptual.midtones",
-            "perceptual.highlights",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if names.contains(&name) {
-                recipe.graph.add(
-                    Operation::PerceptualGrade {
-                        params: params.with_mask(band as u32),
-                        space,
-                    },
-                    &[input],
-                )?;
+        for mask in grade.masks() {
+            if names.contains(&mask.name()) {
+                recipe
+                    .graph
+                    .connect(mask, "", |p| Ok([p.input.from(input)]))?;
             }
         }
         if requested(&recipe.graph, names) {
             return Ok(());
         }
         if settings.universal_saturation_active() {
-            recipe.final_id = recipe
+            let node = recipe
                 .graph
-                .add(Operation::PerceptualGrade { params, space }, &[input])?;
+                .connect(grade, "", |p| Ok([p.input.from(input)]))?;
+            recipe.final_id = node.id(&node.ports.output)?.index();
         } else {
             alias(recipe, space, "perceptual.rgb")?;
         }
@@ -464,21 +478,21 @@ pub(super) fn build(
         white_balance(&mut guide, settings, space)?;
         let guide_final = guide.final_id;
         let mapping = recipe.graph.append(guide.graph, "color-editor-guide");
-        let guide_id = recipe.graph.add(
-            Operation::ImageAlias {
+        let guide_id = super::connect_view(
+            &mut recipe.graph,
+            mapping[guide_final],
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::LinearRgb(space),
                 output: "color-editor.guide",
             },
-            &[mapping[guide_final]],
         )?;
         advanced_guide = Some(guide_id);
         if requested(&recipe.graph, names) {
             return Ok(());
         }
         alias(recipe, space, "color-editor.input")?;
-        let params = color_editor::Params::new(
-            extent,
+        let editor = color_editor::Prepared::new(
             settings.photographic.color_editor,
             space,
             white,
@@ -487,10 +501,13 @@ pub(super) fn build(
             settings.is_monochrome(),
         )
         .with_clipping_protection(settings.prevent_color_clipping);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearColorEditor { params, space },
-            &[recipe.final_id, guide_id],
-        )?;
+        let node = recipe.graph.connect(editor, "", |p| {
+            Ok([
+                p.image.input().from(recipe.final_id),
+                p.guide.from(guide_id),
+            ])
+        })?;
+        recipe.final_id = node.id(node.ports.image.output())?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -538,14 +555,18 @@ pub(super) fn build(
             )?
         };
         let guide = whole.guide(space, white)?;
-        let operation = Operation::ToneMask { guide, space };
-        let (mask, sampling) = if whole.rgb == input {
-            let mask = recipe.graph.add(operation, &[input])?;
-            recipe.graph.retain_for_session(mask);
-            (mask, None)
+        let scope = if whole.rgb == input { "" } else { scope };
+        let node = recipe
+            .graph
+            .connect(tone_equalizer::ToneMask { guide, space }, scope, |p| {
+                Ok([p.input.from(whole.rgb)])
+            })?;
+        let mask = node.id(&node.ports.output)?;
+        let sampling = if whole.rgb == input {
+            recipe.graph.retain_for_session(mask.index());
+            None
         } else {
-            let mask = recipe.graph.add_scoped(operation, &[whole.rgb], scope)?;
-            recipe.graph.prioritize_for_session(mask);
+            recipe.graph.prioritize_for_session(mask.index());
             // Same-grid Whole gains also read padding anchors beside the
             // active crop, so a same-grid guide keeps every cell of its image.
             let bounds = if guide_scale == working {
@@ -560,14 +581,14 @@ pub(super) fn build(
                 guide.cell_step(),
                 guide.cell_step(),
             )?;
-            (mask, Some(sampling))
+            Some(sampling)
         };
         mask_inspection(&mut recipe.graph, mask, guide, "tonal-ranges.mask", names)?;
         if requested(&recipe.graph, names) {
             return Ok(());
         }
-        recipe.final_id = recipe.graph.add(
-            Operation::TonalRanges {
+        let node = recipe.graph.connect(
+            tone_equalizer::Ranges {
                 sampling,
                 window: Default::default(),
                 controls: settings.tonal_ranges,
@@ -575,8 +596,10 @@ pub(super) fn build(
                 white,
                 space,
             },
-            &[input, mask],
+            "",
+            |p| Ok([p.image.input().from(input), p.guide.bind(mask)]),
         )?;
+        recipe.final_id = node.id(node.ports.image.output())?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -585,44 +608,47 @@ pub(super) fn build(
     if settings.photographic.brightness != 0. {
         alias(recipe, space, "brightness.input")?;
         recipe.graph.retain_for_session(recipe.final_id);
-        let mut params = Params::new(extent, space);
-        params.values[0] = (2. * settings.photographic.brightness).exp2();
-        // Camera adapters apply Exposure later with their response. Classify in
-        // the exposed domain here, then transfer only the brightness gain.
-        params.luma = params.luma.map(|v| v * settings.exposure.exp2() / white);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearBrightness { params, space },
-            &[recipe.final_id],
-        )?;
+        let brightness = tone::Brightness::new(
+            space,
+            settings.photographic.brightness,
+            settings.exposure,
+            white,
+        );
+        let node = recipe
+            .graph
+            .connect(brightness, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
         }
     }
     if settings.photographic.local_contrast != 0. {
-        let mut params =
-            Params::local_contrast(extent, space, settings.photographic.local_contrast, scale);
-        params.luma = params.luma.map(|v| v / white);
+        let filter = local_contrast::Prepared::new(
+            space,
+            settings.photographic.local_contrast,
+            scale,
+            white,
+        );
         alias(recipe, space, "local-contrast.input")?;
         recipe.graph.retain_for_session(recipe.final_id);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearLocalContrast { params, space },
-            &[recipe.final_id],
-        )?;
+        let node = recipe
+            .graph
+            .connect(filter, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
         }
     }
     if settings.sharpening_enabled && settings.photographic.sharpening.is_active() {
-        let mut params = Params::sharpening(extent, space, settings.photographic.sharpening, scale);
-        params.luma = params.luma.map(|v| v / white);
+        let filter = sharpen::Prepared::new(space, settings.photographic.sharpening, scale, white);
         alias(recipe, space, "linear.sharpen-input")?;
         recipe.graph.retain_for_session(recipe.final_id);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearUniversalSharpen { params, space },
-            &[recipe.final_id],
-        )?;
+        let node = recipe
+            .graph
+            .connect(filter, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -634,8 +660,7 @@ pub(super) fn build(
         if requested(&recipe.graph, names) {
             return Ok(());
         }
-        let params = crate::nodes::finish::advanced_color::Params::new(
-            extent,
+        let advanced = advanced_color::Prepared::new(
             settings.photographic.color_editor.advanced,
             space,
             white,
@@ -645,16 +670,13 @@ pub(super) fn build(
             settings.parameters.color_range_preview,
         )
         .with_clipping_protection(settings.prevent_color_clipping);
-        recipe.final_id = recipe.graph.add(
-            Operation::AdvancedColor {
-                params: Box::new(params),
-                space,
-            },
-            &[
-                recipe.final_id,
-                advanced_guide.ok_or("missing Advanced color guide")?,
-            ],
-        )?;
+        let guide = advanced_guide.ok_or("missing Advanced color guide")?;
+        let node = recipe
+            .graph
+            .connect(std::sync::Arc::new(advanced), "", |p| {
+                Ok([p.image.from(recipe.final_id), p.guide.from(guide)])
+            })?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -676,7 +698,6 @@ fn whole_photo_rgb(
 ) -> Result<(Settings, BuiltRecipe)> {
     settings.parameters.working_scale = scale;
     settings.parameters.preview_region = None;
-    settings.parameters.output_size = None;
     let recipe = super::build_camera(engine, source, &settings, names, profile, execution)?;
     Ok((settings, recipe))
 }
@@ -712,7 +733,7 @@ fn adaptive_rgb(
     settings: &Settings,
     space: ColorSpace,
     white: f32,
-    dehaze_basis: Option<crate::nodes::finish::dehaze::Basis>,
+    dehaze_basis: Option<dehaze::Basis>,
     scale: Scale,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
@@ -817,17 +838,13 @@ impl WholePhoto {
         let pool = crate::nodes::sensor::pool::Prepared::new(
             self.extent,
             divisor,
+            scale,
             crate::nodes::sensor::pool::Signal::Rgb,
-        )?
-        .with_working_scale(scale);
-        let rgb = graph.add_scoped(
-            Operation::ReduceLayers {
-                prepared: pool,
-                data: DataType::LinearRgb(space),
-            },
-            &[self.rgb],
-            scope,
         )?;
+        let pooled = graph.connect(pool.layers(DataType::LinearRgb(space))?, scope, |p| {
+            Ok([p.image.input().from(self.rgb)])
+        })?;
+        let rgb = pooled.id(pooled.ports.image.output())?.index();
         let (bounds, to_native) = pooled_frame(self.bounds, self.to_native, divisor);
         Ok(Self {
             rgb,
@@ -874,7 +891,7 @@ fn whole_photo_branch(
     recipe: &mut BuiltRecipe,
     space: ColorSpace,
     white: f32,
-    dehaze_basis: Option<crate::nodes::finish::dehaze::Basis>,
+    dehaze_basis: Option<dehaze::Basis>,
     scale: Scale,
     scope: &str,
     profile: &mut Profile,
@@ -902,29 +919,39 @@ fn haze_analysis(
     recipe: &mut BuiltRecipe,
     space: ColorSpace,
     white: f32,
-    basis: crate::nodes::finish::dehaze::Basis,
+    basis: dehaze::Basis,
     analysis_scale: Scale,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
-) -> Result<usize> {
+) -> Result<OutputId<DehazeAnalysis>> {
     let scope = "dehaze-analysis";
-    let estimate = |extent, bounds| Operation::DehazeEstimate {
-        params: crate::nodes::finish::dehaze::Estimate::new(
-            extent,
-            basis,
-            white,
-            settings.is_monochrome(),
-            bounds,
-            settings.parameters.processing_quality,
-        )
-        .with_color_estimation(settings.dehaze.shadow.is_none()),
-        space,
+    let estimate = |graph: &mut Graph, rgb, extent, bounds, scope: &str| -> Result<_> {
+        let node = graph.connect(
+            dehaze::Analysis {
+                params: dehaze::Estimate::new(
+                    extent,
+                    basis,
+                    white,
+                    settings.is_monochrome(),
+                    bounds,
+                    settings.parameters.processing_quality,
+                )
+                .with_color_estimation(settings.dehaze.shadow.is_none()),
+                space,
+            },
+            scope,
+            |p| Ok([p.input.from(rgb)]),
+        )?;
+        node.id(&node.ports.output)
     };
     if settings.parameters.preview_region.is_none() {
         if analysis_scale == settings.parameters.working_scale {
-            return recipe.graph.add(
-                estimate(recipe.rgb_extent, recipe.rgb_bounds),
-                &[recipe.final_id],
+            return estimate(
+                &mut recipe.graph,
+                recipe.final_id,
+                recipe.rgb_extent,
+                recipe.rgb_bounds,
+                "",
             );
         }
         // The main image holds the whole photo before Dehaze, so pool it.
@@ -935,9 +962,13 @@ fn haze_analysis(
             space,
             scope,
         )?;
-        return recipe
-            .graph
-            .add_scoped(estimate(whole.extent, whole.bounds), &[whole.rgb], scope);
+        return estimate(
+            &mut recipe.graph,
+            whole.rgb,
+            whole.extent,
+            whole.bounds,
+            scope,
+        );
     }
     // A patch cannot see the whole photo, so the camera builds it. Stop before
     // shared edits so estimating the color never feeds back into itself.
@@ -954,22 +985,28 @@ fn haze_analysis(
         execution,
     )?;
     white_balance(&mut branch, settings, space)?;
-    let analysis = branch.graph.add(
-        estimate(branch.rgb_extent, branch.rgb_bounds),
-        &[branch.final_id],
+    let analysis = estimate(
+        &mut branch.graph,
+        branch.final_id,
+        branch.rgb_extent,
+        branch.rgb_bounds,
+        "",
     )?;
-    Ok(recipe.graph.append(branch.graph, scope)[analysis])
+    let id = recipe.graph.append(branch.graph, scope)[analysis.index()];
+    recipe.graph.output_id(id, DehazeAnalysis)
 }
 
 fn white_balance(recipe: &mut BuiltRecipe, settings: &Settings, space: ColorSpace) -> Result<()> {
-    if !settings.is_monochrome() && !settings.white_balance_bias.is_neutral() {
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearWhiteBalance {
-                rows: settings.white_balance_bias.rows(space),
-                space,
-            },
-            &[recipe.final_id],
-        )?;
+    // Inspection resolves names before pruning. A neutral bias offers no image.
+    if settings.white_balance_bias_active() {
+        let balance = linear_basis::WhiteBalance {
+            rows: settings.white_balance_bias.rows(space),
+            space,
+        };
+        let node = recipe
+            .graph
+            .connect(balance, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
     }
     Ok(())
 }
@@ -993,17 +1030,12 @@ fn aligned_color_guide(
     )
     .ok_or("Color Editor guide framing mismatch")?;
     if window != [0, 0, guide.rgb_extent[0], guide.rgb_extent[1]] {
-        guide.final_id = guide.graph.add(
-            Operation::ImageRegion {
-                prepared: crate::nodes::finish::image_region::Prepared::new(
-                    guide.rgb_extent,
-                    window,
-                    3,
-                )?,
-                data: guide.graph.outputs[guide.final_id].data,
-                output: "color-editor.guide-window",
-            },
-            &[guide.final_id],
+        guide.final_id = super::extract_region(
+            &mut guide.graph,
+            guide.final_id,
+            guide.rgb_extent,
+            window,
+            "color-editor.guide-window",
         )?;
     }
     // The guide now lies on the main image's grid.
@@ -1105,9 +1137,10 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
         .filter(|node| {
             matches!(
                 node.operation,
-                Operation::TonalRanges { .. }
-                    | Operation::LinearLocalContrast { .. }
-                    | Operation::PerceptualGrade { .. }
+                Operation::TonalRanges(_)
+                    | Operation::LinearLocalContrast(_)
+                    | Operation::PerceptualGrade(_)
+                    | Operation::PerceptualMask(_)
             )
         })
         .flat_map(|node| node.inputs.iter().copied())
@@ -1118,7 +1151,7 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
         .filter(|node| {
             matches!(
                 node.operation,
-                Operation::LinearColorEditor { .. } | Operation::AdvancedColor { .. }
+                Operation::LinearColorEditor(_) | Operation::AdvancedColor(_)
             )
         })
         .flat_map(|node| node.inputs.iter().copied())
@@ -1140,7 +1173,6 @@ pub(super) fn bake(
     settings.parameters.working_scale = Scale::NATIVE;
     settings.parameters.preview_region = None;
     settings.parameters.color_range_preview = None;
-    settings.parameters.output_size = None;
     let effective = settings.processing_settings(source.metadata().record.family);
     let active = effective.active_tone_settings();
     if !baked_active(&active) {
@@ -1172,7 +1204,7 @@ pub(super) fn bake(
     let DataType::LinearRgb(space) = reference.graph.outputs[after].data else {
         return Err("linear edit reference must be RGB".into());
     };
-    let data = recipe.graph.outputs[recipe.final_id].data;
+    let samples = linear_basis::DngSamples::new(recipe.graph.outputs[recipe.final_id].data)?;
     let mapping = recipe.graph.append(reference.graph, "dng-edit-reference");
     recipe.final_id = if active.linear_chromatic_active() || active.dehaze_active() {
         let statistics =
@@ -1183,24 +1215,25 @@ pub(super) fn bake(
         } else {
             appearance.technical_from_native()?
         };
-        let rows = std::array::from_fn(|r| {
-            std::array::from_fn(|c| {
-                if c < 3 {
-                    matrix.0[r * 3 + c] as f32
-                } else {
-                    0.
-                }
-            })
-        });
-        recipe.graph.add(
-            Operation::LinearBasis { rows, space, data },
-            &[mapping[after]],
-        )?
+        let basis = linear_basis::Basis {
+            rows: linear_basis::rows(matrix.0),
+            space,
+            samples,
+        };
+        let node = recipe
+            .graph
+            .connect(basis, "", |p| Ok([p.input.from(mapping[after])]))?;
+        node.id(&node.ports.output)?.index()
     } else {
-        recipe.graph.add(
-            Operation::TransferLinearGain { data, space },
-            &[recipe.final_id, mapping[before], mapping[after]],
-        )?
+        let gain = linear_gain::Prepared { samples, space };
+        let node = recipe.graph.connect(gain, "", |p| {
+            Ok([
+                p.source.from(recipe.final_id),
+                p.before.from(mapping[before]),
+                p.after.from(mapping[after]),
+            ])
+        })?;
+        node.id(&node.ports.output)?.index()
     };
     execution.check()
 }
@@ -1208,13 +1241,15 @@ pub(super) fn bake(
 /// Expanded masks belong to inspection, while processing retains the compact guide.
 fn mask_inspection(
     graph: &mut Graph,
-    input: usize,
+    input: OutputId<BrightnessGuide>,
     guide: tone_equalizer::Guide,
     output: &'static str,
     names: &[&str],
 ) -> Result<()> {
     if names.contains(&output) {
-        graph.add(Operation::ExpandBrightnessGuide { guide, output }, &[input])?;
+        graph.connect(tone_equalizer::Expand { guide, output }, "", |p| {
+            Ok([p.input.bind(input)])
+        })?;
     }
     Ok(())
 }

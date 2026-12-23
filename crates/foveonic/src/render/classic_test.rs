@@ -144,6 +144,54 @@ fn classic_calibration_inspection_defers_color_selection() {
 
 #[test]
 #[ignore = "gpu originals"]
+fn classic_gain_inspection_stops_before_root_detail() {
+    use crate::source::{Matrix, MatrixEncoding};
+
+    let mut source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
+    // Only RootDetail reads this scalar. The gain must remain inspectable.
+    let metadata = std::sync::Arc::make_mut(&mut source.metadata);
+    metadata.calibration.matrices.insert(
+        "GreenWeight".into(),
+        Matrix {
+            encoding: MatrixEncoding::Float32,
+            representation: "native",
+            dimensions: vec![2],
+            values: vec![0., 1.],
+        },
+    );
+    metadata.redescribe();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.reconstruction = None;
+    for divisor in [1, 4] {
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
+        let gained = engine
+            .render_artifacts(
+                &source,
+                &settings,
+                &["color.codes", "color.gained-codes"],
+                &mut Profile::default(),
+            )
+            .unwrap();
+        let codes = gained[0].content.image().unwrap();
+        let output = gained[1].content.image().unwrap();
+        assert_eq!(gained[1].name, "color.gained-codes");
+        assert_eq!(output.description().extent, codes.description().extent);
+        assert_eq!(
+            output.settings().parameters.working_scale,
+            settings.parameters.working_scale
+        );
+    }
+    settings.parameters.working_scale = Scale::NATIVE;
+    let error = engine
+        .render_artifacts(&source, &settings, &["root.rgb"], &mut Profile::default())
+        .err()
+        .expect("expected invalid GreenWeight");
+    assert!(error.to_string().contains("GreenWeight"), "{error}");
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn classic_low_iso_filter_toggle_preserves_photographic_and_dng_brightness() {
     let source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
     assert!(

@@ -1,5 +1,6 @@
+struct Params { shape: vec4<u32> };
 @group(0) @binding(0) var<storage, read> source: array<f32>;
-@group(0) @binding(1) var<uniform> shape: vec4<u32>;
+@group(0) @binding(1) var<uniform> params: Params;
 @group(0) @binding(2) var<storage, read> tables: array<f32>;
 @group(0) @binding(3) var<storage, read_write> destination: array<f32>;
 
@@ -11,10 +12,10 @@ fn dot_row(base: u32, value: vec3<f32>) -> f32 {
 
 @compute @workgroup_size(8, 8)
 fn sector_color(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= shape.x || id.y >= shape.y {
+    if id.x >= params.shape.x || id.y >= params.shape.y {
         return;
     }
-    let i = (id.y * shape.x + id.x) * 3u;
+    let i = (id.y * params.shape.x + id.x) * 3u;
     let value = vec3<f32>(source[i], source[i + 1u], source[i + 2u]);
     let u = dot_row(3u, value);
     let v = dot_row(6u, value);

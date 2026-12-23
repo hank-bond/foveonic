@@ -1,31 +1,10 @@
 //! Checks control preparation, retained GPU image lifetimes, scratch branches, and texture/export consumers.
 
-use super::recipes::saturation;
 use super::*;
 use crate::color_space::ColorSpace;
+use crate::gpu::shader;
+use crate::nodes::finish::reference_saturation::Prepared as Saturation;
 use crate::{graph::DataType, image::View, nodes::sensor::calibration, source::Metadata};
-
-#[test]
-fn saturation_matrices_preserve_gray() {
-    let apply = |params: calibration::ColorParams, rgb: [f32; 3]| -> [f32; 3] {
-        params
-            .matrix
-            .map(|row| (0..3).map(|c| row[c] * rgb[c]).sum())
-    };
-    assert_eq!(
-        apply(saturation([1, 1, 0, 0], 1., false), [1., 0.25, 0.5]),
-        [1., 0.25, 0.5]
-    );
-    assert_eq!(
-        apply(saturation([1, 1, 0, 0], 0., false), [1., 0., 0.]),
-        [0.299; 3]
-    );
-    for factor in [0., 1., 2.] {
-        for value in apply(saturation([1, 1, 0, 0], factor, false), [0.42; 3]) {
-            assert!((value - 0.42).abs() < 1e-6);
-        }
-    }
-}
 
 #[test]
 #[ignore = "gpu"]
@@ -41,22 +20,23 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
         let mut graph = Graph::default();
         let root = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CalibratedLayers,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         let color = graph
             .add(
-                Operation::Color {
+                Operation::Color(crate::nodes::color::matrix::Prepared {
                     params: calibration::ColorParams {
                         source: [99, 99, 0, 0],
                         matrix,
                     },
                     rectangle: None,
                     space: ColorSpace::Srgb,
-                },
+                }),
                 &[root],
             )
             .unwrap();
@@ -102,22 +82,23 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
         let mut graph = Graph::default();
         let root = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CalibratedLayers,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         let color = graph
             .add(
-                Operation::Color {
+                Operation::Color(crate::nodes::color::matrix::Prepared {
                     params: calibration::ColorParams {
                         source: [99, 99, 0, 0],
                         matrix,
                     },
                     rectangle: Some([1, 1, 3, 2]),
                     space: ColorSpace::Srgb,
-                },
+                }),
                 &[root],
             )
             .unwrap();
@@ -146,22 +127,23 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
             let mut graph = Graph::default();
             let root = graph
                 .add(
-                    Operation::RenderedInput {
+                    crate::graph::boundary::RenderedInput {
                         data: DataType::CalibratedLayers,
-                    },
+                    }
+                    .into(),
                     &[],
                 )
                 .unwrap();
             let color = graph
                 .add(
-                    Operation::Color {
+                    Operation::Color(crate::nodes::color::matrix::Prepared {
                         params: calibration::ColorParams {
                             source: [99, 99, 0, 0],
                             matrix,
                         },
                         rectangle: Some(rectangle),
                         space: ColorSpace::Srgb,
-                    },
+                    }),
                     &[root],
                 )
                 .unwrap();
@@ -216,7 +198,7 @@ fn original_result_outlives_source_and_another_render() {
         assert!(!histogram_profile
             .gpu
             .iter()
-            .any(|t| t.stage == "black mean"));
+            .any(|t| t.stage == shader::sensor::black::MEAN_PASS.label()));
         engine
             .render_artifacts(
                 &source,
@@ -314,9 +296,10 @@ fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ScalarField,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -757,14 +740,6 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
 fn retained_results_survive_storage_recycling() {
     // Large enough for the recycler to keep its storage as spare.
     const EXTENT: [u32; 2] = [320, 300];
-    let scale_rgb = |factor| calibration::ColorParams {
-        source: [0; 4],
-        matrix: [
-            [factor, 0., 0., 0.],
-            [0., factor, 0., 0.],
-            [0., 0., factor, 0.],
-        ],
-    };
     let engine = Engine::new().unwrap();
     let original: Vec<f32> = (0..EXTENT[0] * EXTENT[1] * 3)
         .map(|index| (index % 251) as f32 / 251.)
@@ -791,19 +766,17 @@ fn retained_results_survive_storage_recycling() {
     let mut graph = Graph::default();
     let root = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ToneMappedRgb(ColorSpace::Srgb),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let mut scaled = |factor, input| {
         graph
             .add(
-                Operation::Saturation {
-                    params: scale_rgb(factor),
-                    space: ColorSpace::Srgb,
-                },
+                Operation::Saturation(Saturation::scale_rgb(factor)),
                 &[input],
             )
             .unwrap()
@@ -841,14 +814,6 @@ fn retained_results_survive_storage_recycling() {
 #[test]
 #[ignore = "gpu"]
 fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
-    let scale_rgb = |factor| calibration::ColorParams {
-        source: [99, 99, 0, 0],
-        matrix: [
-            [factor, 0., 0., 0.],
-            [0., factor, 0., 0.],
-            [0., 0., factor, 0.],
-        ],
-    };
     let engine = Engine::new().unwrap();
     let original = [
         [0_f32, 0., 0.],
@@ -863,38 +828,21 @@ fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
     let mut graph = Graph::default();
     let root = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ToneMappedRgb(ColorSpace::Srgb),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let a = graph
-        .add(
-            Operation::Saturation {
-                params: scale_rgb(2.),
-                space: ColorSpace::Srgb,
-            },
-            &[root],
-        )
+        .add(Operation::Saturation(Saturation::scale_rgb(2.)), &[root])
         .unwrap();
     let b = graph
-        .add(
-            Operation::Saturation {
-                params: scale_rgb(3.),
-                space: ColorSpace::Srgb,
-            },
-            &[a],
-        )
+        .add(Operation::Saturation(Saturation::scale_rgb(3.)), &[a])
         .unwrap();
     let c = graph
-        .add(
-            Operation::Saturation {
-                params: scale_rgb(0.5),
-                space: ColorSpace::Srgb,
-            },
-            &[b],
-        )
+        .add(Operation::Saturation(Saturation::scale_rgb(0.5)), &[b])
         .unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     // Retain two roots while later nodes execute, preserving a while c is written.
@@ -1028,11 +976,15 @@ fn pattern_conditioning_runs_only_when_it_blends() {
             engine.render(&source, &settings, &mut profile).unwrap();
             let ran = |stage: &str| profile.gpu.iter().any(|t| t.stage == stage);
             assert!(
-                ran("detail ratio") && ran("texture restoration"),
+                ran(shader::color::noise_luminance::RATIO.label())
+                    && ran(shader::color::texture::MIX_TEXTURE.label()),
                 "{file} at 1/{divisor}"
             );
             assert_eq!(
-                profile.gpu.iter().any(|t| t.stage.starts_with("pattern")),
+                profile
+                    .gpu
+                    .iter()
+                    .any(|t| t.stage.starts_with("color::pattern::")),
                 blends,
                 "{file} at 1/{divisor}"
             );
@@ -1050,9 +1002,15 @@ fn pattern_conditioning_runs_only_when_it_blends() {
         let mut artifacts = engine
             .render_artifacts(&source, &settings, names, &mut profile)
             .unwrap();
-        assert!(profile.gpu.iter().any(|t| t.stage == "texture restoration"));
+        assert!(profile
+            .gpu
+            .iter()
+            .any(|t| t.stage == shader::color::texture::MIX_TEXTURE.label()));
         assert_eq!(
-            profile.gpu.iter().any(|t| t.stage.starts_with("pattern")),
+            profile
+                .gpu
+                .iter()
+                .any(|t| t.stage.starts_with("color::pattern::")),
             pattern
         );
         let crate::inspection::Content::Image(image) = artifacts.pop().unwrap().content else {
@@ -1065,12 +1023,68 @@ fn pattern_conditioning_runs_only_when_it_blends() {
 
 #[test]
 #[ignore = "gpu originals"]
+fn noise_inspections_match_standalone_requests_alongside_the_edit_input() {
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.working_scale = Scale::new(4).unwrap();
+    settings.reconstruction = Some(Default::default());
+    let render = |names: &[&str]| {
+        engine
+            .render_artifacts(&source, &settings, names, &mut Profile::default())
+            .unwrap()
+    };
+    let names = [
+        "finish.base",
+        "noise.edges",
+        "noise.layers",
+        "column.layers",
+        "detail.raw-ratio",
+    ];
+    let joint = render(&names);
+    assert_eq!(joint.len(), names.len());
+    for (name, artifact) in names.into_iter().zip(joint) {
+        let single = render(&[name]);
+        assert_eq!(artifact.name, single[0].name);
+        let actual = artifact.content.image().unwrap();
+        let expected = single[0].content.image().unwrap();
+        assert_eq!(actual.description(), expected.description());
+        assert_eq!(actual.view(), expected.view());
+        assert!(engine.readback_image(actual).unwrap() == engine.readback_image(expected).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let dir = crate::test_originals();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "");
     settings.reconstruction = Some(Default::default());
+    for name in [
+        "noise.tiles",
+        "noise.edge-tiles",
+        "noise.pattern-seed-tiles",
+        "column.tiles",
+        "detail.raw-ratio-tiles",
+        "detail.ratio-tiles",
+    ] {
+        let before = engine.gpu.activity();
+        // Request Pattern so its packed output exists even with blending disabled.
+        let error = engine
+            .render_artifacts(
+                &source,
+                &settings,
+                &[name, "detail.ratio"],
+                &mut Profile::default(),
+            )
+            .err()
+            .expect("packed tiles cannot be inspected directly");
+        assert_eq!(error.to_string(), "unsupported diagnostic output", "{name}");
+        let work = engine.gpu.activity().since(before);
+        assert_eq!((work.dispatches, work.readback_bytes), (0, 0));
+    }
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     let mut artifacts = engine
         .render_artifacts(&source, &settings, &["noise.edges"], &mut profile)
@@ -1079,12 +1093,16 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     assert!(!profile
         .gpu
         .iter()
-        .any(|t| t.stage == "directional local mean" || t.stage.starts_with("column")));
+        .any(|t| t.stage == shader::color::noise_base::LOCAL_MEAN.label()
+            || t.stage.starts_with("color::noise_column::")));
     assert!(!profile
         .host
         .iter()
         .any(|t| matches!(t.stage, "prepare column cuts" | "prepare pattern recipe")));
-    assert!(!profile.gpu.iter().any(|t| t.stage.starts_with("pattern")));
+    assert!(!profile
+        .gpu
+        .iter()
+        .any(|t| t.stage.starts_with("color::pattern::")));
     let crate::inspection::Content::Image(edge) = artifacts.remove(0).content else {
         panic!("expected an image")
     };
@@ -1095,15 +1113,19 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let mut columns = engine
         .render_artifacts(&source, &settings, &["column.layers"], &mut profile)
         .unwrap();
-    assert!(profile.gpu.iter().any(|t| t.stage == "column conditioning"));
-    assert!(!profile.gpu.iter().any(|t| matches!(
-        t.stage,
-        "noise bilateral base"
-            | "directional local mean"
-            | "reconstruction luminance"
-            | "texture restoration"
-            | "tone"
-    )));
+    assert!(profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::color::noise_column::CORRECT.label()));
+    assert!(!profile.gpu.iter().any(|t| [
+        shader::color::noise_base::BILATERAL,
+        shader::color::noise_base::LOCAL_MEAN,
+        shader::color::noise_luminance::LUMINANCE,
+        shader::color::texture::MIX_TEXTURE,
+        shader::finish::tone::MAIN
+    ]
+    .iter()
+    .any(|k| k.label() == t.stage)));
     assert!(!profile.host.iter().any(|t| t.stage == "prepare color mode"));
     let crate::inspection::Content::Image(column) = columns.remove(0).content else {
         panic!("expected conditioned layers")
@@ -1121,21 +1143,30 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     assert!(!profile
         .gpu
         .iter()
-        .any(|t| t.stage.starts_with("pattern") || t.stage == "texture restoration"));
+        .any(|t| t.stage.starts_with("color::pattern::")
+            || t.stage == shader::color::texture::MIX_TEXTURE.label()));
+    assert!(profile.gpu.windows(2).any(|pair| {
+        pair[0].stage == shader::color::noise_luminance::RATIO.label()
+            && pair[1].stage == shader::color::noise_stitch::STITCH.label()
+    }));
     drop(raw);
     profile = Profile::new(crate::profile::Mode::Gpu);
     let mask = engine
         .render_artifacts(&source, &settings, &["pattern.mask"], &mut profile)
         .unwrap();
-    assert!(profile.gpu.iter().any(|t| t.stage == "pattern minmax mask"));
-    assert!(!profile.gpu.iter().any(|t| matches!(
-        t.stage,
-        "pattern horizontal swaps"
-            | "pattern vertical swaps"
-            | "pattern ratio blend"
-            | "texture restoration"
-            | "tone"
-    )));
+    assert!(profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::color::pattern::MASK.label()));
+    assert!(!profile.gpu.iter().any(|t| [
+        shader::color::pattern::HORIZONTAL,
+        shader::color::pattern::VERTICAL,
+        shader::color::pattern::BLEND,
+        shader::color::texture::MIX_TEXTURE,
+        shader::finish::tone::MAIN
+    ]
+    .iter()
+    .any(|k| k.label() == t.stage)));
     drop(mask);
     profile = Profile::new(crate::profile::Mode::Gpu);
     let artifacts = engine
@@ -1147,7 +1178,10 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
         )
         .unwrap();
     assert!(!profile.host.iter().any(|t| t.stage == "prepare color mode"));
-    assert!(!profile.gpu.iter().any(|t| t.stage == "texture restoration"));
+    assert!(!profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::color::texture::MIX_TEXTURE.label()));
     assert_eq!(artifacts.len(), 2);
     for artifact in &artifacts {
         assert_eq!(artifact.settings.reconstruction, settings.reconstruction);
@@ -1169,12 +1203,18 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let mut artifacts = engine
         .render_artifacts(&source, &settings, &["detail.signal"], &mut profile)
         .unwrap();
-    assert!(profile.gpu.iter().any(|t| t.stage == "texture restoration"));
     assert!(profile
         .gpu
         .iter()
-        .any(|t| t.stage == "native mono high-pass"));
-    assert!(!profile.gpu.iter().any(|t| t.stage == "tone"));
+        .any(|t| t.stage == shader::color::texture::MIX_TEXTURE.label()));
+    assert!(profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::finish::sharp_signal::SIGNAL.label()));
+    assert!(!profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::finish::tone::MAIN.label()));
     let crate::inspection::Content::Image(signal) = artifacts.remove(0).content else {
         panic!("expected an image")
     };
@@ -1242,9 +1282,19 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
         .unwrap()
         .1
         .min(recipe.color_dq_limit);
+    let color_dq_dispatches = |profile: &Profile| {
+        profile
+            .nodes
+            .iter()
+            .filter(|node| node.operation == "ColorDq" && node.executed)
+            .map(|node| node.activity.as_ref().unwrap().dispatches)
+            .sum::<u64>()
+    };
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
     let auto = engine
-        .render_artifacts(&source, &s, &["color-dq.rgb"], &mut Profile::default())
+        .render_artifacts(&source, &s, &["color-dq.rgb"], &mut profile)
         .unwrap();
+    assert_eq!(color_dq_dispatches(&profile), 1);
     let crate::inspection::Content::Image(auto) = &auto[0].content else {
         panic!()
     };
@@ -1272,11 +1322,11 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
         "automatic and explicit native gain differ"
     );
     s.color_dq_gain = Some(0.);
-    let mut profile = Profile::new(crate::profile::Mode::Gpu);
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
     engine
         .render_artifacts(&source, &s, &["reconstruction.rgb"], &mut profile)
         .unwrap();
-    assert!(!profile.gpu.iter().any(|t| t.stage == "ColorDQ"));
+    assert_eq!(color_dq_dispatches(&profile), 0);
     assert!(
         engine.gpu.readback(&auto.buffer).unwrap() == before,
         "manual/off route changed retained auto image"
@@ -1294,7 +1344,7 @@ fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
         profile
             .gpu
             .iter()
-            .any(|t| t.stage == "native mono high-pass")
+            .any(|t| t.stage == shader::finish::sharp_signal::SIGNAL.label())
     };
     // Auto follows the original and sharpens.
     assert!(settings.effective_sharpen_amount(&source.metadata).unwrap() > 0.);
@@ -1305,6 +1355,35 @@ fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     engine.render(&source, &settings, &mut profile).unwrap();
     assert!(!sharpens(&profile));
+    for rendering in [Rendering::Color, Rendering::Monochrome] {
+        let mut manual = settings.clone();
+        manual.rendering = rendering;
+        for names in [&["sharpen.rgb"][..], &["finish.base", "sharpen.rgb"]] {
+            assert!(
+                engine
+                    .render_artifacts(&source, &manual, names, &mut Profile::default())
+                    .is_err(),
+                "{rendering:?} {names:?}"
+            );
+        }
+        let detail = engine.render_artifacts(
+            &source,
+            &manual,
+            &["finish.base", "detail.signal"],
+            &mut Profile::default(),
+        );
+        assert_eq!(detail.is_ok(), rendering == Rendering::Monochrome);
+    }
+    let artifacts = engine
+        .render_artifacts(
+            &source,
+            &settings,
+            &["detail.signal", "final"],
+            &mut Profile::default(),
+        )
+        .unwrap();
+    assert_eq!(artifacts[0].name, "detail.signal");
+    assert_eq!(artifacts.len(), 2);
 }
 
 #[test]
@@ -1334,7 +1413,10 @@ fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable
             )
             .unwrap();
         assert!(!profile.host.iter().any(|t| t.stage == "prepare tone curve"));
-        assert!(!profile.gpu.iter().any(|t| t.stage == "tone"));
+        assert!(!profile
+            .gpu
+            .iter()
+            .any(|t| t.stage == shader::finish::tone::MAIN.label()));
         let crate::inspection::Content::Image(sharp) = artifacts.pop().unwrap().content else {
             panic!()
         };

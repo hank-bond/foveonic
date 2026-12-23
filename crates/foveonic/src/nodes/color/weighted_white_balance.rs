@@ -1,12 +1,13 @@
 //! Estimates a camera-layer neutral from reduced pixels and chroma-weighted histograms.
 //! Equations follow the recovered reference implementation. Image planes stay on the GPU.
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::weighted_white_balance);
+}
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, GpuTrace, Kernel, ReadGuard,
-    },
+    gpu::{Context, ReadGuard},
+    graph::contract::{InitialContents::Zeroed, ReadBinding, Scratch, Uniform},
     nodes::finish::signed_response,
-    profile::Profile,
     source::Result,
 };
 #[path = "weighted_white_balance_stats.rs"]
@@ -94,10 +95,9 @@ const REDUCTION_CHUNK: u32 = 256;
 
 fn black_statistics(
     gpu: &Context,
-    input: &ReadGuard,
+    input: ReadBinding<'_, f32>,
     params: &Params,
-    trace: &mut GpuTrace,
-) -> Result<ReadGuard> {
+) -> Result<Scratch<f32>> {
     let sampled = (params.shape[0] + 1) / 4 * ((params.shape[1] + 1) / 4);
     let lengths: [u32; 3] = std::array::from_fn(|region| {
         if region == 0 {
@@ -120,21 +120,22 @@ fn black_statistics(
         } else {
             params.drift
         };
-        return gpu.upload("White-balance fixed black offsets", &fixed);
+        return Scratch::upload(gpu, "White-balance fixed black offsets", &fixed);
     }
-    let uniform = gpu.uniform(params)?;
-    let mut partials = gpu.storage("White-balance partial black sums", u64::from(chunks) * 48)?;
-    gpu.dispatch(
-        Kernel::WbBlack,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (3, Write(partials.write())),
-        ],
-        [chunks.div_ceil(64), 1],
-        trace,
-    );
-    let values = read_f32(gpu, &partials)?;
+    let uniform = Uniform::new(gpu, params)?;
+    let mut partials = Scratch::plane(
+        gpu,
+        "White-balance partial black sums",
+        Zeroed,
+        [chunks, 12],
+    )?;
+    shader::BlackStatistics {
+        src: input,
+        p: &uniform,
+        dst: partials.write(),
+    }
+    .dispatch_over(gpu, [chunks, 1]);
+    let values = read_f32(gpu, partials.buffer())?;
     let mut sums = [[0_f64; 3]; 3];
     for chunk in values.as_chunks::<12>().0 {
         for region in 0..3 {
@@ -162,7 +163,7 @@ fn black_statistics(
             0.
         }
     });
-    gpu.upload("White-balance black offsets", &black)
+    Scratch::upload(gpu, "White-balance black offsets", &black)
 }
 
 // Partial compensated sums are compact statistics, not image readback. Combining
@@ -181,12 +182,11 @@ fn combine_partials(values: &[f32], channels: usize) -> Vec<f64> {
 /// Only integer row statistics leave the GPU; the reference averages rows in f64.
 pub(crate) fn mean(
     gpu: &Context,
-    input: &ReadGuard,
+    input: ReadBinding<'_, f32>,
     extent: [u32; 2],
     shields: [[u32; 4]; 2],
     estimate_drift: bool,
     drift: [f32; 3],
-    profile: &mut Profile,
 ) -> Result<[f64; 3]> {
     let [w, h] = extent;
     if w == 0 || h == 0 {
@@ -197,23 +197,17 @@ pub(crate) fn mean(
     p.shields = shields;
     p.drift = [drift[0], drift[1], drift[2], 0.];
     p.options[0] = u32::from(estimate_drift);
-    let uniform = gpu.uniform(&p)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    let black = black_statistics(gpu, input, &p, &mut trace)?;
-    let mut rows = gpu.storage("Camera-layer integer row sums", u64::from(h) * 12)?;
-    gpu.dispatch(
-        Kernel::WbMean,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&black)),
-            (3, Write(rows.write())),
-        ],
-        [h.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    let sums = read_i32(gpu, &rows)?;
+    let uniform = Uniform::new(gpu, &p)?;
+    let black = black_statistics(gpu, input, &p)?;
+    let mut rows = Scratch::plane(gpu, "Camera-layer integer row sums", Zeroed, [h, 3])?;
+    shader::RowMeans {
+        src: input,
+        p: &uniform,
+        aux: black.read(),
+        dst: rows.write(),
+    }
+    .dispatch_over(gpu, [h, 1]);
+    let sums = read_i32(gpu, rows.buffer())?;
     let mut result = [0.; 3];
     for row in sums.as_chunks::<3>().0 {
         for c in 0..3 {
@@ -225,9 +219,8 @@ pub(crate) fn mean(
 
 pub(crate) fn estimate(
     gpu: &Context,
-    input: &ReadGuard,
+    input: ReadBinding<'_, f32>,
     p: &Prepared,
-    profile: &mut Profile,
 ) -> Result<[f64; 3]> {
     let [w, h] = p.extent;
     let large = w > 500;
@@ -286,110 +279,95 @@ pub(crate) fn estimate(
             0,
         ],
     };
-    let uniform = gpu.uniform(&params)?;
+    let uniform = Uniform::new(gpu, &params)?;
     let root = signed_response::root();
-    let root_gpu = gpu.upload("White-balance root table", &root)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 6);
-    let black = black_statistics(gpu, input, &params, &mut trace)?;
-    let mut work = gpu.storage("White-balance reduced layers", u64::from(rw * rh) * 32)?;
-    let mut maxima = gpu.upload("White-balance maxima", &[0_i32; 8])?;
-    gpu.dispatch(
-        Kernel::WbReduce,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&black)),
-            (3, Write(work.write())),
-            (5, Write(maxima.write())),
-        ],
-        [rw.div_ceil(8), rh.div_ceil(8)],
-        &mut trace,
-    );
-    let mut samples = gpu.storage(
+    let root_gpu = Scratch::upload(gpu, "White-balance root table", &root)?;
+    let black = black_statistics(gpu, input, &params)?;
+    let mut work = Scratch::plane(gpu, "White-balance reduced layers", Zeroed, [rw * rh, 8])?;
+    let mut maxima = Scratch::upload(gpu, "White-balance maxima", &[0_i32; 8])?;
+    shader::Reduce {
+        src: input,
+        p: &uniform,
+        aux: black.read(),
+        dst: work.write(),
+        counters: maxima.write(),
+    }
+    .dispatch_over(gpu, [rw, rh]);
+    let mut samples = Scratch::plane(
+        gpu,
         "White-balance tone samples",
-        u64::from(sample_w * sample_h) * 16,
+        Zeroed,
+        [sample_w * sample_h, 4],
     )?;
-    gpu.dispatch(
-        Kernel::WbSample,
-        &mut [
-            (0, Read(&work)),
-            (1, Read(&uniform)),
-            (3, Write(samples.write())),
-            (5, Write(maxima.write())),
-        ],
-        [sample_w.div_ceil(8), sample_h.div_ceil(8)],
-        &mut trace,
-    );
+    shader::SampleTone {
+        src: work.read(),
+        p: &uniform,
+        dst: samples.write(),
+        counters: maxima.write(),
+    }
+    .dispatch_over(gpu, [sample_w, sample_h]);
     // Eight words describe the tone maxima and measured channel saturation.
-    let max_words = read_i32(gpu, &maxima)?;
+    let max_words = read_i32(gpu, maxima.buffer())?;
     let tone_max = std::array::from_fn(|i| f64::from(max_words[i].max(1)));
     for c in 0..3 {
         params.saturation[c] = params.saturation[c].min(f32::from_bits(max_words[3 + c] as u32));
     }
     params.maximum = std::array::from_fn(|i| if i < 3 { max_words[i].max(1) } else { 0 });
-    let uniform = gpu.uniform(&params)?;
-    let mut hist = gpu.upload(
+    let uniform = Uniform::new(gpu, &params)?;
+    let mut hist = Scratch::upload(
+        gpu,
         "White-balance auto-tone histograms",
         &vec![0_i32; 32768 + 2048],
     )?;
-    gpu.dispatch(
-        Kernel::WbAutoHistogram,
-        &mut [
-            (0, Read(&samples)),
-            (1, Read(&uniform)),
-            (4, Read(&root_gpu)),
-            (5, Write(hist.write())),
-        ],
-        [sample_w.div_ceil(8), sample_h.div_ceil(8)],
-        &mut trace,
-    );
+    shader::AutoHistogram {
+        src: samples.read(),
+        p: &uniform,
+        tables: root_gpu.read(),
+        counters: hist.write(),
+    }
+    .dispatch_over(gpu, [sample_w, sample_h]);
     // Read compact 32³ color and 2048-bin luma histograms, rather than image pixels.
-    let hist_words = read_i32(gpu, &hist)?;
+    let hist_words = read_i32(gpu, hist.buffer())?;
     let curve = stats::tone(&hist_words[..32768], &hist_words[32768..], tone_max);
     let mut tables = root;
     tables.extend(curve);
-    let tables = gpu.upload("White-balance sampled tone curves", &tables)?;
-    let mut toned = gpu.storage(
+    let tables = Scratch::upload(gpu, "White-balance sampled tone curves", &tables)?;
+    let mut toned = Scratch::plane(
+        gpu,
         "White-balance tone-adjusted layers",
-        u64::from(rw * rh) * 32,
+        Zeroed,
+        [rw * rh, 8],
     )?;
-    gpu.dispatch(
-        Kernel::WbTone,
-        &mut [
-            (0, Read(&work)),
-            (1, Read(&uniform)),
-            (3, Write(toned.write())),
-            (4, Read(&tables)),
-        ],
-        [rw.div_ceil(8), rh.div_ceil(8)],
-        &mut trace,
-    );
+    shader::ToneImage {
+        src: work.read(),
+        p: &uniform,
+        dst: toned.write(),
+        tables: tables.read(),
+    }
+    .dispatch_over(gpu, [rw, rh]);
     let mut cube = Vec::with_capacity(10000);
     let mut coordinate = -1_f64;
     for _ in 0..10000 {
         cube.push(coordinate.cbrt() as f32);
         coordinate += 0.0016;
     }
-    let cube = gpu.upload("White-balance Lab lookup", &cube)?;
+    let cube = Scratch::upload(gpu, "White-balance Lab lookup", &cube)?;
     let score_chunks = (rw * rh / 4).div_ceil(REDUCTION_CHUNK);
-    let mut score = gpu.storage(
+    let mut score = Scratch::plane(
+        gpu,
         "White-balance candidate score partials",
-        u64::from(score_chunks) * 48,
+        Zeroed,
+        [score_chunks, 12],
     )?;
-    gpu.dispatch(
-        Kernel::WbScores,
-        &mut [
-            (0, Read(&toned)),
-            (1, Read(&uniform)),
-            (2, Read(&cube)),
-            (3, Write(score.write())),
-        ],
-        [score_chunks.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+    shader::Scores {
+        src: toned.read(),
+        p: &uniform,
+        aux: cube.read(),
+        dst: score.write(),
+    }
+    .dispatch_over(gpu, [score_chunks, 1]);
     // Preserve the original Float32 scores and candidate-policy arithmetic.
-    let scores: Vec<_> = combine_partials(&read_f32(gpu, &score)?, 6)
+    let scores: Vec<_> = combine_partials(&read_f32(gpu, score.buffer())?, 6)
         .into_iter()
         .map(|sum| sum as f32 / (rw * rh / 4) as f32)
         .collect();
@@ -421,18 +399,17 @@ pub(crate) fn estimate(
         p,
         refine(
             gpu,
-            &toned,
-            &cube,
+            toned.read(),
+            cube.read(),
             &mut params,
             CANDIDATES[selected],
             45.,
-            profile,
         )?,
     );
     for _ in 0..5 {
         let xyz = transform(p.camera, previous);
         let white = xyz.map(|x| x / xyz[1] * 100.);
-        let current = refine(gpu, &toned, &cube, &mut params, white, 30., profile)?;
+        let current = refine(gpu, toned.read(), cube.read(), &mut params, white, 30.)?;
         let errors =
             std::array::from_fn::<_, 3, _>(|i| ((previous[i] - current[i]) / current[i]) as f32);
         let error = (errors[0].abs() + errors[1].abs() + errors[2].abs()) / 3.;
@@ -449,75 +426,64 @@ pub(crate) fn estimate(
 }
 fn refine(
     gpu: &Context,
-    input: &ReadGuard,
-    cube: &ReadGuard,
+    input: ReadBinding<'_, f32>,
+    cube: ReadBinding<'_, f32>,
     params: &mut Params,
     white: [f64; 3],
     radius: f32,
-    profile: &mut Profile,
 ) -> Result<[f64; 3]> {
     params.white = [white[0] as f32, white[1] as f32, white[2] as f32, 0.];
     params.control[1] = radius;
     let [_, _, w, h] = params.shape;
-    let uniform = gpu.uniform(params)?;
-    let mut distance = gpu.storage("White-balance neutral candidates", u64::from(w * h) * 4)?;
+    let uniform = Uniform::new(gpu, params)?;
+    let mut distance = Scratch::plane(gpu, "White-balance neutral candidates", Zeroed, [w, h])?;
     // The reference starts minima at 10,000 and maxima at zero. These are part
     // of its binning behavior when all selected tone codes lie on one side.
-    let mut bounds = gpu.upload(
+    let mut bounds = Scratch::upload(
+        gpu,
         "White-balance tone bounds",
         &[10000_i32, 10000, 10000, 0, 0, 0, 0, 0],
     )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 3);
-    gpu.dispatch(
-        Kernel::WbSelect,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(cube)),
-            (3, Write(distance.write())),
-            (5, Write(bounds.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    let values = read_i32(gpu, &bounds)?;
+    shader::SelectNeutral {
+        src: input,
+        p: &uniform,
+        aux: cube,
+        dst: distance.write(),
+        counters: bounds.write(),
+    }
+    .dispatch_over(gpu, [w, h]);
+    let values = read_i32(gpu, bounds.buffer())?;
     if values[6] == 0 {
         return Err("white-balance estimator found no neutral candidates".into());
     }
     params.minimum = [values[0], values[1], values[2], 0];
     params.maximum = [values[3], values[4], values[5], 0];
-    let uniform = gpu.uniform(params)?;
-    let mut histogram = gpu.upload("White-balance neutral histogram", &vec![0_i32; 32768])?;
-    gpu.dispatch(
-        Kernel::WbHistogram,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&distance)),
-            (5, Write(histogram.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
+    let uniform = Uniform::new(gpu, params)?;
+    let mut histogram =
+        Scratch::upload(gpu, "White-balance neutral histogram", &vec![0_i32; 32768])?;
+    shader::NeutralHistogram {
+        src: input,
+        p: &uniform,
+        aux: distance.read(),
+        counters: histogram.write(),
+    }
+    .dispatch_over(gpu, [w, h]);
     let chunks = (w * h).div_ceil(REDUCTION_CHUNK);
-    let mut result = gpu.storage(
+    let mut result = Scratch::plane(
+        gpu,
         "White-balance weighted neutral partials",
-        u64::from(chunks) * 24,
+        Zeroed,
+        [chunks, 6],
     )?;
-    gpu.dispatch(
-        Kernel::WbAccumulate,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&distance)),
-            (3, Write(result.write())),
-            (5, Read(&histogram)),
-        ],
-        [chunks.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    let values = combine_partials(&read_f32(gpu, &result)?, 3);
+    shader::Accumulate {
+        src: input,
+        p: &uniform,
+        aux: distance.read(),
+        dst: result.write(),
+        counters: histogram.read(),
+    }
+    .dispatch_over(gpu, [chunks, 1]);
+    let values = combine_partials(&read_f32(gpu, result.buffer())?, 3);
     // Keep the original Float32 boundary before downstream fixed-point rounding.
     Ok(stats::normalize(std::array::from_fn(|c| {
         f64::from(values[c] as f32)
@@ -535,12 +501,11 @@ mod tests {
         let input = gpu.upload("signed mean fixture", &values).unwrap();
         let result = super::mean(
             &gpu,
-            &input,
+            super::ReadBinding::new(&input),
             [2, 2],
             [[0; 4]; 2],
             false,
             [1.9, -2.9, 0.],
-            &mut crate::profile::Profile::default(),
         )
         .unwrap();
         assert_eq!(

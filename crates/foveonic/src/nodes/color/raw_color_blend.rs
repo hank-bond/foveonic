@@ -1,18 +1,22 @@
 //! Applies highlight neutralization, adaptive camera-color response and chroma outlier protection.
 
 use super::uv_repair;
-use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+use crate::graph::{
+    contract::{
+        Builder, Image, In, InitialContents, Mask, NodeIdentity, Out, PreparedNode, Run, Sensor,
+        Slot, TableSlot, UniformSlot,
     },
-    profile::Profile,
-    recipe::Key,
+    SupportRule, Window,
+};
+use crate::{
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
 
 /// The chroma outlier clamp reads a 7x7 window (raw_color_blend_chroma.wgsl).
-pub(crate) const CHROMA_SUPPORT: u32 = 3;
+const CHROMA_RADIUS: u32 = 3;
 
 // Channel-relative neutralization knees interpolate with the recovery-strength control.
 const MASKED_NEUTRAL_LOW: [f32; 2] = [0.58, 0.4];
@@ -49,16 +53,16 @@ struct Params {
     knees: [f32; 4],
 }
 
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::raw_color_blend_neutralize);
+    crate::gpu::bindings!(color::raw_color_blend_response);
+}
+
 pub(crate) struct Prepared {
     params: Params,
     matrix: [[f32; 2]; 9],
-    tables: Vec<f32>,
-}
-
-pub(crate) struct Output {
-    pub(crate) rgb: ReadGuard,
-    pub(crate) neutralized: ReadGuard,
-    pub(crate) raw_color: ReadGuard,
+    tables: Shared<f32>,
 }
 
 impl Prepared {
@@ -146,13 +150,11 @@ impl Prepared {
                 hue_last: [c.hue_strength[4], c.hue_strength[5], c.hue_strength[6], 0.],
                 knees: [0.; 4],
             },
-            matrix: c.matrix.map(|v| {
-                let high = v as f32;
-                [high, (v - f64::from(high)) as f32]
-            }),
-            tables,
+            matrix: c.matrix.map(uv_repair::pair),
+            tables: tables.into(),
         })
     }
+
     /// Use a channel-relative median score and a recovered-pixel mask floor.
     pub(crate) fn with_masked_highlights(
         mut self,
@@ -177,100 +179,136 @@ impl Prepared {
         self.params.knees[3] = strength;
         Ok(self)
     }
+
     pub(crate) fn requires_highlight_mask(&self) -> bool {
         self.params.shape[2] != 0
     }
-    pub(crate) fn with_extent(mut self, extent: [u32; 2]) -> Result<Self> {
-        if extent.contains(&0)
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
-        {
-            return Err("invalid color working extent".into());
-        }
-        self.params.shape[..2].copy_from_slice(&extent);
-        Ok(self)
-    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
+
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
             .slice(&self.matrix)
-            .slice(&self.tables)
+            .with_shared(&self.tables)
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    mask: Option<&ReadGuard>,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let extent = prepared.extent();
-    if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
-        return Err("raw-color input does not match its extent".into());
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
     }
-    if prepared.requires_highlight_mask()
-        && mask.is_none_or(|m| m.size() != crate::nodes::sensor::byte_mask::bytes(extent))
-    {
-        return Err("mask-aware raw color requires a matching recovery mask".into());
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |prepared, bytes| prepared.tables.account(bytes));
+        Some(())
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let matrix = gpu.upload("Adaptive camera-color matrix", &prepared.matrix)?;
-    let tables = gpu.upload("Adaptive raw-color response tables", &prepared.tables)?;
-    let mut neutralized = gpu.storage("Highlight neutralized RGB", input.size())?;
-    let mut raw_color = gpu.storage("Adaptive camera RGB", input.size())?;
-    let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        Kernel::RawColorNeutralize,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(neutralized.write())),
-            (3, Read(mask.unwrap_or(input))),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::RawColorResponse,
-        &mut [
-            (0, Read(&neutralized)),
-            (1, Read(&uniform)),
-            (2, Read(&matrix)),
-            (3, Read(&tables)),
-            (4, Write(raw_color.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    let yuv = uv_repair::convert(gpu, &raw_color, extent, uv_repair::RGB_TO_YUV, profile)?;
-    let rgb = limit_chroma(gpu, &yuv, extent, profile)?;
-    Ok(Output {
-        rgb,
-        neutralized,
-        raw_color,
-    })
 }
 
-/// Clamps each chroma channel between its neighborhood's second-lowest and
-/// second-highest values, then converts the limited YUV back to camera RGB.
-fn limit_chroma(
-    gpu: &Context,
-    yuv: &ReadGuard,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    uv_repair::convert_with(
-        gpu,
-        Kernel::RawColorChroma,
-        yuv,
-        extent,
-        uv_repair::YUV_TO_RGB,
-        profile,
-    )
+pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    neutralized: Slot<Self, [f32; 3]>,
+    matrix: TableSlot<Self, [f32; 2]>,
+    tables: TableSlot<Self, f32>,
+    conversion: UniformSlot<Self, uv_repair::Params>,
+    to_yuv: TableSlot<Self, [f32; 2]>,
+    to_rgb: TableSlot<Self, [f32; 2]>,
+    pub rgb: In<Self, Sensor>,
+    pub mask: Option<In<Self, Mask>>,
+    pub output: Out<Self, Sensor>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+
+    fn node_label(&self) -> &'static str {
+        "apply adaptive raw color"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let halo = SupportRule::Halo {
+            radius: CHROMA_RADIUS,
+            alignment: 1,
+        };
+        Ports {
+            params: b.uniform(),
+            neutralized: b.plane(
+                "Highlight neutralized RGB",
+                InitialContents::Zeroed,
+                Inherited,
+            ),
+            matrix: b.table_slot("Adaptive camera-color matrix", self.matrix.len()),
+            tables: b.table_slot("Adaptive raw-color response tables", self.tables.len()),
+            conversion: b.uniform(),
+            to_yuv: b.table_slot("RGB/YUV double coefficients", uv_repair::RGB_TO_YUV.len()),
+            to_rgb: b.table_slot("RGB/YUV double coefficients", uv_repair::YUV_TO_RGB.len()),
+            rgb: b.input(Sensor, halo, Window::Whole),
+            mask: self
+                .requires_highlight_mask()
+                .then(|| b.input(Mask, halo, Window::Whole)),
+            output: b.output("raw-color.rgb", Sensor, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let rgb = ctx.read(ports.rgb);
+        let mask = ports.mask.map(|p| ctx.read(p));
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
+        let mut neutralized = ctx.acquire(ports.neutralized)?.flatten();
+        if let Some(mask) = mask {
+            shader::RawColorNeutralizeMasked {
+                source: rgb.binding(),
+                params: &params,
+                destination: neutralized.write(),
+                recovery_mask: mask.binding(),
+            }
+            .dispatch(ctx);
+        } else {
+            shader::RawColorNeutralize {
+                source: rgb.binding(),
+                params: &params,
+                destination: neutralized.write(),
+            }
+            .dispatch(ctx);
+        }
+        let mut out = ctx.output(ports.output)?;
+        shader::RawColorResponse {
+            source: neutralized.read(),
+            params: &params,
+            matrix: ctx.upload_declared(ports.matrix, &self.matrix)?.binding(),
+            tables: ctx.bind_shared(ports.tables, &self.tables)?.binding(),
+            destination: out.binding(),
+        }
+        .dispatch(ctx);
+        // The response has consumed the neutralized pixels. Alternate the two
+        // planes through YUV conversion and chroma limiting.
+        let params =
+            ctx.upload_uniform(ports.conversion, &uv_repair::conversion_params(ctx.extent)?)?;
+        let mut yuv = neutralized;
+        uv_repair::UvConvert {
+            source: out.read(),
+            params: &params,
+            matrix: ctx
+                .upload_declared(ports.to_yuv, &uv_repair::RGB_TO_YUV.map(uv_repair::pair))?
+                .binding(),
+            destination: yuv.write(),
+        }
+        .dispatch(ctx);
+        uv_repair::RawColorChroma {
+            source: yuv.read(),
+            params: &params,
+            matrix: ctx
+                .upload_declared(ports.to_rgb, &uv_repair::YUV_TO_RGB.map(uv_repair::pair))?
+                .binding(),
+            destination: out.binding(),
+        }
+        .dispatch(ctx);
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

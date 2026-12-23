@@ -1,12 +1,10 @@
 //! Filters scalar codes with continuous noise variance and a quantized range table before adaptive blending.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Scratch, Slot, TableSlot, UniformSlot,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -23,12 +21,17 @@ struct Params {
     noise: [[f32; 4]; 3],
 }
 
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::scalar_bilateral);
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Prepared {
     params: Params,
-    intensity: Vec<f32>,
-    range: Vec<f32>,
-    adaptive: Vec<f32>,
+    intensity: Shared<f32>,
+    range: Shared<f32>,
+    adaptive: Shared<f32>,
 }
 
 impl Prepared {
@@ -81,16 +84,16 @@ impl Prepared {
                     0.
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
         Ok(Self {
             params: Params {
                 shape: [extent[0], extent[1], kernel / 2, 4],
                 controls: [strength, RANGE_SCALE, BLEND_LENGTH as f32 / code_white, 0.],
                 noise,
             },
-            intensity,
-            range,
-            adaptive,
+            intensity: intensity.into(),
+            range: range.into(),
+            adaptive: adaptive.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
@@ -105,48 +108,65 @@ impl Prepared {
         self.params.shape[..2].copy_from_slice(&extent);
         Ok(self)
     }
+    pub(crate) fn account(&self, bytes: &mut RetainedBytes) {
+        self.intensity.account(bytes);
+        self.range.account(bytes);
+        self.adaptive.account(bytes);
+    }
+
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.intensity)
-            .slice(&self.range)
-            .slice(&self.adaptive)
+            .with_shared(&self.intensity)
+            .with_shared(&self.range)
+            .with_shared(&self.adaptive)
+    }
+
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            prepared: self.clone(),
+            params: b.uniform(),
+            intensity: b.table_slot("Scalar variance weights", self.intensity.len()),
+            range: b.table_slot("Scalar range weights", self.range.len()),
+            adaptive: b.table_slot("Scalar blend weights", self.adaptive.len()),
+            output: b.plane(
+                "Filtered scalar codes",
+                Zeroed,
+                foveonic_engine::Geometry::Fixed(self.extent()),
+            ),
+        }
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let bytes = u64::from(w) * u64::from(h) * 4;
-    if input.size() != bytes {
-        return Err("scalar bilateral input extent mismatch".into());
-    }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let intensity = gpu.upload("Scalar variance weights", &prepared.intensity)?;
-    let range = gpu.upload("Scalar range weights", &prepared.range)?;
-    let adaptive = gpu.upload("Scalar blend weights", &prepared.adaptive)?;
-    let mut output = gpu.storage("Filtered scalar codes", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ScalarBilateral,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&intensity)),
-            (3, Read(&range)),
-            (4, Read(&adaptive)),
-            (5, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+pub(super) struct Work<P> {
+    prepared: Prepared,
+    params: UniformSlot<P, Params>,
+    intensity: TableSlot<P, f32>,
+    range: TableSlot<P, f32>,
+    adaptive: TableSlot<P, f32>,
+    output: Slot<P, f32>,
 }
 
+impl<P> Work<P> {
+    pub(super) fn apply(self, ctx: &mut Run<P>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
+        let prepared = self.prepared;
+        input.check_size(prepared.extent())?;
+        let uniform = ctx.upload_uniform(self.params, &prepared.params)?;
+        let intensity = ctx.upload_declared(self.intensity, &prepared.intensity)?;
+        let range = ctx.upload_declared(self.range, &prepared.range)?;
+        let adaptive = ctx.upload_declared(self.adaptive, &prepared.adaptive)?;
+        let mut output = ctx.acquire(self.output)?;
+        shader::ScalarBilateral {
+            source: input,
+            params: &uniform,
+            intensity: intensity.binding(),
+            range: range.binding(),
+            adaptive: adaptive.binding(),
+            output: output.write(),
+        }
+        .dispatch_over(ctx.gpu, prepared.extent());
+        Ok(output)
+    }
+}
 #[cfg(test)]
 #[path = "scalar_bilateral_test.rs"]
 mod tests;

@@ -1,13 +1,22 @@
 //! Repairs signed RGB code values with ordered packed records or a vertically ordered despeckle sweep.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, NodeIdentity, Out, PreparedNode, Read, Run,
+            TableSlot, Transform, UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    source::{Metadata, Result},
+    recipe::{Key, NodeParameters, RetainedBytes, Shared},
+    source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::signed_repair);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -15,78 +24,125 @@ struct Params {
     source: [u32; 4],
     origin: [i32; 4],
 }
+
 pub(crate) struct Defects {
     params: Params,
-    records: Vec<u32>,
+    records: Shared<u32>,
 }
+
 impl Defects {
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.records)
-    }
-    pub(crate) fn prepare(metadata: &Metadata) -> Result<Self> {
-        let mut records = metadata
-            .vector("BadPixels")?
-            .iter()
-            .map(|v| *v as u32)
-            .collect::<Vec<_>>();
-        if let Some(badness) = metadata.matrix("BPBadness") {
-            if badness.values.len() != records.len() {
-                return Err("bad-pixel badness count differs".into());
-            }
-            let levels = metadata
-                .fixed::<2>("BadPixThreshLevels")
-                .unwrap_or([128., 30.])
-                .map(|v| v as f32);
-            let times = metadata
-                .fixed::<2>("BadPixThreshTimes")
-                .unwrap_or([2., 10.])
-                .map(|v| v as f32);
-            let shutter = metadata.scalar("CaptureShutter")? as f32 / 1e6;
-            let threshold = if shutter <= times[0] {
-                levels[0] as u32
-            } else if shutter >= times[1] {
-                levels[1] as u32
-            } else {
-                let slope = (levels[1] - levels[0]) / (times[1] - times[0]);
-                (shutter.mul_add(slope, levels[0] - times[0] * slope) + 0.5) as u32
-            };
-            records = records
-                .into_iter()
-                .zip(&badness.values)
-                .filter_map(|(r, b)| ((*b as u32) > threshold).then_some(r))
-                .collect();
-        }
-        let keep = metadata.fixed::<4>("KeepImageArea")?;
+    pub(crate) fn new(
+        [width, height]: [u32; 2],
+        [x, y]: [i32; 2],
+        records: Vec<u32>,
+    ) -> Result<Self> {
         Ok(Self {
             params: Params {
-                source: [
-                    metadata.width() as u32,
-                    metadata.height() as u32,
-                    records.len() as u32,
-                    0,
-                ],
-                origin: [-(keep[0] as i32), -(keep[1] as i32), 0, 0],
+                source: [width, height, u32::try_from(records.len())?, 0],
+                origin: [x, y, 0, 0],
             },
-            records,
+            records: records.into(),
         })
     }
-    pub(crate) fn apply(
+
+    pub(crate) fn is_identity(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+impl NodeIdentity for Defects {
+    fn node_key(&self, _: &str) -> Key {
+        Key::pod(&self.params).with_shared(&self.records)
+    }
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        self.records.account(bytes);
+        Some(())
+    }
+}
+
+pub(crate) struct Ports<W> {
+    pub image: Transform<Self, CalibratedLayers>,
+    work: Option<W>,
+}
+
+impl Params {
+    fn ports<W>(
         &self,
-        gpu: &Context,
-        input: &ReadGuard,
-        profile: &mut Profile,
-    ) -> Result<ReadGuard> {
-        if self.params.source[2] as usize != self.records.len() {
-            return Err("ordered signed repair record count does not match its contract".into());
+        b: &mut Builder<Ports<W>>,
+        name: &'static str,
+        identity: bool,
+        declare: impl FnOnce(&mut Builder<Ports<W>>) -> W,
+    ) -> Ports<W> {
+        let extent = [self.source[0], self.source[1]];
+        b.require_extent(extent);
+        Ports {
+            image: b.transform(
+                name,
+                CalibratedLayers,
+                Fixed(extent),
+                SupportRule::Global,
+                Window::Whole,
+                identity,
+            ),
+            work: if identity {
+                None
+            } else {
+                b.over_grid(|b, _| Ok(declare(b)))
+            },
         }
-        dispatch(
-            gpu,
-            input,
-            &self.params,
-            Some(&self.records),
-            Kernel::SignedRepair,
-            profile,
-        )
+    }
+}
+
+fn copy_input<'a, P>(
+    ctx: &Run<'a, P>,
+    source: In<P, CalibratedLayers>,
+    destination: Out<P, CalibratedLayers>,
+) -> Result<(Read<'a, CalibratedLayers>, Image<CalibratedLayers>)> {
+    let input = ctx.read(source);
+    let mut output = ctx.zeroed(destination, "Ordered signed RGB repair")?;
+    ctx.gpu
+        .copy(input.buffer(), output.write(), input.buffer().size());
+    Ok((input, output))
+}
+
+pub(crate) struct Repair {
+    params: UniformSlot<Ports<Self>, Params>,
+    records: TableSlot<Ports<Self>, u32>,
+}
+
+impl PreparedNode for Defects {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports<Repair>;
+    type Output = Image<CalibratedLayers>;
+
+    fn node_label(&self) -> &'static str {
+        "submit ordered signed defect repair"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        self.params
+            .ports(b, "repair.layers", self.is_identity(), |b| Repair {
+                params: b.uniform(),
+                records: b.table_slot("Packed signed repair records", self.records.len()),
+            })
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let (input, mut output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => copy_input(ctx, input, output)?,
+        };
+        let repair = ports.work.ok_or("missing signed repair work")?;
+        let records = ctx.upload_declared(repair.records, &self.records)?;
+        shader::Repair {
+            original: input.binding(),
+            p: &ctx.upload_uniform(repair.params, &self.params)?,
+            image: output.binding(),
+            records: records.binding(),
+        }
+        .dispatch_over(ctx.gpu, [1, 1]);
+        Ok(output)
     }
 }
 
@@ -104,86 +160,100 @@ impl Despeckle {
         }
     }
 
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params)
-    }
-
-    pub(crate) fn apply(
-        &self,
-        gpu: &Context,
-        input: &ReadGuard,
-        profile: &mut Profile,
-    ) -> Result<ReadGuard> {
-        dispatch(
-            gpu,
-            input,
-            &self.params,
-            None,
-            Kernel::SignedDespeckle,
-            profile,
-        )
+    pub(crate) fn is_identity(&self) -> bool {
+        self.params.source[0] < 3 || self.params.source[1] < 3
     }
 }
 
-fn dispatch(
-    gpu: &Context,
-    input: &ReadGuard,
-    params: &Params,
-    records: Option<&[u32]>,
-    kernel: Kernel,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let bytes = u64::from(params.source[0]) * u64::from(params.source[1]) * 12;
-    if bytes == 0 || input.size() < bytes {
-        return Err("ordered signed repair input does not match its contract".into());
+impl NodeParameters for Despeckle {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.params);
     }
-    let mut output = gpu.storage("Ordered signed RGB repair", bytes)?;
-    gpu.copy(input, output.write(), bytes);
-    if records.is_none() && (params.source[0] < 3 || params.source[1] < 3) {
-        return Ok(output);
+}
+
+// Each batch starts from the completed preceding row. Every tile
+// recomputes one column of history on each side per row.
+const BATCH_ROWS: u32 = 32;
+
+pub(crate) struct Sweep {
+    batches: Vec<(u32, UniformSlot<Ports<Self>, Params>)>,
+}
+
+impl PreparedNode for Despeckle {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports<Sweep>;
+    type Output = Image<CalibratedLayers>;
+
+    fn node_label(&self) -> &'static str {
+        "submit ordered signed despeckle"
     }
-    let records = records
-        .map(|records| {
-            gpu.upload(
-                "Packed signed repair records",
-                if records.is_empty() { &[0] } else { records },
-            )
-        })
-        .transpose()?;
-    // Each batch starts from the completed preceding row. Independent column
-    // tiles recompute a 32-column halo to retain exact vertical dependencies.
-    let batches = if records.is_some() {
-        1
-    } else {
-        params.source[1].saturating_sub(2).div_ceil(32)
-    };
-    let mut trace = gpu.trace(profile.mode.gpu(), batches);
-    for batch in 0..batches {
-        let mut params = *params;
-        let groups = if records.is_some() {
-            [1, 1]
-        } else {
-            params.source[2] = 1 + batch * 32;
-            [params.source[0].saturating_sub(2).div_ceil(192), 1]
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        self.params
+            .ports(b, "despeckle.layers", self.is_identity(), |b| {
+                let height = self.params.source[1];
+                Sweep {
+                    batches: (1..height - 1)
+                        .step_by(BATCH_ROWS as usize)
+                        .map(|row| (row, b.uniform()))
+                        .collect(),
+                }
+            })
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let (input, mut output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => copy_input(ctx, input, output)?,
         };
-        let uniform = gpu.uniform(&params)?;
-        let mut bindings = vec![
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ];
-        if let Some(records) = records.as_ref() {
-            bindings.push((3, Read(records)));
+        let sweep = ports.work.ok_or("missing signed despeckle work")?;
+        let [width, _] = ctx.extent;
+        const LANES: u32 = shader::Despeckle::WORKGROUP[0];
+        const COLUMNS: u32 = LANES - 2 * BATCH_ROWS;
+        let invocations = (width - 2).div_ceil(COLUMNS) * LANES;
+        for (row, slot) in sweep.batches {
+            let mut params = self.params;
+            params.source[2] = row;
+            shader::Despeckle {
+                original: input.binding(),
+                p: &ctx.upload_uniform(slot, &params)?,
+                image: output.binding(),
+            }
+            .dispatch_over(ctx.gpu, [invocations, 1]);
         }
-        gpu.dispatch(kernel, &mut bindings, groups, &mut trace);
+        Ok(output)
     }
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        gpu::{Context, Gpu, ReadGuard},
+        graph::contract::{check_allocation, run_for_test, test_outputs},
+        profile::{Mode, Profile},
+    };
+
+    fn forward(
+        gpu: &Gpu,
+        node: &impl PreparedNode<Output = Image<CalibratedLayers>>,
+        extent: [u32; 2],
+        input: &ReadGuard,
+    ) -> Result<Image<CalibratedLayers>> {
+        assert_eq!(
+            node.declared_scratch_bytes(extent, &[true], &test_outputs(node, extent)),
+            Some(0)
+        );
+        run_for_test(
+            gpu,
+            node.node_label(),
+            node,
+            extent,
+            &[input],
+            &mut Profile::default(),
+        )
+    }
+
     #[test]
     #[ignore = "gpu"]
     fn signed_despeckle_preserves_history_across_tile_and_batch_boundaries() {
@@ -225,13 +295,68 @@ mod tests {
                 }
             }
         }
-        let gpu = Context::test();
+        let gpu = Gpu::new().unwrap().into_test_context();
         let source = gpu.upload("Tiled signed repair fixture", &input).unwrap();
-        let output = Despeckle::new([width as u32, height as u32], true)
-            .apply(&gpu, &source, &mut Default::default())
-            .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let extent = [width as u32, height as u32];
+        let before = gpu.executor().activity();
+        let timestamps = gpu
+            .executor()
+            .device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY);
+        let mut profile = Profile::new(if timestamps { Mode::Gpu } else { Mode::Wall });
+        let sweep = Despeckle::new(extent, true);
+        let output = run_for_test(
+            gpu.executor(),
+            "SignedDespeckle",
+            &sweep,
+            extent,
+            &[&source],
+            &mut profile,
+        )
+        .unwrap();
+        let activity = gpu.executor().activity().since(before);
+        assert_eq!(activity.dispatches, 3);
+        assert_eq!(
+            sweep.declared_scratch_bytes(extent, &[true], &test_outputs(&sweep, extent)),
+            Some(activity.uniform_bytes)
+        );
+        assert_eq!(
+            gpu.executor().observed().largest_submission().invocations,
+            3 * 256
+        );
+        if timestamps {
+            assert_eq!(profile.gpu.len(), 3);
+        }
+        let bytes = gpu.readback(output.buffer()).unwrap();
         assert_eq!(bytemuck::cast_slice::<u8, f32>(&bytes), expected);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn empty_repairs_and_small_sweeps_forward_the_input() {
+        let gpu = Context::test();
+        let extent = [2, 5];
+        let pixels: Vec<_> = (0..30).map(|i| i as f32 - 15.).collect();
+        let input = gpu.upload("Small signed layers", &pixels).unwrap();
+        let before = gpu.executor().activity();
+        let repair = Defects::new(extent, [0; 2], Vec::new()).unwrap();
+        let sweep = Despeckle::new(extent, true);
+        let repaired = forward(gpu.executor(), &repair, extent, &input).unwrap();
+        let swept = forward(gpu.executor(), &sweep, extent, &input).unwrap();
+        let activity = gpu.executor().activity().since(before);
+        assert_eq!(activity.dispatches, 0);
+        assert_eq!(activity.allocations, 0);
+        assert_eq!(activity.device_copy_bytes, 0);
+        for output in [repaired, swept] {
+            assert!(output.buffer().shares_storage(&input));
+            assert_eq!(
+                gpu.readback(output.buffer()).unwrap(),
+                bytemuck::cast_slice::<_, u8>(&pixels)
+            );
+        }
+        assert!(forward(gpu.executor(), &repair, [5, 2], &input).is_err());
+        assert!(forward(gpu.executor(), &sweep, [5, 2], &input).is_err());
     }
 
     #[test]
@@ -258,24 +383,32 @@ mod tests {
                 .map(|v| v.as_u64().unwrap() as u32)
                 .collect();
             let input = gpu.upload("Signed repair fixture", &input).unwrap();
+            let extent = [width, height];
+            let inputs = [(&input, extent)];
             let output = if mode == 0 {
-                Defects {
-                    params: Params {
-                        source: [width, height, records.len() as u32, 0],
-                        origin: [0; 4],
-                    },
-                    records,
-                }
-                .apply(&gpu, &input, &mut Default::default())
-            } else {
-                Despeckle::new([width, height], mode == 2).apply(
-                    &gpu,
-                    &input,
-                    &mut Default::default(),
+                let repair = Defects::new(extent, [0; 2], records).unwrap();
+                check_allocation(
+                    gpu.executor(),
+                    "SignedRepair",
+                    &repair,
+                    extent,
+                    &inputs,
+                    &[true],
                 )
-            }
-            .unwrap();
-            outputs.push(bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec());
+            } else {
+                let sweep = Despeckle::new(extent, mode == 2);
+                check_allocation(
+                    gpu.executor(),
+                    "SignedDespeckle",
+                    &sweep,
+                    extent,
+                    &inputs,
+                    &[true],
+                )
+            };
+            outputs.push(
+                bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec(),
+            );
         }
         if test_fixtures::updating() {
             return test_fixtures::update("signed-repair.json", |f| {

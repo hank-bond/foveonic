@@ -1,6 +1,6 @@
 struct Params { shape: vec4<u32>, controls: vec4<f32>, gains: vec4<f32> }
 @group(0) @binding(0) var<storage, read> source: array<f32>;
-@group(0) @binding(1) var<storage, read> mask: array<u32>;
+@group(0) @binding(1) var<storage, read> mask: array<f32>;
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var<storage, read> coefficients: array<vec2<f32>>;
 @group(0) @binding(4) var<storage, read> intensity: array<f32>;
@@ -70,7 +70,7 @@ fn rgb_prefilter_range(
         if params.shape.w!=0u {value_variance=abs(value_variance);}
         variance[ch] = fma(value_variance, intensity[index], 0.0);
     }
-    if params.shape.w == 0u && mask[pixel] == 1u {
+    if params.shape.w == 0u && mask[pixel] == 1. {
         var mixed = vec3<f32>(0.0);
         for (var ch = 0u; ch < 3u; ch++) {
             let row = 9u + ch * 3u;

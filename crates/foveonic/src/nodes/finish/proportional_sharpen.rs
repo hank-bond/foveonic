@@ -1,13 +1,21 @@
 //! Sharpens integral RGB codes from signed quarter-code detail and an adaptive amount table.
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Detail, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot,
+            UnsignedCodeRgb,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::proportional_sharpen);
+}
 
 const DETAIL_TO_RGB_CODES: f32 = 0.25;
 // Low-luma protection compares the original RGB luminance in integral codes.
@@ -20,11 +28,18 @@ struct Params {
     controls: [f32; 4],
     limits: [f32; 4],
 }
-#[derive(Clone, Debug)]
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+#[derive(Clone, Debug, NodeParameters)]
 pub struct Prepared {
     params: Params,
-    table: Vec<f32>,
+    table: Shared<f32>,
 }
+
 impl Prepared {
     /// Ordinary proportional sharpening derives its amount from the table. Detail
     /// is signed16 in quarter-code units. RGB uses unsigned16 integral codes.
@@ -66,56 +81,57 @@ impl Prepared {
                 ],
                 limits: [absolute_limit / normalization, relative_limit, 0., 0.],
             },
-            table,
+            table: table.into(),
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        [self.params.shape[0], self.params.shape[1]]
+}
+
+pub(crate) struct Ports {
+    pub rgb: In<Self, UnsignedCodeRgb>,
+    pub detail: In<Self, Detail>,
+    pub output: Out<Self, UnsignedCodeRgb>,
+    params: UniformSlot<Self, Params>,
+    table: TableSlot<Self, f32>,
+}
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<UnsignedCodeRgb>;
+
+    fn node_label(&self) -> &'static str {
+        "apply adaptive proportional sharpening"
     }
-    pub(crate) fn with_extent(mut self, extent: [u32; 2]) -> Result<Self> {
-        if extent.contains(&0)
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
-        {
-            return Err("invalid regional sharpen extent".into());
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.params.shape[0], self.params.shape[1]]);
+        Ports {
+            rgb: b.input(UnsignedCodeRgb, SupportRule::Pointwise, Window::Whole),
+            detail: b.input(Detail, SupportRule::Pointwise, Window::Whole),
+            output: b.output("sharpen.rgb", UnsignedCodeRgb, Inherited),
+            params: b.uniform(),
+            table: b.table_slot("Adaptive sharpening amounts", self.table.len()),
         }
-        self.params.shape[..2].copy_from_slice(&extent);
-        Ok(self)
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.table)
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let rgb = ctx.read(ports.rgb);
+        let detail = ctx.read(ports.detail);
+        let mut output = ctx.output(ports.output)?;
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
+        let table = ctx.upload_declared(ports.table, &self.table)?;
+        shader::ProportionalSharpen {
+            rgb: rgb.binding(),
+            detail: detail.binding(),
+            p: &params,
+            table: table.binding(),
+            output: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
     }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    rgb: &ReadGuard,
-    detail: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let cells = u64::from(w) * u64::from(h);
-    if rgb.size() != cells * 12 || detail.size() != cells * 4 {
-        return Err("proportional sharpening input geometry mismatch".into());
-    }
-    let mut output = gpu.storage("Proportional sharpening", rgb.size())?;
-    let params = gpu.uniform(&prepared.params)?;
-    let table = gpu.upload("Adaptive sharpening amounts", &prepared.table)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ProportionalSharpen,
-        &mut [
-            (0, Read(rgb)),
-            (1, Read(detail)),
-            (2, Read(&params)),
-            (3, Read(&table)),
-            (4, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
+
 #[cfg(test)]
 #[path = "proportional_sharpen_test.rs"]
 mod tests;

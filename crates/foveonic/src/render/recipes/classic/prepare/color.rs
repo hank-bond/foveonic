@@ -177,7 +177,7 @@ pub(crate) fn transform(
                 // Signed output code limits from the reference transform.
                 bounds: [-500, 24000, 0, 0],
             },
-            tables,
+            tables: tables.into(),
         },
         matrix_green_sum,
     ))

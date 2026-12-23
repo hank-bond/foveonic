@@ -1,10 +1,17 @@
 //! Checks shadow-specific color reduction, brightness preservation and neutral bypass.
 
 use super::*;
+use crate::{
+    gpu::Context,
+    graph::{
+        contract::{check_allocation, run_for_test_with_grids},
+        RenderNode,
+    },
+};
 
 #[test]
 fn neutral_default_and_shadow_controls_are_validated() {
-    assert!(Controls::default().is_neutral());
+    assert!(Controls::default().prepare(ColorSpace::Srgb, 1.).is_none());
     assert!(Controls::default().validate().is_ok());
     assert!(Controls {
         strength: f32::NAN,
@@ -28,25 +35,66 @@ fn neutral_default_and_shadow_controls_are_validated() {
 
 #[test]
 fn regional_guide_identity_tracks_signal_basis_and_support_only() {
-    let base = Params::new(Controls::default(), ColorSpace::Srgb, 1.);
-    let edited = Params::new(
-        Controls {
-            strength: 1.,
-            shadow_ev: -8.,
-            color_tolerance: 0.7,
-            hue_width: 60.,
-        },
-        ColorSpace::Srgb,
-        1.,
+    let controls = Controls {
+        strength: 0.5,
+        ..Controls::default()
+    };
+    let base = controls.prepare(ColorSpace::Srgb, 1.).unwrap();
+    let edited = Controls {
+        strength: 1.,
+        shadow_ev: -8.,
+        color_tolerance: 0.7,
+        hue_width: 60.,
+    }
+    .prepare(ColorSpace::Srgb, 1.)
+    .unwrap();
+    let guide = base.guide().parameter_key();
+    assert_eq!(guide, edited.guide().parameter_key());
+    assert_ne!(base.parameter_key(), edited.parameter_key());
+    assert_ne!(
+        guide,
+        controls
+            .prepare(ColorSpace::Srgb, 0.5)
+            .unwrap()
+            .guide()
+            .parameter_key()
     );
-    assert!(base.guide_key() == edited.guide_key());
-    assert!(base.key() != edited.key());
-    assert!(
-        base.guide_key() != Params::new(Controls::default(), ColorSpace::Srgb, 0.5).guide_key()
+    assert_ne!(
+        guide,
+        controls
+            .prepare(ColorSpace::AdobeRgb, 1.)
+            .unwrap()
+            .guide()
+            .parameter_key()
     );
-    assert!(
-        base.guide_key() != Params::new(Controls::default(), ColorSpace::AdobeRgb, 1.).guide_key()
+}
+
+#[test]
+fn shadow_outputs_inherit_the_linear_grid() {
+    let apply = Controls {
+        strength: 1.,
+        ..Controls::default()
+    }
+    .prepare(ColorSpace::Srgb, 0.5)
+    .unwrap();
+    let guide = apply.guide();
+    assert_eq!(
+        guide.regions().inputs[0].support_rule,
+        SupportRule::Halo {
+            radius: 4,
+            alignment: 1
+        }
     );
+    assert!(apply
+        .regions()
+        .support_rules(0)
+        .eq([SupportRule::Pointwise; 2]));
+    for (schema, expected) in [(guide.ports(), 240), (apply.ports(), 180)] {
+        let port = &schema.outputs[0];
+        let extent = port.geometry.resolve([5, 3]);
+        assert_eq!(extent, [5, 3]);
+        assert_eq!(port.data.byte_len(extent), Some(expected));
+    }
 }
 
 #[test]
@@ -71,18 +119,40 @@ fn shadow_neutralization_preserves_brightness_and_protects_lights_and_strong_col
         })
         .collect();
     let input = gpu.upload("Shadow color fixture", &values).unwrap();
-    let p = Params::new(
-        Controls {
-            strength: 1.,
-            color_tolerance: 0.1,
-            ..Controls::default()
-        },
-        ColorSpace::Srgb,
-        1.,
+    let p = Controls {
+        strength: 1.,
+        color_tolerance: 0.1,
+        ..Controls::default()
+    }
+    .prepare(ColorSpace::Srgb, 1.)
+    .unwrap();
+    let guide = check_allocation(
+        gpu.executor(),
+        "ShadowNeutralGuide",
+        &p.guide(),
+        extent,
+        &[(&input, extent)],
+        &[true],
     );
-    let guide = prepare_guide(&gpu, &input, p, extent, &mut Profile::default()).unwrap();
-    let result = apply(&gpu, &input, &guide, p, extent, &mut Profile::default()).unwrap();
-    let bytes = gpu.readback(&result).unwrap();
+    let inputs = |grid| [(&input, extent), (guide.buffer(), grid)];
+    assert!(run_for_test_with_grids(
+        gpu.executor(),
+        "ShadowNeutralize",
+        &p,
+        extent,
+        &inputs([64, 128]),
+        &mut Default::default(),
+    )
+    .is_err());
+    let image = check_allocation(
+        gpu.executor(),
+        "ShadowNeutralize",
+        &p,
+        extent,
+        &inputs(extent),
+        &[true],
+    );
+    let bytes = gpu.readback(image.buffer()).unwrap();
     let result: &[f32] = bytemuck::cast_slice(&bytes);
     for (old, new) in values
         .as_chunks::<3>()
@@ -114,19 +184,6 @@ fn shadow_neutralization_preserves_brightness_and_protects_lights_and_strong_col
     assert!((sample(112)[1] - values[(32 * 128 + 112) * 3 + 1]).abs() < 2.);
     assert_eq!(
         gpu.readback(&input).unwrap(),
-        bytemuck::cast_slice::<f32, u8>(&values)
-    );
-    let bypass = apply(
-        &gpu,
-        &input,
-        &guide,
-        Params::new(Controls::default(), ColorSpace::Srgb, 1.),
-        extent,
-        &mut Profile::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        gpu.readback(&bypass).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&values)
     );
 }

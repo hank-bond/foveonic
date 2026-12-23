@@ -78,11 +78,15 @@ pub(super) fn is_interchangeable(metadata: &Metadata) -> bool {
     is_ordinary_sd(metadata) || super::tiger::supported(metadata)
 }
 
-pub(super) fn color_extent(metadata: &Metadata) -> Result<[u32; 2]> {
-    if !is_ordinary_dp(metadata) && !is_ordinary_sd(metadata) && !super::tiger::supported(metadata)
-    {
+pub(super) fn validate_color_input(metadata: &Metadata) -> Result<()> {
+    if !is_ordinary_dp(metadata) && !is_interchangeable(metadata) {
         return Err("this operation requires supported Quattro input".into());
     }
+    Ok(())
+}
+
+pub(super) fn color_extent(metadata: &Metadata) -> Result<[u32; 2]> {
+    validate_color_input(metadata)?;
     let divisor = if metadata.is_quattro_low() { 1 } else { 2 };
     Ok([
         (metadata.width() / divisor) as u32,

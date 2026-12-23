@@ -1,6 +1,7 @@
 //! Prepares Quattro and Tiger color shading, masked raw response and chroma sectors.
 
 use crate::{
+    graph::contract::{CorrectedSensorBlue, Mask, OutputId, Sensor},
     nodes::color::raw_color_blend::{Controls, Prepared},
     source::{Metadata, Result},
 };
@@ -10,15 +11,15 @@ const HUE_STRENGTH: [f32; 7] = [0., 0.7, 1., 0.5, 0., 1., 0.];
 const ADAPTIVE_KNOTS: [usize; 10] = [0, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
 const ADAPTIVE_CONTROLS: [f32; 10] = [15., 15., 8., 5., 3., 2.5, 3.25, 4., 4., 4.];
 
-/// The helper follows outer Stage2 color shading and precedes its multi-axis
-/// correction. This constructor selects the demonstrated single-input route.
+/// Prepare raw color on the shaded grid, before multi-axis correction.
 pub(super) fn prepare(
     metadata: &Metadata,
+    extent: [u32; 2],
     highlight_amount: f32,
     selected: &str,
     mode: &str,
 ) -> Result<Prepared> {
-    let extent = super::calibration::color_extent(metadata)?;
+    super::calibration::validate_color_input(metadata)?;
     if !highlight_amount.is_finite() || !(0. ..=1.).contains(&highlight_amount) {
         return Err("invalid highlight-neutralization amount".into());
     }
@@ -144,163 +145,116 @@ fn compensation_grid(
 }
 
 pub(super) struct Signals {
-    pub processed: usize,
-    pub filtered: usize,
-    pub calibrated: usize,
-    pub blue: usize,
+    pub processed: OutputId<Sensor>,
+    pub filtered: OutputId<Sensor>,
+    pub calibrated: OutputId<Sensor>,
+    pub blue: OutputId<CorrectedSensorBlue>,
 }
 
 pub(super) struct Rendering<'a> {
     pub white_balance: &'a str,
     pub color_mode: &'a str,
     pub response: Prepared,
-    pub recovery_mask: Option<usize>,
+    pub recovery_mask: Option<OutputId<Mask>>,
 }
 
 /// Preserves the shaded source history separately from the processed color image.
 pub(super) fn build_signals(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
-    filtered: usize,
-    calibrated: usize,
-    blue: usize,
+    filtered: OutputId<Sensor>,
+    calibrated: OutputId<Sensor>,
+    blue: OutputId<CorrectedSensorBlue>,
     rendering: Rendering<'_>,
 ) -> Result<Signals> {
-    use crate::{graph::Operation, nodes::color::cell_gain};
-    use std::sync::Arc;
     let selected = rendering.white_balance;
-    let mode = rendering.color_mode;
-    let compensation = prepare_shading(metadata, selected)?.map(Arc::new);
-    let (filtered, calibrated, blue) = if let Some(prepared) = compensation {
-        let filtered = graph.add(
-            Operation::SpatialColorGain {
-                prepared: prepared.clone(),
-                output: "shading.rgb",
-            },
-            &[filtered],
-        )?;
-        let calibrated = graph.add(
-            Operation::SpatialColorGain {
-                prepared,
-                output: "shading.source-after",
-            },
-            &[calibrated],
-        )?;
-        let prepare_blue_gain = if metadata.is_quattro_low() {
-            cell_gain::Prepared::pixels
-        } else {
-            cell_gain::Prepared::new
-        };
-        let blue = graph.add(
-            Operation::CellGain(Arc::new(prepare_blue_gain(
-                metadata.record.extent.stored,
-                compensation_grid(metadata, selected, "B")?,
-            )?)),
-            &[blue],
-        )?;
+    let (filtered, calibrated, blue) = if let Some(gain) = prepare_shading(metadata, selected)? {
+        let filtered = shade_rgb(graph, gain.clone().named("shading.rgb"), filtered, "")?;
+        let calibrated = shade_rgb(graph, gain.named("shading.source-after"), calibrated, "")?;
+        let blue = shade_blue(graph, metadata, blue, selected)?;
         (filtered, calibrated, blue)
     } else {
         (filtered, calibrated, blue)
     };
-    let inputs = if rendering.response.requires_highlight_mask() {
-        vec![
-            filtered,
-            rendering
-                .recovery_mask
-                .ok_or("missing recovered-channel mask")?,
-        ]
+    build_shaded_signals(graph, metadata, filtered, calibrated, blue, rendering)
+}
+
+pub(super) fn shade_rgb(
+    graph: &mut crate::graph::Graph,
+    gain: crate::nodes::color::spatial_color_gain::Named,
+    rgb: OutputId<Sensor>,
+    scope: &str,
+) -> Result<OutputId<Sensor>> {
+    let node = graph.connect(gain, scope, |p| Ok([p.image.input().bind(rgb)]))?;
+    node.id(node.ports.image.output())
+}
+
+fn shade_blue(
+    graph: &mut crate::graph::Graph,
+    metadata: &Metadata,
+    blue: OutputId<CorrectedSensorBlue>,
+    selected: &str,
+) -> Result<OutputId<CorrectedSensorBlue>> {
+    use crate::nodes::color::cell_gain;
+    let prepare = if metadata.is_quattro_low() {
+        cell_gain::Prepared::pixels
     } else {
-        vec![filtered]
+        cell_gain::Prepared::new
     };
-    let response = graph.add(
-        Operation::RawColorBlend(Arc::new(rendering.response)),
-        &inputs,
+    let gain = prepare(
+        metadata.record.extent.stored,
+        compensation_grid(metadata, selected, "B")?,
     )?;
-    let processed = if super::mcc::enabled(metadata) {
-        graph.add(
-            Operation::SectorColor(Arc::new(super::mcc::prepare(metadata, mode)?)),
-            &[response],
-        )?
-    } else {
-        response
-    };
-    Ok(Signals {
-        processed,
-        filtered,
-        calibrated,
-        blue,
-    })
+    let node = graph.connect(std::sync::Arc::new(gain), "", |ports| {
+        Ok([ports.image.input().bind(blue)])
+    })?;
+    node.id(node.ports.image.output())
 }
 
 /// Native coordinate compensation precedes sensor pooling in small previews.
 pub(super) fn shade_preprocessing(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
-    rgb: usize,
-    blue: usize,
+    rgb: OutputId<Sensor>,
+    blue: OutputId<CorrectedSensorBlue>,
     selected: &str,
-) -> Result<(usize, usize)> {
-    use crate::{graph::Operation, nodes::color::cell_gain};
-    use std::sync::Arc;
+) -> Result<(OutputId<Sensor>, OutputId<CorrectedSensorBlue>)> {
     if let Some(prepared) = prepare_shading(metadata, selected)? {
-        let rgb = graph.add(
-            Operation::SpatialColorGain {
-                prepared: Arc::new(prepared),
-                output: "preview.shaded-rgb",
-            },
-            &[rgb],
-        )?;
-        let prepare_blue = if metadata.is_quattro_low() {
-            cell_gain::Prepared::pixels
-        } else {
-            cell_gain::Prepared::new
-        };
-        let blue = graph.add(
-            Operation::CellGain(Arc::new(prepare_blue(
-                metadata.record.extent.stored,
-                compensation_grid(metadata, selected, "B")?,
-            )?)),
-            &[blue],
-        )?;
+        let rgb = shade_rgb(graph, prepared.named("preview.shaded-rgb"), rgb, "")?;
+        let blue = shade_blue(graph, metadata, blue, selected)?;
         Ok((rgb, blue))
     } else {
         Ok((rgb, blue))
     }
 }
 
-pub(super) fn build_reduced_signals(
+pub(super) fn build_shaded_signals(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
-    filtered: usize,
-    calibrated: usize,
-    blue: usize,
+    filtered: OutputId<Sensor>,
+    calibrated: OutputId<Sensor>,
+    blue: OutputId<CorrectedSensorBlue>,
     rendering: Rendering<'_>,
 ) -> Result<Signals> {
-    use crate::graph::Operation;
-    use std::sync::Arc;
-    let extent = rendering.response.extent();
-    // Both histories have already received selected-WB shading on their grid.
-    let inputs = if rendering.response.requires_highlight_mask() {
-        vec![
-            filtered,
-            rendering
-                .recovery_mask
-                .ok_or("missing recovered-channel mask")?,
-        ]
+    let prepared = std::sync::Arc::new(rendering.response);
+    let node = if prepared.requires_highlight_mask() {
+        let mask = rendering
+            .recovery_mask
+            .ok_or("missing recovered-channel mask")?;
+        graph.connect(prepared, "", |p| {
+            Ok([
+                p.rgb.bind(filtered),
+                p.mask.as_ref().ok_or("missing recovery port")?.bind(mask),
+            ])
+        })?
     } else {
-        vec![filtered]
+        graph.connect(prepared, "", |p| Ok([p.rgb.bind(filtered)]))?
     };
-    let response = graph.add(
-        Operation::RawColorBlend(Arc::new(rendering.response)),
-        &inputs,
-    )?;
+    let response = node.id(&node.ports.output)?;
     let processed = if super::mcc::enabled(metadata) {
-        graph.add(
-            Operation::SectorColor(Arc::new(
-                super::mcc::prepare(metadata, rendering.color_mode)?.with_extent(extent)?,
-            )),
-            &[response],
-        )?
+        let prepared = super::mcc::prepare(metadata, rendering.color_mode)?;
+        let node = graph.connect(prepared, "", |p| Ok([p.input.bind(response)]))?;
+        node.id(&node.ports.output)?
     } else {
         response
     };

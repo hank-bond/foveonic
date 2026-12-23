@@ -1,26 +1,33 @@
 //! Bounds row offsets with scale-aware image evidence, Gaussian supports and layer covariance.
 
-use super::{calibration::Calibration, noise_model};
-use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+use super::calibration::{Calibration, Layers, WorkingCalibration, BLACK_GRID};
+use super::noise_model;
+use crate::graph::{
+    contract::{
+        BlackLevels, Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, NodeIdentity,
+        Out, PreparedNode, Run, SensorLayers, Slot, TableSlot, UniformSlot,
     },
-    profile::Profile,
-    recipe::Key,
+    SupportRule::{Global, Pointwise},
+    Window::Whole,
+};
+use crate::{
+    recipe::{Key, NodeParameters, Shared},
     render::WorkingGrid,
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
 use std::sync::Arc;
 
-const LAYERS: u64 = 3;
-const FLOAT_BYTES: u64 = 4;
+mod shader {
+    use super::Params;
+    use crate::nodes::sensor::calibration::CalibrationParams;
+    crate::gpu::bindings!(sensor::row_guard);
+}
+
+const LAYERS: u32 = 3;
 const SPANS: u32 = 12;
-const SPAN_COMPONENTS: u64 = 9;
-const ROW_COMPONENTS: u64 = 9;
-const LINE_WORKGROUP: u32 = 64;
-const IMAGE_WORKGROUP: u32 = 8;
-const PASSES: u32 = 10;
+const SPAN_COMPONENTS: u32 = 9;
+const ROW_COMPONENTS: u32 = 9;
 const MINIMUM_SIDE: u32 = 65;
 
 const GAUSSIANS: [(f64, usize); 4] = [
@@ -38,7 +45,9 @@ struct Params {
     noise: [[f32; 4]; 3],
     inverse_covariance: [[f32; 4]; 3],
     mean_pass: u32,
-    reserved: [u32; 3],
+    reserved0: u32,
+    reserved1: u32,
+    reserved2: u32,
     radii: [u32; 4],
     offsets: [u32; 4],
     sampling: [u32; 4],
@@ -48,7 +57,7 @@ struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    weights: Vec<f32>,
+    weights: Shared<f32>,
     working: Option<(WorkingGrid, Arc<Calibration>)>,
 }
 
@@ -80,6 +89,7 @@ impl Prepared {
         noise: [f32; 9],
         iso: u32,
         model: &noise_model::Model,
+        working: Option<(WorkingGrid, Arc<Calibration>)>,
     ) -> Result<Self> {
         if area[0] >= area[2]
             || area[1] >= area[3]
@@ -89,20 +99,43 @@ impl Prepared {
             || area[3] - area[1] < MINIMUM_SIDE
             || noise.iter().any(|v| !v.is_finite())
             || iso == 0
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / LAYERS
+            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / u64::from(LAYERS)
         {
             return Err("invalid native row guard parameters".into());
         }
-        let covariance = model.row_inverse_covariance(iso);
+        let (extent, area, d, origin) = match &working {
+            Some((grid, _)) => (
+                grid.extent,
+                grid.bounds(area),
+                grid.scale.divisor(),
+                grid.origin,
+            ),
+            None => (extent, area, 1, [0; 2]),
+        };
+        let radii = GAUSSIANS.map(|(_, radius)| (radius as u32).div_ceil(d));
         let mut weights = Vec::new();
         let mut offsets = [0; 4];
-        for (i, (sigma, radius)) in GAUSSIANS.into_iter().enumerate() {
+        for (i, (sigma, _)) in GAUSSIANS.into_iter().enumerate() {
             offsets[i] = weights.len() as u32;
-            weights.extend(gaussian(sigma, radius));
+            weights.extend(gaussian((sigma / f64::from(d)).max(0.5), radii[i] as usize));
         }
+
+        let pixels = (u64::from(d) * u64::from(d)) as f32;
+        let noise = noise.map(|value| value / pixels);
+        let mut covariance = model.row_inverse_covariance(iso);
+        if d > 1 {
+            // Only vertical averaging reduces coherent row variance. Convert
+            // the high-pass response used in training to the sampled grid.
+            let (sigma, radius) = GAUSSIANS[0];
+            let native_energy = highpass_energy(&gaussian(sigma, radius));
+            let energy = highpass_energy(&weights[..offsets[1] as usize]);
+            let inverse_factor = f64::from(d) * native_energy / energy;
+            covariance = covariance.map(|value| (f64::from(value) * inverse_factor) as f32);
+        }
+        let width = area[2] - area[0];
         Ok(Self {
             params: Params {
-                source: [extent[0], extent[1], area[2] - area[0], area[3] - area[1]],
+                source: [extent[0], extent[1], width, area[3] - area[1]],
                 area,
                 noise: std::array::from_fn(|i| {
                     [noise[i * 3], noise[i * 3 + 1], noise[i * 3 + 2], 0.]
@@ -116,57 +149,17 @@ impl Prepared {
                     ]
                 }),
                 mean_pass: 0,
-                reserved: [0; 3],
-                radii: GAUSSIANS.map(|(_, radius)| radius as u32),
+                reserved0: 0,
+                reserved1: 0,
+                reserved2: 0,
+                radii,
                 offsets,
-                sampling: [1, SPANS, 0, 0],
-                limits: [1e-5, 1e-6, 0.05, 1.],
+                sampling: [d, SPANS.min(width), origin[0], origin[1]],
+                limits: [1e-5 / pixels, 1e-6 / pixels, 0.05 / d as f32, pixels],
             },
-            weights,
-            working: None,
+            weights: weights.into(),
+            working,
         })
-    }
-
-    pub(crate) fn on_grid(mut self, grid: WorkingGrid, calibration: Arc<Calibration>) -> Self {
-        let d = grid.scale.divisor();
-        let native_energy = highpass_energy(&self.weights[..2 * GAUSSIANS[0].1 + 1]);
-        self.params.source[..2].copy_from_slice(&grid.extent);
-        self.params.area = grid.bounds(self.params.area);
-        self.params.source[2] = self.params.area[2] - self.params.area[0];
-        self.params.source[3] = self.params.area[3] - self.params.area[1];
-        self.params.sampling = [
-            d,
-            SPANS.min(self.params.source[2]),
-            grid.origin[0],
-            grid.origin[1],
-        ];
-        let pixels = (u64::from(d) * u64::from(d)) as f32;
-        for row in &mut self.params.noise {
-            for coefficient in &mut row[..3] {
-                *coefficient /= pixels;
-            }
-        }
-        self.params.limits = [1e-5 / pixels, 1e-6 / pixels, 0.05 / d as f32, pixels];
-        self.weights.clear();
-        for (i, (sigma, radius)) in GAUSSIANS.into_iter().enumerate() {
-            let radius = (radius as u32).div_ceil(d).max(1);
-            self.params.radii[i] = radius;
-            self.params.offsets[i] = self.weights.len() as u32;
-            self.weights
-                .extend(gaussian((sigma / f64::from(d)).max(0.5), radius as usize));
-        }
-        // Training measures high-pass row offsets. Horizontal averaging does
-        // not reduce a coherent row. Vertical averaging reduces its variance
-        // by d, with the discrete high-pass response converted as well.
-        let energy = highpass_energy(&self.weights[..2 * self.params.radii[0] as usize + 1]);
-        let inverse_factor = f64::from(d) * native_energy / energy;
-        for row in &mut self.params.inverse_covariance {
-            for value in &mut row[..3] {
-                *value = (f64::from(*value) * inverse_factor) as f32;
-            }
-        }
-        self.working = Some((grid, calibration));
-        self
     }
 
     pub(crate) fn grid(&self) -> Option<WorkingGrid> {
@@ -178,271 +171,255 @@ impl Prepared {
     }
 
     pub(crate) fn key(&self) -> Key {
-        let key = Key::pod(&self.params).slice(&self.weights);
-        match &self.working {
-            Some((_, calibration)) => key
-                .with(&calibration.params)
-                .join(calibration.grid_values.key()),
-            None => key,
+        let mut key = Key::pod(&self.params).with_shared(&self.weights);
+        if let Some((_, calibration)) = &self.working {
+            calibration.visit(&mut key);
         }
+        key
     }
 }
 
-fn workspace(gpu: &Context, label: &str, floats: u64) -> Result<ReadGuard> {
-    gpu.storage(label, floats * FLOAT_BYTES)
-}
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
+    }
 
-pub(crate) enum Inputs<'a> {
-    Native {
-        original: &'a ReadGuard,
-        shield_corrected: &'a ReadGuard,
-        black: &'a ReadGuard,
-    },
-    Calibrated {
-        input: &'a ReadGuard,
-        original: &'a ReadGuard,
-        shield_corrected: &'a ReadGuard,
-        black: &'a ReadGuard,
-        clipping: &'a ReadGuard,
-    },
-}
-
-/// Measurement always uses paired original/post-shield codes. Later calibrated
-/// repairs remain on the numerical input and cannot become row evidence.
-pub(crate) fn apply(
-    gpu: &Context,
-    inputs: Inputs<'_>,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    let bytes = u64::from(width) * u64::from(height) * LAYERS * FLOAT_BYTES;
-    let (original, shield_corrected, black) = match &inputs {
-        Inputs::Native {
-            original,
-            shield_corrected,
-            black,
-        } => (*original, *shield_corrected, *black),
-        Inputs::Calibrated {
-            original,
-            shield_corrected,
-            black,
-            input,
-            clipping,
-        } => {
-            if input.size() != bytes
-                || clipping.size()
-                    != super::highlight::clipping_bytes(u64::from(width) * u64::from(height))
-                || prepared.working.is_none()
-            {
-                return Err("guarded row calibrated input geometry mismatch".into());
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |prepared, bytes| {
+            prepared.weights.account(bytes);
+            if let Some((_, calibration)) = &prepared.working {
+                bytes.account_owner(calibration, NodeParameters::visit);
             }
-            (*original, *shield_corrected, *black)
-        }
-    };
-    if original.size() != bytes
-        || shield_corrected.size() != bytes
-        || black.size() != LAYERS * FLOAT_BYTES
-    {
-        return Err("row guard evidence geometry mismatch".into());
+        });
+        Some(())
     }
-    let rows = u64::from(prepared.params.source[3]);
-    let mut spans = workspace(
-        gpu,
-        "Independent row spans",
-        rows * u64::from(prepared.params.sampling[1]) * SPAN_COMPONENTS,
-    )?;
-    let mut stats = workspace(gpu, "Robust row statistics", rows * ROW_COMPONENTS)?;
-    let mut field = workspace(gpu, "Row reliability field", rows * LAYERS)?;
-    let mut highpass = workspace(gpu, "Row high-pass field", rows * LAYERS)?;
-    let mut guarded = workspace(gpu, "Guarded row field", rows * LAYERS)?;
-    let mut means = workspace(gpu, "Row field means", 2 * LAYERS)?;
-    let mut output = gpu.storage("Guarded sensor layers", bytes)?;
-    let weights = gpu.upload("Row Gaussian weights", &prepared.weights)?;
-    let uniform = gpu.uniform(&prepared.params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), PASSES);
-    let clipping = match &inputs {
-        Inputs::Calibrated { clipping, .. } => Some(*clipping),
-        _ => None,
-    };
-    let line_groups = [prepared.params.source[3].div_ceil(LINE_WORKGROUP), 1];
-    let evidence_floats = rows * u64::from(prepared.params.source[2]) * LAYERS;
-    let mut residual = workspace(gpu, "Row evidence and signal workspace", evidence_floats)?;
-    let mut variance = workspace(gpu, "Row pixel variances", evidence_floats)?;
-    let mut evidence_bindings = vec![
-        (0, Read(&uniform)),
-        (1, Read(original)),
-        (3, Read(black)),
-        (4, Read(&weights)),
-        (12, Write(residual.write())),
-        (13, Write(variance.write())),
-    ];
-    if let Some(clipping) = clipping {
-        evidence_bindings.push((17, Read(clipping)));
+}
+
+pub(crate) struct Ports {
+    pub calibrated: Option<In<Self, CalibratedLayers>>,
+    pub original: In<Self, SensorLayers>,
+    pub shield_corrected: In<Self, SensorLayers>,
+    pub black: In<Self, BlackLevels>,
+    pub output: Out<Self, Layers>,
+    working: Option<WorkingCalibration<Self>>,
+    params: UniformSlot<Self, Params>,
+    final_mean: UniformSlot<Self, Params>,
+    weights: TableSlot<Self, f32>,
+    spans: Slot<Self, f32>,
+    stats: Slot<Self, f32>,
+    field: Slot<Self, f32>,
+    highpass: Slot<Self, f32>,
+    guarded: Slot<Self, f32>,
+    means: Slot<Self, f32>,
+    residual: Slot<Self, [f32; LAYERS as usize]>,
+    variance: Slot<Self, [f32; LAYERS as usize]>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Layers>;
+    fn node_label(&self) -> &'static str {
+        "estimate guarded fine native row errors"
     }
-    gpu.dispatch(
-        if clipping.is_some() {
-            Kernel::RowGuardEvidenceReduced
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let calibrated = self
+            .grid()
+            .map(|_| b.input(CalibratedLayers, Pointwise, Whole));
+        let layers = if calibrated.is_some() {
+            Layers::Calibrated
         } else {
-            Kernel::RowGuardEvidence
-        },
-        &mut evidence_bindings,
-        [
-            prepared.params.source[2].div_ceil(LINE_WORKGROUP),
-            prepared.params.source[3],
-        ],
-        &mut trace,
-    );
-    drop(evidence_bindings);
-    gpu.dispatch(
-        Kernel::RowGuardProfiles,
-        &mut [
-            (0, Read(&uniform)),
-            (1, Read(original)),
-            (2, Read(shield_corrected)),
-            (3, Read(black)),
-            (5, Write(spans.write())),
-            (12, Read(&residual)),
-            (13, Read(&variance)),
-        ],
-        [line_groups[0], prepared.params.sampling[1]],
-        &mut trace,
-    );
-    drop(variance);
-    // The span reduction has submitted its last residual read. The later
-    // signal pass overwrites the same-sized workspace under its write guard.
-    let mut guide = residual;
-    gpu.dispatch(
-        Kernel::RowGuardRobust,
-        &mut [
-            (0, Read(&uniform)),
-            (5, Read(&spans)),
-            (6, Write(stats.write())),
-        ],
-        line_groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::RowGuardReliability,
-        &mut [
-            (0, Read(&uniform)),
-            (4, Read(&weights)),
-            (6, Read(&stats)),
-            (7, Write(field.write())),
-        ],
-        line_groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::RowGuardHighpass,
-        &mut [
-            (0, Read(&uniform)),
-            (4, Read(&weights)),
-            (7, Read(&field)),
-            (8, Write(highpass.write())),
-        ],
-        line_groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::RowGuardMean,
-        &mut [
-            (0, Read(&uniform)),
-            (7, Read(&highpass)),
-            (9, Write(means.write())),
-        ],
-        [LAYERS as u32, 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::RowGuardConfidence,
-        &mut [
-            (0, Read(&uniform)),
-            (4, Read(&weights)),
-            (5, Read(&spans)),
-            (6, Read(&stats)),
-            (7, Read(&highpass)),
-            (8, Write(guarded.write())),
-            (9, Read(&means)),
-        ],
-        line_groups,
-        &mut trace,
-    );
-    let mut final_params = prepared.params;
-    final_params.mean_pass = 1;
-    let final_uniform = gpu.uniform(&final_params)?;
-    gpu.dispatch(
-        Kernel::RowGuardMean,
-        &mut [
-            (0, Read(&final_uniform)),
-            (7, Read(&guarded)),
-            (9, Write(means.write())),
-        ],
-        [LAYERS as u32, 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::RowGuardHorizontal,
-        &mut [
-            (0, Read(&uniform)),
-            (1, Read(original)),
-            (3, Read(black)),
-            (4, Read(&weights)),
-            (10, Write(guide.write())),
-        ],
-        [
-            prepared.params.source[2].div_ceil(IMAGE_WORKGROUP),
-            prepared.params.source[3].div_ceil(IMAGE_WORKGROUP),
-        ],
-        &mut trace,
-    );
-    let calibration = prepared
-        .working
-        .as_ref()
-        .map(|(_, c)| -> Result<_> {
-            Ok((
-                gpu.uniform(&c.params)?,
-                gpu.upload("Row guard spatial calibration", &c.grid_values)?,
-            ))
-        })
-        .transpose()?;
-    let mut apply_bindings = vec![
-        (0, Read(&uniform)),
-        (4, Read(&weights)),
-        (8, Read(&guarded)),
-        (9, Read(&means)),
-        (10, Read(&guide)),
-        (11, Write(output.write())),
-    ];
-    let kernel = match &inputs {
-        Inputs::Native { .. } => {
-            apply_bindings.extend([(1, Read(original)), (2, Read(shield_corrected))]);
-            Kernel::RowGuardApply
+            Layers::Native
+        };
+        let [_, _, columns, rows] = self.params.source;
+        let span_count = self.params.sampling[1];
+        let row_field = Fixed([rows, LAYERS]);
+        let evidence = Fixed([columns, rows]);
+        Ports {
+            calibrated,
+            working: self
+                .working
+                .as_ref()
+                .map(|(grid, c)| WorkingCalibration::declare(b, *grid, c)),
+            params: b.uniform(),
+            final_mean: b.uniform(),
+            weights: b.table_slot("Row Gaussian weights", self.weights.len()),
+            spans: b.plane(
+                "Independent row spans",
+                Zeroed,
+                Fixed([rows, span_count * SPAN_COMPONENTS]),
+            ),
+            stats: b.plane(
+                "Robust row statistics",
+                Zeroed,
+                Fixed([rows, ROW_COMPONENTS]),
+            ),
+            field: b.plane("Row reliability field", Zeroed, row_field),
+            highpass: b.plane("Row high-pass field", Zeroed, row_field),
+            guarded: b.plane("Guarded row field", Zeroed, row_field),
+            means: b.plane("Row field means", Zeroed, Fixed([2, LAYERS])),
+            residual: b.plane("Row evidence and signal workspace", Zeroed, evidence),
+            variance: b.plane("Row pixel variances", Zeroed, evidence),
+            original: b.input(SensorLayers, Global, Whole),
+            shield_corrected: b.input(SensorLayers, Global, Whole),
+            black: b.input_grid(BlackLevels, BLACK_GRID, Global, Whole),
+            output: b.output("row-guard.layers", layers, Fixed(self.extent())),
         }
-        Inputs::Calibrated {
-            input, clipping, ..
-        } => {
-            let (params, values) = calibration.as_ref().unwrap();
-            apply_bindings.extend([
-                (15, Read(params)),
-                (16, Read(values)),
-                (17, Read(clipping)),
-                (18, Read(input)),
-            ]);
-            Kernel::RowGuardApplyCalibrated
+    }
+
+    /// Measurement always uses paired original/post-shield codes. Later calibrated
+    /// repairs remain on the numerical input and cannot become row evidence.
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let original = ctx.read(ports.original).binding();
+        let shield_corrected = ctx.read(ports.shield_corrected).binding();
+        let black = ctx.read(ports.black).binding();
+        let reduced = if let Some(input) = ports.calibrated {
+            let (grid, c) = self.working.as_ref().unwrap();
+            let tables = ports.working.unwrap().upload(ctx, *grid, c)?;
+            Some((ctx.read(input).binding(), tables))
+        } else {
+            None
+        };
+        let [_, _, columns, rows] = self.params.source;
+        let span_count = self.params.sampling[1];
+        let mut spans = ctx.acquire(ports.spans)?;
+        let mut stats = ctx.acquire(ports.stats)?;
+        let mut field = ctx.acquire(ports.field)?;
+        let mut highpass = ctx.acquire(ports.highpass)?;
+        let mut guarded = ctx.acquire(ports.guarded)?;
+        let mut means = ctx.acquire(ports.means)?;
+        let weights = ctx.upload_declared(ports.weights, &self.weights)?;
+        let weights = weights.binding();
+        let p = &ctx.upload_uniform(ports.params, &self.params)?;
+        let mut residual = ctx.acquire(ports.residual)?.flatten();
+        let mut variance = ctx.acquire(ports.variance)?.flatten();
+        let evidence_residual = residual.write();
+        let evidence_variance = variance.write();
+        if let Some((_, tables)) = &reduced {
+            shader::RowGuardEvidenceReduced {
+                p,
+                original,
+                black,
+                weights,
+                evidence_residual,
+                evidence_variance,
+                clipping: tables.clipping.binding(),
+            }
+            .dispatch_over(ctx.gpu, [columns, rows]);
+        } else {
+            shader::RowGuardEvidence {
+                p,
+                original,
+                black,
+                weights,
+                evidence_residual,
+                evidence_variance,
+            }
+            .dispatch_over(ctx.gpu, [columns, rows]);
         }
-    };
-    gpu.dispatch(
-        kernel,
-        &mut apply_bindings,
-        [
-            width.div_ceil(IMAGE_WORKGROUP),
-            height.div_ceil(IMAGE_WORKGROUP),
-        ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+        shader::RowGuardProfiles {
+            p,
+            original,
+            shield_corrected,
+            black,
+            spans: spans.write(),
+            evidence_residual: residual.read(),
+            evidence_variance: variance.read(),
+        }
+        .dispatch_over(ctx.gpu, [rows, span_count]);
+        drop(variance);
+        // The span reduction consumed the final residuals. The signal pass overwrites them.
+        let mut guide = residual;
+        shader::RowGuardRobust {
+            p,
+            spans: spans.read(),
+            stats: stats.write(),
+        }
+        .dispatch_over(ctx.gpu, [rows, 1]);
+        shader::RowGuardReliability {
+            p,
+            weights,
+            stats: stats.read(),
+            field: field.write(),
+        }
+        .dispatch_over(ctx.gpu, [rows, 1]);
+        shader::RowGuardHighpass {
+            p,
+            weights,
+            field: field.read(),
+            guarded: highpass.write(),
+        }
+        .dispatch_over(ctx.gpu, [rows, 1]);
+        shader::RowGuardMean {
+            p,
+            field: highpass.read(),
+            means: means.write(),
+        }
+        .dispatch_over(ctx.gpu, [LAYERS, 1]);
+        shader::RowGuardConfidence {
+            p,
+            weights,
+            spans: spans.read(),
+            stats: stats.read(),
+            field: highpass.read(),
+            guarded: guarded.write(),
+            means: means.read(),
+        }
+        .dispatch_over(ctx.gpu, [rows, 1]);
+        let final_params = Params {
+            mean_pass: 1,
+            ..self.params
+        };
+        shader::RowGuardMean {
+            p: &ctx.upload_uniform(ports.final_mean, &final_params)?,
+            field: guarded.read(),
+            means: means.write(),
+        }
+        .dispatch_over(ctx.gpu, [LAYERS, 1]);
+        shader::RowGuardHorizontal {
+            p,
+            original,
+            black,
+            weights,
+            guide: guide.write(),
+        }
+        .dispatch_over(ctx.gpu, [columns, rows]);
+        let guarded = guarded.read();
+        let means = means.read();
+        let guide = guide.read();
+        let mut output = ctx.zeroed(ports.output, "Guarded sensor layers")?;
+        let output_pixels = output.binding();
+        if let Some((calibrated_input, tables)) = reduced {
+            shader::RowGuardApplyCalibrated {
+                p,
+                weights,
+                guarded,
+                means,
+                guide,
+                output_pixels,
+                calibration: &tables.params,
+                grid_values: tables.grid.binding(),
+                clipping: tables.clipping.binding(),
+                calibrated_input,
+            }
+            .dispatch(ctx);
+        } else {
+            shader::RowGuardApply {
+                p,
+                original,
+                shield_corrected,
+                weights,
+                guarded,
+                means,
+                guide,
+                output_pixels,
+            }
+            .dispatch(ctx);
+        }
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

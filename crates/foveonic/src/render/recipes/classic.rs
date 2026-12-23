@@ -15,9 +15,12 @@ mod white_balance;
 
 use super::{requested, BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
-    graph::{Graph, Operation},
+    graph::{
+        contract::{CalibratedLayers, LinearCodeRgb, NormalizedCodeRgb},
+        Graph,
+    },
     interactive::Execution,
-    nodes::{finish::signed_response, sensor::signed_repair},
+    nodes::finish::signed_response,
     profile::Profile,
     recipe::Key,
     render::{Engine, Keep, Settings, WhiteBalanceStats},
@@ -50,7 +53,15 @@ impl FamilyRecipe for Classic {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
-        compose(engine, source, settings, names, profile, execution, false)
+        compose(
+            engine,
+            source,
+            settings,
+            super::camera_targets(names),
+            profile,
+            execution,
+            false,
+        )
     }
 
     fn build_dng(
@@ -145,21 +156,22 @@ fn compose(
     let mut params = prepare::geometry(metadata)?;
     let native_view = super::camera_view(params);
 
-    if let Some(size) = settings.processing_output_size() {
-        params.output[..2].copy_from_slice(&size);
-    }
     engine.check_extent([params.output[0], params.output[1]])?;
     let mut graph = Graph::default();
-    let mut final_id = graph.add(Operation::Source, &[])?;
+    let source_node = graph.connect(crate::graph::boundary::Source, "", |_| Ok([]))?;
+    let mut final_id = source_node.id(&source_node.ports.image)?.index();
     graph.set_view(final_id, native_view);
     macro_rules! finish {
         () => {
+            finish!(final_id)
+        };
+        ($output:expr) => {
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(BuiltRecipe {
                     sampling: None,
                     graph,
-                    final_id,
+                    final_id: $output,
                     params,
                     rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                     rgb_extent: [params.source[0], params.source[1]],
@@ -186,34 +198,34 @@ fn compose(
     // are shared, so it is small.
     let mut prepared = (*prepared).clone();
     let gains = prepared.final_gain;
-    final_id = graph.add(
-        Operation::FixedPointCalibration(Arc::new(prepared.correction)),
-        &[final_id],
-    )?;
-    finish!();
+    let calibration = graph.connect(Arc::new(prepared.correction), "", |p| {
+        Ok([p.input.from(final_id)])
+    })?;
+    let mut layers = calibration.id(&calibration.ports.output)?;
+    finish!(layers.index());
     if route.repair {
-        let repair = signed_repair::Defects::prepare(metadata)?;
-        final_id = graph.add(Operation::SignedRepair(Arc::new(repair)), &[final_id])?;
-        finish!();
+        let repair = prepare::prepare_signed_repair(metadata)?;
+        let node = graph.connect(repair, "", |p| Ok([p.image.input().bind(layers)]))?;
+        layers = node.id(node.ports.image.output())?;
+        finish!(layers.index());
     }
-    if route.red_detail()? {
-        if let Some(red) = prepare::prepare_red_detail(metadata)? {
-            final_id = graph.add(Operation::RedDetail(red), &[final_id])?;
-            finish!();
-        }
+    if let Some(strength) = route.red_detail_strength()? {
+        let red = prepare::prepare_red_detail(metadata, strength)?;
+        let node = graph.connect(red, "", |p| Ok([p.image.input().bind(layers)]))?;
+        layers = node.id(node.ports.image.output())?;
+        finish!(layers.index());
     }
     if route.highlights()? {
-        if let Some(p) = prepare::prepare_highlight(metadata, gains)? {
-            final_id = graph.add(Operation::HighlightStream(p), &[final_id])?;
-            finish!();
-        }
+        let highlight = prepare::prepare_highlight(metadata, gains)?;
+        let node = graph.connect(highlight, "", |p| Ok([p.input.bind(layers)]))?;
+        layers = node.id(&node.ports.output)?;
+        finish!(layers.index());
     }
     if route.despeckle {
-        final_id = graph.add(
-            Operation::SignedDespeckle(prepare::prepare_despeckle(metadata)?),
-            &[final_id],
-        )?;
-        finish!();
+        let despeckle = prepare::prepare_despeckle(metadata)?;
+        let node = graph.connect(despeckle, "", |p| Ok([p.image.input().bind(layers)]))?;
+        layers = node.id(node.ports.image.output())?;
+        finish!(layers.index());
     }
     let range_controls = route
         .high_iso()?
@@ -234,24 +246,19 @@ fn compose(
         .parameters
         .working_scale
         .is_reduced()
-        .then(|| {
-            preview::Grid::new(
-                params,
-                settings.parameters.working_scale,
-                settings.processing_output_size(),
-                halo,
-            )
-        })
+        .then(|| preview::Grid::new(params, settings.parameters.working_scale, halo))
         .transpose()?;
     if let Some(grid) = &preview {
-        final_id = grid.append(&mut graph, final_id)?;
+        let pooled = grid.append(&mut graph, layers.index())?;
+        layers = graph.output_id(pooled, CalibratedLayers)?;
         params = grid.encode;
         prepared.color.extent = grid.extent().map(|v| v as usize);
     } else {
-        graph.retain_as_sensor_data(final_id);
+        graph.retain_as_sensor_data(layers.index());
     }
+    let color_extent = prepared.color.extent.map(|v| v as u32);
     let mut dehaze_matrix = None;
-    if route.high_iso()? {
+    let codes = if let Some(controls) = range_controls {
         if super::linear_edits::needs_dehaze(settings, names) && !settings.is_monochrome() {
             dehaze_matrix = Some(range::color_matrix(
                 metadata,
@@ -259,15 +266,12 @@ fn compose(
                 Some(&settings.color_mode),
             )?);
         }
-        let reconstruction = crate::nodes::color::range_reconstruction::Prepared::new(
-            prepared.color.extent.map(|value| value as u32),
-            range_controls.unwrap(),
-        )?;
-        final_id = graph.add(
-            Operation::RangeReconstruct(Arc::new(reconstruction)),
-            &[final_id],
-        )?;
-        finish!();
+        let reconstruction =
+            crate::nodes::color::range_reconstruction::Prepared::new(color_extent, controls)?;
+        let node = graph.connect(Arc::new(reconstruction), "", |p| Ok([p.input.bind(layers)]))?;
+        let codes = node.id(&node.ports.output)?;
+        finish!(codes.index());
+        codes
     } else {
         if route.small_chroma()? {
             for p in prepare::prepare_chroma(
@@ -281,8 +285,9 @@ fn compose(
                 } else {
                     p
                 };
-                final_id = graph.add(Operation::ChromaSmooth(p), &[final_id])?;
-                finish!();
+                let node = graph.connect(p, "", |p| Ok([p.input.bind(layers)]))?;
+                layers = node.id(&node.ports.output)?;
+                finish!(layers.index());
             }
         }
         let color = profile.measure("prepare signed camera color", || {
@@ -298,12 +303,13 @@ fn compose(
                 f64::from(p.matrix[i / 3][i % 3]) / f64::from(1u32 << p.source[3])
             }));
         }
-        final_id = graph.add(
-            Operation::FixedPointColor(Arc::new(color.transform)),
-            &[final_id],
-        )?;
-        finish!();
-        if route.logarithmic()? {
+        let transform = graph.connect(Arc::new(color.transform), "", |p| {
+            Ok([p.input.bind(layers)])
+        })?;
+        let codes = transform.id(&transform.ports.codes)?;
+        let corrected = transform.id(&transform.ports.corrected)?;
+        finish!(codes.index());
+        let mut codes = if route.logarithmic()? {
             let key = Key::pod(&[color.matrix_green_sum, color.digital_gain]);
             let fir = engine.prepared(metadata, key, Keep::Recent, || {
                 prepare::prepare_reconstruction(
@@ -312,50 +318,47 @@ fn compose(
                     color.digital_gain,
                 )
             })?;
-            if let Some(fir) = (*fir).clone() {
-                let fir = if let Some(grid) = &preview {
-                    fir.on_grid(grid.grid)?
-                } else {
-                    fir
-                };
-                let corrected = graph.named_output(final_id, "color.corrected-layers")?;
-                final_id = graph.add(Operation::LogReconstruct(fir), &[final_id, corrected])?;
-                finish!();
+            let mut fir = (*fir).clone();
+            if let Some(grid) = &preview {
+                fir = fir.on_grid(grid.grid)?;
             }
+            let normalized = graph.output_id(codes.index(), NormalizedCodeRgb)?;
+            let node = graph.connect(fir, "", |p| {
+                Ok([p.original.bind(normalized), p.filtered.bind(corrected)])
+            })?;
+            let codes = node.id(&node.ports.output)?;
+            finish!(codes.index());
+            codes
         } else if route.restore_gain()? {
-            if let Some(gain) = prepare::prepare_reconstruction_gain(
-                metadata,
+            // When spatial filtering is off, restore the gain normally fused into reconstruction.
+            let gain = prepare::prepare_reconstruction_gain(
+                color_extent,
                 color.matrix_green_sum,
                 color.digital_gain,
-            )? {
-                // The filtered reference path fuses this required color gain into
-                // its final integer reconstruction. Bypassing spatial filtering
-                // must retain that gain without changing enabled-path rounding.
-                let gain = if let Some(grid) = &preview {
-                    gain.with_extent(grid.extent())?
-                } else {
-                    gain
-                };
-                final_id = graph.add(Operation::CodeGain(gain), &[final_id])?;
-                finish!();
-            }
-        }
+            )?;
+            let normalized = graph.output_id(codes.index(), NormalizedCodeRgb)?;
+            let node = graph.connect(gain, "", |p| Ok([p.input.bind(normalized)]))?;
+            let codes = node.id(&node.ports.output)?;
+            finish!(codes.index());
+            codes
+        } else {
+            graph.output_id(codes.index(), LinearCodeRgb)?
+        };
         if route.recursive_chroma()? {
-            if let Some(chroma) = prepare::prepare_recursive_chroma(
+            let mut chroma = prepare::prepare_recursive_chroma(
                 metadata,
                 gains,
                 settings.parameters.working_scale,
-            )? {
-                let chroma = if let Some(grid) = &preview {
-                    chroma.on_grid(grid.extent(), grid.divisor)?
-                } else {
-                    chroma
-                };
-                final_id = graph.add(Operation::CodeChromaSmooth(chroma), &[final_id])?;
-                finish!();
+            )?;
+            if let Some(grid) = &preview {
+                chroma = chroma.on_grid(grid.extent(), grid.divisor)?;
             }
+            let node = graph.connect(chroma, "", |p| Ok([p.input.bind(codes)]))?;
+            codes = node.id(&node.ports.output)?;
+            finish!(codes.index());
         }
-    }
+        codes
+    };
     let root = if let Some(grid) = &preview {
         prepare::prepare_root_on_grid(
             metadata,
@@ -367,16 +370,20 @@ fn compose(
     } else {
         prepare::prepare_root(metadata, params.crop, params.source[2])?
     };
-    final_id = graph.add(Operation::RootDetail(root), &[final_id])?;
-    let detail = graph.named_output(final_id, "detail.signal")?;
+    let connected = graph.connect(root, "", |p| Ok([p.input.bind(codes)]))?;
+    let rgb = connected.id(&connected.ports.rgb)?;
+    let detail = connected.id(&connected.ports.detail)?;
+    final_id = rgb.index();
     finish!();
+    let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;
+    let connect_detail = |graph: &mut Graph| -> Result<usize> {
+        let linear = signed_response::prepare_linear_detail(detail_amount)?;
+        let connected =
+            graph.connect(linear, "", |p| Ok([p.rgb.bind(rgb), p.detail.bind(detail)]))?;
+        Ok(connected.id(&connected.ports.output)?.index())
+    };
     if dng {
-        let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;
-        let linear = crate::nodes::finish::signed_response::prepare_linear_detail(detail_amount)?;
-        final_id = graph.add(
-            Operation::SignedLinearDetail(Arc::new(linear)),
-            &[final_id, detail],
-        )?;
+        final_id = connect_detail(&mut graph)?;
         let mut recipe = BuiltRecipe {
             sampling: None,
             graph,
@@ -398,19 +405,16 @@ fn compose(
             .iter()
             .any(|n| super::linear_edits::requested_output(n))
     {
-        let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;
-        let linear = crate::nodes::finish::signed_response::prepare_linear_detail(detail_amount)?;
-        final_id = graph.add(
-            Operation::SignedLinearDetail(Arc::new(linear)),
-            &[final_id, detail],
-        )?;
+        final_id = connect_detail(&mut graph)?;
         let space = crate::color_space::ColorSpace::ProPhotoRgb;
-        final_id = graph.add(
-            Operation::LinearCodeRgb {
+        let white = signed_response::SIGNAL_CODE_UNIT;
+        final_id = super::connect_view(
+            &mut graph,
+            final_id,
+            crate::graph::boundary::LinearCodeRgb {
                 space,
-                white: crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as u32,
+                white: white as u32,
             },
-            &[final_id],
         )?;
         let mut recipe = BuiltRecipe {
             sampling: None,
@@ -424,7 +428,7 @@ fn compose(
             rgb_bounds: params.crop,
         };
         recipe.cut(params.crop)?;
-        let white = signed_response::SIGNAL_CODE_UNIT as f32;
+        let white = white as f32;
         let handover = super::handover::Handover {
             recipe,
             space,
@@ -438,7 +442,6 @@ fn compose(
                 settings,
                 matrix: dehaze_matrix,
             },
-            resize: preview.as_ref().map(preview::Grid::resize),
             reference_saturation: false,
             patch_view: false,
         };
@@ -447,7 +450,12 @@ fn compose(
         );
     }
     let finish = prepare::cached_photographic(engine, metadata, settings)?;
-    final_id = graph.add(Operation::SignedPhotographic(finish), &[final_id, detail])?;
+    let connected = graph.connect(
+        signed_response::Photographic::new(finish, detail_amount)?,
+        "",
+        |p| Ok([p.rgb.bind(rgb), p.detail.bind(detail)]),
+    )?;
+    final_id = connected.id(&connected.ports.output)?.index();
     Ok(BuiltRecipe {
         sampling: None,
         graph,
@@ -493,10 +501,10 @@ impl super::handover::Response for SignedResponse<'_> {
     ) -> Result<()> {
         // The store returns the response `pivot` prepared.
         let prepared = prepare::cached_photographic(self.engine, self.metadata, self.settings)?;
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearSignedResponse(prepared),
-            &[recipe.final_id],
-        )?;
+        let connected = recipe
+            .graph
+            .connect(prepared, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = connected.id(&connected.ports.output)?.index();
         Ok(())
     }
 }

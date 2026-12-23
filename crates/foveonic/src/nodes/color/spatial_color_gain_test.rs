@@ -1,6 +1,7 @@
 //! Checks grid validation, preserved green and interpolated red and blue gains.
 
 use super::*;
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 fn grid(extent: [u32; 2], value: impl Fn(u32, u32) -> f32) -> Grid {
     Grid {
@@ -15,8 +16,15 @@ fn run(extent: [u32; 2], red: Grid, blue: Grid, input: &[f32]) -> Vec<f32> {
     let gpu = Context::test();
     let prepared = Prepared::new(extent, red, blue).unwrap();
     let source = gpu.upload("Spatial gain input", input).unwrap();
-    let output = apply(&gpu, &source, &prepared, &mut Profile::default()).unwrap();
-    bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+    let output = check_allocation(
+        gpu.executor(),
+        "SpatialColorGain",
+        &prepared.named("shading.rgb"),
+        extent,
+        &[(&source, extent)],
+        &[true],
+    );
+    bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 
 #[test]
@@ -75,4 +83,63 @@ fn gains_interpolate_between_knots_along_both_axes() {
             "red midpoint at row {y}"
         );
     }
+}
+
+#[test]
+fn named_histories_share_the_tables_and_keep_the_established_key() {
+    use crate::graph::{Operation, RenderNode};
+
+    let extent = [17, 13];
+    let gain = Prepared::new(extent, grid([3, 3], |_, _| 2.), grid([3, 3], |_, _| 1.)).unwrap();
+    let established = Key::pod(&gain.shape)
+        .slice(&gain.tables)
+        .slice(&gain.axes)
+        .with(&gain.inverse_spacing);
+    let mut bytes = RetainedBytes::default();
+    for name in ["shading.rgb", "shading.source-after"] {
+        let node = gain.clone().named(name);
+        node.account_node(&mut bytes).unwrap();
+        let op = Operation::from(node);
+        assert_eq!(op.storage_alias(), None);
+        let port = &op.ports().outputs[0];
+        assert_eq!(port.name, name);
+        assert_eq!(
+            port.data.byte_len(port.geometry.resolve(extent)),
+            Some(2652)
+        );
+        let key = op.key(name);
+        assert!(key == established);
+        key.account(&mut bytes);
+    }
+    // 18 gain values and 30 axis records shared by both histories, two scalar keys.
+    assert_eq!(bytes.payload_bytes(), 18 * 4 + 30 * 16 + 2 * (16 + 8));
+}
+
+#[test]
+fn pooled_gain_uses_native_centers_and_repeats_partial_edge_cells() {
+    use crate::{
+        graph::Operation,
+        render::{Scale, WorkingGrid},
+    };
+    let unit = || grid([3, 3], |_, _| 1.);
+    let gain = Prepared::new([9, 7], unit(), unit()).unwrap();
+    let working = WorkingGrid::new([9, 7], Scale::new(4).unwrap(), 1)
+        .unwrap()
+        .with_halo(1)
+        .unwrap();
+    let pooled = gain.clone().on_grid(working).unwrap();
+    assert_eq!(pooled.shape, [5, 4, 3, 3]);
+    let expected = [1, 1, 5, 8, 8, 9 + 1, 9 + 1, 9 + 5, 9 + 5];
+    for (axis, source) in pooled.axes.iter().zip(expected) {
+        assert_eq!(axis.knot, gain.axes[source].knot);
+    }
+    assert_eq!(pooled.axes.len(), expected.len());
+    let op = Operation::from(pooled.named("preview.shaded-rgb"));
+    assert_eq!(
+        op.storage_alias(),
+        Some(crate::graph::contract::RewriteSlots {
+            input: 0,
+            output: 0
+        })
+    );
 }

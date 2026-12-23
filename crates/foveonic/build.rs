@@ -1,4 +1,4 @@
-//! Records the source identity needed to interpret support reports from released builds.
+//! Generates checked GPU calls and records the source identity for support reports.
 
 // Runs on the build host, not the target.
 #![allow(clippy::disallowed_methods)]
@@ -6,11 +6,13 @@
 /// Enough of the revision to tell test builds apart, as Git abbreviates it.
 const SHORT_COMMIT_LENGTH: usize = 7;
 
+mod bindings;
 #[path = "src/platform/targets.rs"]
 mod targets;
 
 fn main() {
     targets::declare();
+    bindings::generate();
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     emit(&root);
 }
@@ -58,6 +60,8 @@ fn emit(root: &std::path::Path) {
     }
     for path in [
         "crates/foveonic/src",
+        "crates/foveonic-derive/src",
+        "crates/foveonic-engine/src",
         "crates/foveonic-gui/src",
         "Cargo.lock",
     ] {

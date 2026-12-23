@@ -3,12 +3,10 @@
 //! Independent neighborhoods replace the reference implementation's serial sliding
 //! histogram. Quantization and range weights agree; Float32 accumulation differs.
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Scratch, Slot, TableSlot, UniformSlot,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -23,12 +21,17 @@ struct Params {
     controls: [f32; 4],
 }
 
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::histogram_bilateral);
+}
+
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    ranges: Vec<[u32; 4]>,
-    weights: Vec<f32>,
-    adaptive: Vec<f32>,
+    ranges: Shared<[u32; 4]>,
+    weights: Shared<f32>,
+    adaptive: Shared<f32>,
 }
 
 impl Prepared {
@@ -115,9 +118,9 @@ impl Prepared {
                 shape: [extent[0], extent[1], kernel / 2, 0],
                 controls: [ADAPTIVE_LENGTH as f32 / normalization, 0., 0., 0.],
             },
-            ranges,
-            weights,
-            adaptive,
+            ranges: ranges.into(),
+            weights: weights.into(),
+            adaptive: adaptive.into(),
         })
     }
 
@@ -134,48 +137,65 @@ impl Prepared {
         Ok(self)
     }
 
+    pub(crate) fn account(&self, bytes: &mut RetainedBytes) {
+        self.ranges.account(bytes);
+        self.weights.account(bytes);
+        self.adaptive.account(bytes);
+    }
+
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.ranges)
-            .slice(&self.weights)
-            .slice(&self.adaptive)
+            .with_shared(&self.ranges)
+            .with_shared(&self.weights)
+            .with_shared(&self.adaptive)
+    }
+
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            prepared: self.clone(),
+            params: b.uniform(),
+            ranges: b.table_slot("Quantized bilateral ranges", self.ranges.len()),
+            weights: b.table_slot("Quantized bilateral weights", self.weights.len()),
+            adaptive: b.table_slot("Scalar adaptive blend", self.adaptive.len()),
+            output: b.plane(
+                "Filtered scalar codes",
+                Zeroed,
+                foveonic_engine::Geometry::Fixed(self.extent()),
+            ),
+        }
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let bytes = u64::from(w) * u64::from(h) * 4;
-    if input.size() != bytes {
-        return Err("histogram bilateral input geometry mismatch".into());
-    }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let ranges = gpu.upload("Quantized bilateral ranges", &prepared.ranges)?;
-    let weights = gpu.upload("Quantized bilateral weights", &prepared.weights)?;
-    let adaptive = gpu.upload("Scalar adaptive blend", &prepared.adaptive)?;
-    let mut output = gpu.storage("Filtered scalar codes", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::HistogramBilateral,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&ranges)),
-            (3, Read(&weights)),
-            (4, Read(&adaptive)),
-            (5, Write(output.write())),
-        ],
-        [w.div_ceil(16), h.div_ceil(16)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+pub(super) struct Work<P> {
+    prepared: Prepared,
+    params: UniformSlot<P, Params>,
+    ranges: TableSlot<P, [u32; 4]>,
+    weights: TableSlot<P, f32>,
+    adaptive: TableSlot<P, f32>,
+    output: Slot<P, f32>,
 }
 
+impl<P> Work<P> {
+    pub(super) fn apply(self, ctx: &mut Run<P>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
+        let prepared = self.prepared;
+        input.check_size(prepared.extent())?;
+        let uniform = ctx.upload_uniform(self.params, &prepared.params)?;
+        let ranges = ctx.upload_declared(self.ranges, &prepared.ranges)?;
+        let weights = ctx.upload_declared(self.weights, &prepared.weights)?;
+        let adaptive = ctx.upload_declared(self.adaptive, &prepared.adaptive)?;
+        let mut output = ctx.acquire(self.output)?;
+        shader::HistogramBilateral {
+            source: input,
+            params: &uniform,
+            ranges: ranges.binding(),
+            weights: weights.binding(),
+            adaptive: adaptive.binding(),
+            destination: output.write(),
+        }
+        .dispatch_over(ctx.gpu, prepared.extent());
+        Ok(output)
+    }
+}
 #[cfg(test)]
 #[path = "histogram_bilateral_test.rs"]
 mod tests;

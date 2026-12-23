@@ -53,7 +53,9 @@ fn edge_guide(@builtin(global_invocation_id)id:vec3<u32>) {
  let p=id.y*params.shape.x+id.x;
  let ordinate=f32(clamp(i32(source[p]*GRADIENT_CODE_SCALE),0,i32(LOG_TABLE_LEN)-1));
  var t=-1.0;if deviation>0.0 {t=tanh((ordinate/-LOG_CODE_SCALE)/(deviation*params.controls.y*0.5));}
- destination[p]=1.0/(exp(-((t+1.0)-params.controls.z)*params.controls.w)+1.0);
+ // Both sigmoid guides are nonnegative. Start at zero and keep their maximum.
+ let value=1.0/(exp(-((t+1.0)-params.controls.z)*params.controls.w)+1.0);
+ destination[p]=max(destination[p],value);
 }
 fn guide_at(x:u32,y:u32)->f32 {if (params.shape.w&4u)!=0u {return reference[x*params.shape.y+y];}return reference[y*params.shape.x+x];}
 @compute @workgroup_size(64)
@@ -89,8 +91,6 @@ fn backward(@builtin(global_invocation_id)id:vec3<u32>) {
   weight=fma(weight,decay,1.0);
  }
 }
-@compute @workgroup_size(8,8)
-fn combine(@builtin(global_invocation_id)id:vec3<u32>) {if id.x>=params.shape.x || id.y>=params.shape.y {return;}let p=id.y*params.shape.x+id.x;destination[p]=max(source[p],reference[p]);}
 @compute @workgroup_size(8,8)
 fn finalize(@builtin(global_invocation_id)id:vec3<u32>) {
  if id.x>=params.shape.x || id.y>=params.shape.y {return;}

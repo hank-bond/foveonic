@@ -77,10 +77,7 @@ pub(crate) fn cached_adaptive_basis(
     baseline.exposure = 0.;
     baseline.tone = Default::default();
     baseline.saturation = 1.;
-    let (mut controls, adjustments) = photographic_inputs(metadata, &baseline)?;
-    // Sampling the linear response never reads detail, so sharpening edits
-    // must not store another basis.
-    controls.detail = 0.;
+    let (controls, adjustments) = photographic_inputs(metadata, &baseline)?;
     let clipping = baseline.prevent_color_clipping;
     let key = photographic_key(controls, adjustments, clipping);
     let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, Keep::ForPhoto, || {
@@ -119,7 +116,6 @@ fn photographic_inputs(
         } else {
             (settings.reference_saturation() as f64 - 1.) * 2.
         },
-        detail: f64::from(settings.effective_sharpen_amount(metadata)?) - 1.,
     };
     Ok((controls, adjustments))
 }
@@ -136,7 +132,6 @@ fn photographic_key(
         c.contrast,
         c.highlights,
         c.saturation,
-        c.detail,
         a.exposure,
         a.shadows,
         a.contrast,

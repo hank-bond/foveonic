@@ -5,7 +5,7 @@ status: archived
 
 # Reuse highlight donor classification
 
-The owner approved removing repeated donor classification after the [release performance audit](../performance-diagnostics.md#release-workflow-baseline-follow-up). The change follows the [highlight restoration requirements](../../docs/specs/highlight-restoration.md), retaining exact boundary classification introduced in 0.8.2, stable row-major ordering, sequential sums, lookup interpolation and photographic behavior. This is an implementation optimization, not a new recovery method or a release publication request.
+The owner approved removing repeated donor classification after the [release performance audit](./performance-diagnostics.md#release-workflow-baseline-follow-up). The change follows the [highlight restoration requirements](../../docs/specs/highlight-restoration.md), retaining exact boundary classification introduced in 0.8.2, stable row-major ordering, sequential sums, lookup interpolation and photographic behavior. This is an implementation optimization, not a new recovery method or a release publication request.
 
 The histogram records each donor's exact bin. Prefix counts and stable scatter place each donor once within that bin's range. The table can trust this provenance instead of repeating classification in its serial loop. Original pixel input remains immutable throughout these passes. The existing chunk barriers and division/accumulation order remain unchanged.
 

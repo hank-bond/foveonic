@@ -19,7 +19,7 @@ fn highlight_prepare(@builtin(global_invocation_id) id:vec3<u32>){
 }
 @compute @workgroup_size(8,8)
 fn highlight_classify(@builtin(global_invocation_id) id:vec3<u32>){
- let x=id.x;let y=id.y;if x>=p.shape.x||y>=p.shape.y{return;}let n=y*p.shape.x+x;let cells=p.shape.z;if p.controls.x!=0u{work[cells*DIRECTIONAL_MARKER+n]=select(0.,evidence[n*2u].w,evidence_valid(n));return;}var ring=work[cells*CLIPPED_MARKER+n];
+ let x=id.x;let y=id.y;if x>=p.shape.x||y>=p.shape.y{return;}let n=y*p.shape.x+x;let cells=p.shape.z;if p.controls.x!=0u{work[cells*DIRECTIONAL_MARKER+n]=select(0.,evidence_vector(n*2u).w,evidence_valid(n));return;}var ring=work[cells*CLIPPED_MARKER+n];
  if x>0u&&y>0u&&x<p.shape.x-1u&&y<p.shape.y-1u{var any_set=false;var any_clear=false;for(var dy=-1;dy<=1;dy++){for(var dx=-1;dx<=1;dx++){let v=work[cells*CLIPPED_MARKER+u32(i32(y)+dy)*p.shape.x+u32(i32(x)+dx)];any_set=any_set||v!=0.;any_clear=any_clear||v==0.;}}ring=f32(any_set&&any_clear);}
  var directional=0.;if x>=p.rectangle.x&&y>=p.rectangle.y&&x<p.rectangle.z&&y<p.rectangle.w&&work[cells*GREEN_MARKER+n]==0.{
    var count=0.;for(var dy=-1;dy<=1;dy++){for(var dx=-1;dx<=1;dx++){if dx!=0||dy!=0{count=count+work[cells*GREEN_MARKER+u32(i32(y)+dy)*p.shape.x+u32(i32(x)+dx)];}}}
@@ -68,6 +68,6 @@ fn highlight_finish(@builtin(global_invocation_id) id:vec3<u32>){
   let recovered=sqrt(square*0.5);
   if p.controls.x==0u||coverage==1.{value=recovered;}else{value=mix(value,recovered,coverage);}
  }
- value=finite(value);if p.shape.w==CHANNEL_EXTENSION{value=value/p.gains.xyz;let i=n*3u;output[i]=value.x;output[i+1u]=value.y;output[i+2u]=value.z;return;}if evidence_valid(n){value=(value+evidence[n*2u+1u].xyz)/p.gains.xyz;}else{let amount=neutralization_weight(value);let transformed=color(value,INVERSE_CAMERA_MATRIX);let other=1.-amount;
+ value=finite(value);if p.shape.w==CHANNEL_EXTENSION{value=value/p.gains.xyz;let i=n*3u;output[i]=value.x;output[i+1u]=value.y;output[i+2u]=value.z;return;}if evidence_valid(n){value=(value+evidence_vector(n*2u+1u).xyz)/p.gains.xyz;}else{let amount=neutralization_weight(value);let transformed=color(value,INVERSE_CAMERA_MATRIX);let other=1.-amount;
  value=vec3(fma(amount,transformed.x,value.x*other),fma(amount,transformed.y,value.y*other),fma(amount,transformed.z,value.z*other))/p.gains.xyz;}let i=n*3u;output[i]=value.x;output[i+1u]=value.y;output[i+2u]=value.z;
 }

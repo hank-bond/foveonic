@@ -28,7 +28,7 @@ Root owns GUI/profiling and Classic/range/monochrome adapters. The scale track o
 
 ## Integration progress
 
-The numeric-scale, metadata-input and dependency-cache migration passes ordinary processor tests. Full-option source-free rendering and fresh-output comparisons cover Merrill, Quattro and Classic. The GUI's independent multi-edit selection, mixed controls and shared memory budget are integrated drafts. Native multi-edit and coordinated delivery acceptance remain in progress in the [multi-edit plan](../multi-edit.md).
+The numeric-scale, metadata-input and dependency-cache migration passes ordinary processor tests. Full-option source-free rendering and fresh-output comparisons cover Merrill, Quattro and Classic. The GUI's independent multi-edit selection, mixed controls and shared memory budget are integrated drafts. Native multi-edit and coordinated delivery acceptance remain in progress in the [multi-edit plan](./multi-edit.md).
 
 Before measurements preserve both saved recipes and fresh/cached image equality. Quattro profiling found repeated preparation of 187,892 repair records at three stages. Immutable repair preparation is now cached under metadata-derived identities and included in resource accounting. Performance claims still require continuous exposure sweeps, the actual GUI working-set budget, and native app measurements.
 

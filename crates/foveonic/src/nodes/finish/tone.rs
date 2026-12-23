@@ -1,12 +1,27 @@
-//! Prepares a camera-derived color-mode tone table for application in a shader.
+//! Prepares the camera-derived tone table and maps linear RGB through it on the GPU.
 //!
-//! Adapted from Foveonic's color tone generation. This module operates on metadata and curve samples.
+//! Adapted from Foveonic's color tone generation.
 
 use crate::{
+    color_space::ColorSpace,
+    graph::{
+        contract::{
+            Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams, TableSlot,
+            UniformSlot,
+        },
+        SupportRule, Window,
+    },
     nodes::color::color_mode,
     recipe::Key,
+    recipe::NodeParameters,
     source::{MatrixEncoding, Metadata, Result},
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use crate::graph::contract::ScalarParams;
+    crate::gpu::bindings!(finish::tone);
+}
 
 const RECORD_VALUES: usize = 7;
 const LUT_ENTRIES: usize = 65536;
@@ -309,6 +324,57 @@ fn generate_selected(
     let tail = table[last - 1];
     table[last..].fill(tail);
     Ok(table)
+}
+
+#[derive(NodeParameters)]
+pub(crate) struct Tone {
+    pub curve: crate::recipe::Shared<f32>,
+    pub exposure: f32,
+    pub space: ColorSpace,
+}
+
+pub(crate) struct TonePorts {
+    params: UniformSlot<Self, ScalarParams>,
+    curve: TableSlot<Self, f32>,
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, Mapped>,
+}
+
+impl PreparedNode for Tone {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "submit tone"
+    }
+    type Ports = TonePorts;
+    type Output = Image<Mapped>;
+
+    fn describe_ports(&self, builder: &mut Builder<TonePorts>) -> TonePorts {
+        TonePorts {
+            params: builder.uniform(),
+            curve: builder.table_slot("Color-mode tone curve", self.curve.len()),
+            input: builder.input(Linear(self.space), SupportRule::Pointwise, Window::Keeps),
+            output: builder.output("tone.rgb", Mapped(self.space), Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<TonePorts>, ports: TonePorts) -> Result<Image<Mapped>> {
+        debug_assert!(ctx.needed(&ports.output));
+        let source = ctx.read(ports.input);
+        let mut output = ctx.output(ports.output)?;
+        let curve = ctx.bind_shared(ports.curve, &self.curve)?;
+        let params = ctx.upload_uniform(
+            ports.params,
+            &ScalarParams::new(ctx.extent, [self.exposure, 0., 0., 0.]),
+        )?;
+        shader::Main {
+            input_pixels: source.binding(),
+            curve: &curve,
+            params: &params,
+            output_pixels: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

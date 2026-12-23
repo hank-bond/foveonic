@@ -150,7 +150,46 @@ fn sd10_matched_green_filter_is_reduced_before_quadratic_fallback() {
 }
 
 #[test]
+fn repair_keeps_the_record_order_and_origin_after_the_exposure_cutoff() {
+    use crate::graph::contract::NodeIdentity;
+    use crate::source::{Matrix, MatrixEncoding};
+
+    let mut metadata = synthetic_metadata();
+    for (name, values) in [
+        ("KeepImageArea", vec![2., 4., 33., 35.]),
+        ("BadPixels", vec![33., 27., 14.]),
+        ("BPBadness", vec![83., 79., 80.]),
+        ("CaptureShutter", vec![6_000_000.]),
+    ] {
+        metadata.calibration.matrices.insert(
+            name.into(),
+            Matrix {
+                encoding: MatrixEncoding::Int32,
+                representation: "native",
+                dimensions: vec![values.len()],
+                values,
+            },
+        );
+    }
+    // At six seconds the default cutoff is 79. Equality is excluded.
+    let prepared = prepare_signed_repair(&metadata).unwrap();
+    let expected = signed_repair::Defects::new([32, 32], [-2, -4], vec![33, 14]).unwrap();
+    assert_eq!(
+        prepared.node_key("repair.layers"),
+        expected.node_key("repair.layers")
+    );
+    for (origin, records) in [([0, -4], vec![33, 14]), ([-2, -4], vec![14, 33])] {
+        let changed = signed_repair::Defects::new([32, 32], origin, records).unwrap();
+        assert_ne!(
+            prepared.node_key("repair.layers"),
+            changed.node_key("repair.layers")
+        );
+    }
+}
+
+#[test]
 fn despeckle_compares_recorded_exposure_in_microseconds() {
+    use crate::recipe::NodeParameters;
     use crate::source::{Matrix, MatrixEncoding};
     for (model, units) in [
         ("SIGMA SD9", 1.),
@@ -178,7 +217,7 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
             });
             let expected = signed_repair::Despeckle::new([16, 16], old);
             assert!(
-                prepare_despeckle(&metadata).unwrap().key() == expected.key(),
+                prepare_despeckle(&metadata).unwrap().parameter_key() == expected.parameter_key(),
                 "{model} {seconds}"
             );
             // Stage2's recorded request exposure takes precedence over capture metadata.
@@ -187,8 +226,8 @@ fn despeckle_compares_recorded_exposure_in_microseconds() {
                 .properties
                 .insert("EXPTIME".into(), "250000".into());
             assert!(
-                prepare_despeckle(&metadata).unwrap().key()
-                    == signed_repair::Despeckle::new([16, 16], true).key()
+                prepare_despeckle(&metadata).unwrap().parameter_key()
+                    == signed_repair::Despeckle::new([16, 16], true).parameter_key()
             );
         }
     }
@@ -259,11 +298,10 @@ fn disabled_fir_keeps_native_coefficients_and_marks_direct_output() {
         reconstructed.transform.params.matrix
     );
     assert_eq!(direct.transform.tables, reconstructed.transform.tables);
-    assert!(
-        prepare_reconstruction_gain(&metadata, direct.matrix_green_sum, direct.digital_gain)
-            .unwrap()
-            .is_none()
-    );
+    let settings = Settings::new("Sunlight", "Standard");
+    assert!(!super::super::route::Route::new(&metadata, &settings)
+        .restore_gain()
+        .unwrap());
 }
 
 #[test]
@@ -306,6 +344,7 @@ fn monochrome_fallback_builds_rank_one_flash_mixture() {
 
 #[test]
 fn monochrome_chroma_keeps_only_doubled_small_support() {
+    use crate::graph::contract::NodeIdentity;
     use crate::source::{Matrix, MatrixEncoding};
     let metadata = Metadata::synthetic(
         crate::source::ProcessingFamily::Classic,
@@ -338,12 +377,8 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
     assert_eq!(color.len(), 2);
     assert_eq!(mono.len(), 1);
     let expected =
-        chroma::Prepared::new([32, 32], [16.; 3], [0.8; 3], 0, 3, Support::Binomial3).unwrap();
-    assert_eq!(
-        bytemuck::bytes_of(&mono[0].params),
-        bytemuck::bytes_of(&expected.params)
-    );
-    assert_eq!(mono[0].tables, expected.tables);
+        chroma::Tapered::new([32, 32], [16.; 3], [0.8; 3], 0, 3, Support::Binomial3).unwrap();
+    assert_eq!(mono[0].node_key(""), expected.node_key(""));
     let mut recursive_metadata = metadata.clone();
     recursive_metadata
         .calibration
@@ -356,29 +391,21 @@ fn monochrome_chroma_keeps_only_doubled_small_support() {
         let std = f64::from(crate::nodes::sensor::pool::independent_noise_std(scale));
         let mono = prepare_chroma(&metadata, [1.; 3], true, scale).unwrap();
         let expected =
-            chroma::Prepared::new([32, 32], [16. * std; 3], [0.8; 3], 0, 3, Support::Binomial3)
+            chroma::Tapered::new([32, 32], [16. * std; 3], [0.8; 3], 0, 3, Support::Binomial3)
                 .unwrap();
         assert_eq!(
-            mono[0].tables,
-            expected.tables,
+            mono[0].node_key(""),
+            expected.node_key(""),
             "mono amplitude at divisor{}",
             scale.divisor()
         );
-        let recursive = prepare_recursive_chroma(&recursive_metadata, [1.; 3], scale)
-            .unwrap()
-            .unwrap();
-        let expected = chroma::Prepared::new(
-            [32, 32],
-            [(2_f64 / 3.) * 4. * 0.5 * std; 3],
-            [0.8; 3],
-            0,
-            3,
-            Support::Recursive,
-        )
-        .unwrap();
+        let recursive = prepare_recursive_chroma(&recursive_metadata, [1.; 3], scale).unwrap();
+        let expected =
+            chroma::Recursive::new([32, 32], [(2_f64 / 3.) * 4. * 0.5 * std; 3], [0.8; 3], 0, 3)
+                .unwrap();
         assert_eq!(
-            recursive.tables,
-            expected.tables,
+            recursive.node_key(""),
+            expected.node_key(""),
             "recursive amplitude at divisor{}",
             scale.divisor()
         );
@@ -454,4 +481,44 @@ fn adaptive_basis_is_one_entry_per_photo_whatever_the_sharpening() {
         response.evaluate_linear([code / unit; 3])[1]
     });
     assert_eq!(&*basis, expected.as_slice());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn sharpening_reuses_the_prepared_linear_response() {
+    let metadata = std::sync::Arc::new(synthetic_metadata());
+    let engine = crate::render::Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Vivid");
+    settings.sharpen_amount = Some(0.5);
+    let a = appearance::cached_photographic(&engine, &metadata, &settings).unwrap();
+    let before = engine.cached_preparation_bytes();
+    settings.sharpen_amount = Some(1.5);
+    let b = appearance::cached_photographic(&engine, &metadata, &settings).unwrap();
+    assert_eq!(engine.cached_preparation_bytes(), before);
+    assert!(std::sync::Arc::ptr_eq(&a, &b));
+    settings.exposure = 0.3;
+    let c = appearance::cached_photographic(&engine, &metadata, &settings).unwrap();
+    assert_ne!(b.evaluate_linear([0.18; 3]), c.evaluate_linear([0.18; 3]));
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn sd9_fused_response_saturates_finite_sharpening_beyond_q14() {
+    let source = crate::source::Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
+    let mut settings = crate::render::Settings::new("Sunlight", "Standard");
+    settings.reconstruction = Some(Default::default());
+    settings.sharpen_amount = Some(131072.);
+    settings.validate_values().unwrap();
+    settings.validate_for_camera(&source.metadata).unwrap();
+    let engine = crate::render::Engine::test_executor();
+    let result = super::super::compose(
+        &engine,
+        super::super::RecipeInput::Original(&source),
+        &settings,
+        &["final"],
+        &mut crate::profile::Profile::default(),
+        &mut crate::interactive::Execution::default(),
+        false,
+    );
+    result.expect("fused response accepts finite sharpening beyond Q14");
 }

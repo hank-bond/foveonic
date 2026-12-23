@@ -119,15 +119,17 @@ impl Description {
     }
 
     pub fn byte_len(self) -> u64 {
-        u64::from(self.extent[0])
-            * u64::from(self.extent[1])
-            * match self.layout {
-                Layout::Rgb32Float => 12,
-                Layout::Scalar32Float => 4,
-                Layout::Rgba32FloatTexture => 16,
-                Layout::Rgba16FloatTexture => 8,
-                Layout::PackedRgb16 => 8,
-            }
+        self.checked_byte_len().expect("image byte length overflow")
+    }
+
+    pub(crate) fn checked_byte_len(self) -> Option<u64> {
+        let pixels = u64::from(self.extent[0]) * u64::from(self.extent[1]);
+        pixels.checked_mul(match self.layout {
+            Layout::Rgb32Float => 12,
+            Layout::Scalar32Float => 4,
+            Layout::Rgba32FloatTexture => 16,
+            Layout::Rgba16FloatTexture | Layout::PackedRgb16 => 8,
+        })
     }
 }
 
@@ -142,6 +144,8 @@ pub struct View {
     /// it. None for an image that is its own whole.
     pub sampling: Option<Sampling>,
 }
+
+pub(crate) type SamplingUniform = [u32; 12];
 
 /// The whole photograph's sampling, kept by a patch. Each of its samples is
 /// read exactly where the whole image reads it, so the patch equals the same
@@ -207,7 +211,7 @@ impl View {
 
     /// The view kernel's uniform: the whole view's crop, extent, this image's
     /// offset in it and its storage origin.
-    pub(crate) fn sampling_uniform(self) -> [u32; 12] {
+    pub(crate) fn sampling_uniform(self) -> SamplingUniform {
         let Sampling {
             crop,
             extent,

@@ -2,8 +2,11 @@
 
 use super::stage2::Signals;
 use crate::{
-    graph::{Graph, Operation},
-    nodes::finish::{code_crop, image_region},
+    graph::{
+        contract::{CorrectedSensorBlue, Mask, OutputId, Sensor},
+        Graph,
+    },
+    nodes::finish::code_crop,
     source::{Metadata, Result},
 };
 
@@ -11,9 +14,10 @@ use crate::{
 // another 64 for lowest-band filtering. 512 also covers reconstruction,
 // bilateral filtering, signed-detail support, sharpening and final resampling.
 pub(super) const CAMERA_SUPPORT: u32 = 512;
-// Doubled reconstruction reaches six native pixels (blue repair plus the
-// bilateral radius). Residual RGB is pointwise, box passes reach 7 + 3,
-// and the final crop samples at most two more pixels in either direction.
+// Reconstruction needs six pixels and the final crop needs two. The two
+// boxes need up to 7 + 3 pixels and can wrap to the next row at the grid
+// edge. Keep artificial edges outside the visible crop. BoxContrast declares
+// full rows on the supplied grid to cover that wrap.
 pub(super) const BOX_CAMERA_SUPPORT: u32 = 32;
 // Preserve six-level lifting phase and the ordinary 128-pixel padding origin.
 const GRID_ALIGNMENT: u32 = 128;
@@ -51,46 +55,29 @@ impl Prepared {
         graph: &mut Graph,
         metadata: &Metadata,
         signals: &Signals,
-        mask: usize,
-    ) -> Result<(Signals, usize)> {
+        mask: OutputId<Mask>,
+    ) -> Result<(Signals, OutputId<Mask>)> {
         let high = metadata.record.extent.stored;
         let low = high.map(|v| v / 2);
         let rect = self.physical.map(|v| v / 2);
-        let mut extract = |input: usize, prepared, output: &'static str| {
-            // The immediate whole-frame continuation can restart here instead
-            // of repeating calibration, repair and global color preparation.
+        let mut extract = |input, source, rect, output| {
+            // The whole-frame continuation can restart here after global color preparation.
             graph.retain_for_session(input);
-            graph.add(
-                Operation::ImageRegion {
-                    prepared,
-                    data: graph.outputs[input].data,
-                    output,
-                },
-                &[input],
-            )
+            super::super::extract_region(graph, input, source, rect, output)
         };
-        let rgb = || image_region::Prepared::new(low, rect, 3);
-        let filtered = extract(signals.filtered, rgb()?, "region.filtered")?;
-        let calibrated = extract(signals.calibrated, rgb()?, "region.calibrated")?;
-        let processed = extract(signals.processed, rgb()?, "region.processed")?;
-        let blue = extract(
-            signals.blue,
-            image_region::Prepared::new(high, self.physical, 1)?,
-            "region.blue",
-        )?;
-        let mask = extract(
-            mask,
-            image_region::Prepared::byte_mask(low, rect)?,
-            "region.mask",
-        )?;
+        let filtered = extract(signals.filtered.index(), low, rect, "region.filtered")?;
+        let calibrated = extract(signals.calibrated.index(), low, rect, "region.calibrated")?;
+        let processed = extract(signals.processed.index(), low, rect, "region.processed")?;
+        let blue = extract(signals.blue.index(), high, self.physical, "region.blue")?;
+        let mask = extract(mask.index(), low, rect, "region.mask")?;
         Ok((
             Signals {
-                filtered,
-                calibrated,
-                processed,
-                blue,
+                filtered: graph.output_id(filtered, Sensor)?,
+                calibrated: graph.output_id(calibrated, Sensor)?,
+                processed: graph.output_id(processed, Sensor)?,
+                blue: graph.output_id(blue, CorrectedSensorBlue)?,
             },
-            mask,
+            graph.output_id(mask, Mask)?,
         ))
     }
 }

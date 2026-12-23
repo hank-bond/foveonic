@@ -1,9 +1,14 @@
-//! Resolves bounded capture-only GPU timestamps asynchronously on the device's normal polling path.
+//! Resolves GPU timestamps once for native captures and headless reports.
 
-use super::{Gpu, GpuTrace, TracePass};
+use super::{Gpu, GpuTrace};
 use crate::diagnostics::{self as diag, Category, Context, GpuInterval};
+use crate::{
+    platform::sync::{mpsc, Mutex},
+    profile::{GpuTiming, Profile},
+    source::Result,
+};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -22,7 +27,8 @@ pub(super) struct DeviceDiagnostics {
     pub clock: u64,
     submission: AtomicU64,
     query: AtomicU64,
-    pending: AtomicUsize,
+    pending: Arc<AtomicUsize>,
+    readbacks: Mutex<std::collections::HashMap<u64, Readback>>,
 }
 impl Default for DeviceDiagnostics {
     fn default() -> Self {
@@ -30,7 +36,8 @@ impl Default for DeviceDiagnostics {
             clock: NEXT_CLOCK.fetch_add(1, Ordering::Relaxed),
             submission: AtomicU64::new(1),
             query: AtomicU64::new(1),
-            pending: AtomicUsize::new(0),
+            pending: Default::default(),
+            readbacks: Mutex::new(Default::default()),
         }
     }
 }
@@ -42,13 +49,19 @@ impl DeviceDiagnostics {
             0
         }
     }
+    /// Headless requests also need a distinct number for each batch.
+    pub(super) fn dispatch_submission(&self, recorded: u64) -> u64 {
+        if recorded == 0 {
+            self.submission.fetch_add(1, Ordering::Relaxed)
+        } else {
+            recorded
+        }
+    }
+
     // fetch_update remains available on the workspace minimum Rust version.
     #[allow(deprecated)]
-    pub fn capture(self: &Arc<Self>, passes: u32, supported: bool) -> Option<Arc<CaptureTrace>> {
-        if !diag::active_mode().gpu() || passes == 0 {
-            return None;
-        }
-        let capture = diag::capture_id()?;
+    pub(super) fn reserve(&self, passes: u32, supported: bool) -> Option<QueryReservation> {
+        let capture = diag::active_mode().gpu().then(diag::capture_id).flatten();
         let id = self.query.fetch_add(1, Ordering::Relaxed);
         let reason = if !supported {
             Some("timestamps-unsupported")
@@ -66,6 +79,7 @@ impl DeviceDiagnostics {
             None
         };
         if let Some(reason) = reason {
+            let capture = capture?;
             diag::event_in_capture(capture, Category::Gpu, "gpu.query.dropped", |fields| {
                 fields
                     .u64("capture_id", capture)
@@ -76,13 +90,14 @@ impl DeviceDiagnostics {
             });
             return None;
         }
-        let trace = Arc::new(CaptureTrace {
-            state: self.clone(),
+        let trace = QueryReservation {
+            pending: self.pending.clone(),
+            clock: self.clock,
             capture,
             id,
             context: diag::current_context(),
-            complete: AtomicBool::new(false),
-        });
+            complete: false,
+        };
         trace.event("gpu.query.started", |fields| {
             fields.u64("maximum_passes", passes as u64);
         });
@@ -91,25 +106,24 @@ impl DeviceDiagnostics {
     }
 }
 
-pub(super) struct CaptureTrace {
-    state: Arc<DeviceDiagnostics>,
-    capture: u64,
+/// The slot covers both encoding and the asynchronous readback, even with no recorder.
+pub(super) struct QueryReservation {
+    pending: Arc<AtomicUsize>,
+    clock: u64,
+    capture: Option<u64>,
     id: u64,
     context: Option<Context>,
-    complete: AtomicBool,
+    complete: bool,
 }
-impl CaptureTrace {
-    fn current(&self) -> bool {
-        diag::capture_id() == Some(self.capture)
-    }
+impl QueryReservation {
     fn event(&self, name: &str, fields: impl FnOnce(&mut diag::Fields<'_>)) {
-        if self.current() {
+        if let Some(capture) = self.capture {
             diag::with_context(self.context, || {
-                diag::event_in_capture(self.capture, Category::Gpu, name, |values| {
+                diag::event_in_capture(capture, Category::Gpu, name, |values| {
                     values
-                        .u64("capture_id", self.capture)
+                        .u64("capture_id", capture)
                         .u64("query", self.id)
-                        .u64("clock_id", self.state.clock);
+                        .u64("clock_id", self.clock);
                     fields(values);
                 })
             });
@@ -118,101 +132,146 @@ impl CaptureTrace {
     fn pending(&self) {
         self.event("gpu.query.pending", |fields| {
             fields
-                .u64("pending", self.state.pending.load(Ordering::Acquire) as u64)
+                .u64("pending", self.pending.load(Ordering::Acquire) as u64)
                 .u64("limit", MAX_PENDING as u64);
         });
     }
-    pub fn resolved(&self, passes: usize) {
-        if !self.complete.swap(true, Ordering::AcqRel) {
-            self.event("gpu.query.resolved", |fields| {
-                fields.u64("passes", passes as u64);
-            });
-        }
+    fn resolved(&mut self, passes: usize) {
+        self.complete = true;
+        self.event("gpu.query.resolved", |fields| {
+            fields.u64("passes", passes as u64);
+        });
     }
-    pub(super) fn failed(&self, reason: &str) {
-        if !self.complete.swap(true, Ordering::AcqRel) {
-            self.event("gpu.query.failed", |fields| {
-                fields.str("reason", reason);
-            });
-        }
+    pub(super) fn failed(&mut self, reason: &str) {
+        self.complete = true;
+        self.event("gpu.query.failed", |fields| {
+            fields.str("reason", reason);
+        });
     }
 }
-impl Drop for CaptureTrace {
+impl Drop for QueryReservation {
     fn drop(&mut self) {
-        if !self.complete.load(Ordering::Acquire) {
+        if !self.complete {
             self.event("gpu.query.dropped", |fields| {
                 fields.str("reason", "unfinalized");
             });
         }
-        self.state.pending.fetch_sub(1, Ordering::AcqRel);
+        self.pending.fetch_sub(1, Ordering::AcqRel);
         self.pending();
     }
 }
-impl Drop for GpuTrace {
-    fn drop(&mut self) {
-        if let Some(capture) = &self.capture {
-            if self.omitted > 0 {
-                capture.event("gpu.query.dropped", |fields| {
-                    fields
-                        .str("reason", "pass-capacity")
-                        .u64("passes", self.omitted as u64);
-                });
+
+// The device owns the callback. Keep its resources here so dropping the last
+// executor can release them even when nobody polls the device again.
+struct Readback {
+    query: super::TimestampQueries,
+    passes: Vec<GpuTiming>,
+    buffer: wgpu::Buffer,
+    _charges: [super::attribution::Charge; 2],
+    sender: Option<mpsc::Sender<Vec<GpuTiming>>>,
+    period: f64,
+}
+impl Readback {
+    fn finish(mut self, result: std::result::Result<(), wgpu::BufferAsyncError>) {
+        let reservation = &mut self.query.reservation;
+        let passes = &mut self.passes;
+        match result {
+            Ok(()) => {
+                {
+                    let bytes = self
+                        .buffer
+                        .slice(..)
+                        .get_mapped_range()
+                        .expect("mapped timestamps");
+                    for (pass, pair) in passes.iter_mut().zip(bytes.as_chunks::<16>().0) {
+                        let (a, b) = pair.split_at(8);
+                        let start = u64::from_ne_bytes(a.try_into().unwrap());
+                        let end = u64::from_ne_bytes(b.try_into().unwrap());
+                        pass.milliseconds = end
+                            .checked_sub(start)
+                            .map(|ticks| ticks as f64 * self.period / 1_000_000.);
+                        if let Some(capture_id) = reservation.capture {
+                            diag::with_context(reservation.context, || {
+                                diag::gpu_interval(
+                                    pass.kernel,
+                                    &GpuInterval {
+                                        capture_id,
+                                        submission: pass.submission,
+                                        clock_id: pass.clock_id,
+                                        start_tick: start,
+                                        end_tick: end,
+                                        nanoseconds_per_tick: self.period,
+                                    },
+                                    |fields| {
+                                        fields
+                                            .u64("query", reservation.id)
+                                            .u64("dispatch", pass.dispatch as u64)
+                                            .str("stage", pass.stage);
+                                    },
+                                );
+                            });
+                        }
+                    }
+                }
+                self.buffer.unmap();
+                reservation.resolved(passes.len());
             }
-            if self.passes.is_empty() {
-                capture.resolved(0);
-            }
+            Err(error) => reservation.failed(&error.to_string()),
+        }
+        if let Some(sender) = self.sender {
+            let _ = sender.send(self.passes);
         }
     }
 }
 
-fn publish(capture: &CaptureTrace, passes: &[TracePass], ticks: &[u64], period: f64) {
-    for (pass, pair) in passes.iter().zip(ticks.as_chunks::<2>().0) {
-        diag::with_context(pass.context, || {
-            diag::gpu_interval(
-                pass.label,
-                &GpuInterval {
-                    capture_id: capture.capture,
-                    submission: pass.submission,
-                    clock_id: capture.state.clock,
-                    start_tick: pair[0],
-                    end_tick: pair[1],
-                    nanoseconds_per_tick: period,
-                },
-                |fields| {
-                    fields.u64("query", capture.id);
-                },
-            );
+/// Only explicit headless GPU reports wait for the results, in submission order.
+pub(crate) struct PendingTimings(mpsc::Receiver<Vec<GpuTiming>>);
+
+impl PendingTimings {
+    pub(crate) fn collect(self, gpu: &Gpu, profile: &mut Profile) -> Result<()> {
+        if let Ok(timings) = self.0.try_recv() {
+            profile.gpu.extend(timings);
+            return Ok(());
+        }
+        let _wait = diag::scope_with(Category::Gpu, "gpu.wait", |fields| {
+            fields
+                .str("reason", "timestamps")
+                .bool("blocking_poll", false);
         });
-    }
-    capture.resolved(passes.len());
-}
-pub(super) fn publish_trace(trace: &GpuTrace, ticks: &[u64], period: f64) {
-    if let Some(capture) = &trace.capture {
-        publish(capture, &trace.passes, ticks, period);
+        let timings = super::completion::wait(
+            &gpu.device,
+            self.0,
+            &gpu.gate,
+            gpu.tier(),
+            crate::priority::checkpoint_or_cancel,
+        )?;
+        profile.gpu.extend(timings);
+        Ok(())
     }
 }
 
 impl Gpu {
-    /// This resolve/copy submission adds no gate wait or device poll. The map
-    /// callback runs only when the application normally polls this device.
-    pub(crate) fn finish_capture_trace(&self, trace: &GpuTrace) -> crate::source::Result<()> {
-        if trace.finished.replace(true) {
-            return Ok(());
-        }
-        let Some(capture) = trace.capture.as_ref().cloned() else {
-            return Ok(());
-        };
+    /// Resolving a group never polls the device or waits on the foreground gate.
+    pub(super) fn resolve_trace(&self, trace: GpuTrace) -> Option<PendingTimings> {
         if trace.passes.is_empty() {
-            capture.resolved(0);
-            return Ok(());
+            if let Some(mut query) = trace.query {
+                query.reservation.resolved(0);
+            }
+            return None;
         }
-        if !capture.current() {
-            capture.complete.store(true, Ordering::Release);
-            return Ok(());
+        let (sender, receiver) = trace.headless.then(mpsc::channel).unzip();
+        let output = receiver.map(PendingTimings);
+        let Some(mut query) = trace.query else {
+            if let Some(sender) = sender {
+                let _ = sender.send(trace.passes);
+            }
+            return output;
+        };
+        let group = &mut query.reservation;
+        if !trace.headless && group.capture != diag::capture_id() {
+            return None;
         }
-        let query = trace.query.as_ref().unwrap().clone();
-        let passes = trace.passes.clone();
-        let count = passes.len() as u32 * 2;
+        let count = trace.passes.len() as u32 * 2;
         let size = u64::from(count) * super::TIMESTAMP_BYTES;
         let buffer = |label, usage| {
             self.allocate(super::Owner::Profiling, label, size, |device| {
@@ -239,8 +298,11 @@ impl Gpu {
         let ((resolved, resolved_charge), (readback, readback_charge)) = match buffers() {
             Ok(buffers) => buffers,
             Err(error) => {
-                capture.failed(&error.to_string());
-                return Ok(());
+                group.failed(&error.to_string());
+                if let Some(sender) = sender {
+                    let _ = sender.send(trace.passes);
+                }
+                return output;
             }
         };
         let mut encoder = self
@@ -248,52 +310,43 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Capture timestamp resolve"),
             });
-        encoder.resolve_query_set(&query, 0..count, &resolved, 0);
+        encoder.resolve_query_set(&query.set, 0..count, &resolved, 0);
         encoder.copy_buffer_to_buffer(&resolved, 0, &readback, 0, size);
-        {
-            let mut activity = self.activity.lock().expect("GPU activity counter");
-            activity.timestamp_resolves += 1;
-            activity.readbacks += 1;
-            activity.readback_bytes += size;
-            activity.device_copy_bytes += size;
-            activity.allocations += 2;
-        }
+        self.activity
+            .lock()
+            .expect("GPU activity counter")
+            .timestamp_resolves += 1;
         let submission = self.submit_diagnostic(encoder);
-        capture.event("gpu.query.resolve_submitted", |fields| {
+        group.event("gpu.query.resolve_submitted", |fields| {
             fields
                 .u64("submission", submission)
                 .u64("bytes", size)
                 .bool("diagnostic", true);
         });
-        let period = f64::from(self.queue.get_timestamp_period());
-        let callback_buffer = readback.clone();
+        let id = group.id;
+        let pending = Readback {
+            query,
+            passes: trace.passes,
+            buffer: readback.clone(),
+            _charges: [resolved_charge, readback_charge],
+            sender,
+            period: f64::from(self.queue.get_timestamp_period()),
+        };
+        self.diagnostics
+            .readbacks
+            .lock()
+            .unwrap()
+            .insert(id, pending);
+        let device = Arc::downgrade(&self.diagnostics);
         readback
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
-                let _query = query;
-                let _charges = (resolved_charge, readback_charge);
-                if let Err(error) = result {
-                    capture.failed(&error.to_string());
-                    return;
+                if let Some(device) = device.upgrade() {
+                    let pending = device.readbacks.lock().unwrap().remove(&id).unwrap();
+                    pending.finish(result);
                 }
-                {
-                    let bytes = callback_buffer
-                        .slice(..)
-                        .get_mapped_range()
-                        .expect("mapped");
-                    // Read only tiny timestamp pairs. No image/source data or
-                    // borrowed mapped range escapes this callback.
-                    let ticks: Vec<_> = bytes
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|bytes| u64::from_ne_bytes(*bytes))
-                        .collect();
-                    publish(&capture, &passes, &ticks, period);
-                }
-                callback_buffer.unmap();
             });
-        Ok(())
+        output
     }
 }
 

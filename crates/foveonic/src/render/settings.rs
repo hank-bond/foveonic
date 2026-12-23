@@ -1,5 +1,6 @@
 //! Defines shared photographic settings and validates their values.
 
+pub use super::recipes::merrill::repair::Threshold as RepairThreshold;
 use super::{MerrillBandingControls, Scale};
 pub use crate::color_space::TiffColorSpace;
 pub use crate::nodes::finish::color_editor::Controls as ColorEditorControls;
@@ -9,14 +10,12 @@ pub use crate::nodes::finish::photographic::{
     Controls as PhotographicControls, Method as PhotographicMethod,
     Sharpening as UniversalSharpening,
 };
+pub use crate::nodes::finish::tone::Controls as ToneControls;
 pub use crate::nodes::finish::tone_equalizer::Controls as TonalRanges;
 pub use crate::nodes::finish::white_balance::Controls as WhiteBalanceBias;
 pub use crate::nodes::monochrome::Controls as MonochromeControls;
 pub use crate::nodes::sensor::color_field::{
     Approach as ColorFieldApproach, Controls as ColorFieldControls, HighlightMode,
-};
-pub use crate::nodes::{
-    finish::tone::Controls as ToneControls, sensor::repair::Threshold as RepairThreshold,
 };
 pub use crate::source::AutoExposureCompensation;
 use crate::source::Result;
@@ -162,7 +161,7 @@ pub struct RenderParameters {
     /// The rectangle a patch's own storage covers, on the image the family
     /// cuts patches from: the Merrill image frame, or the Quattro image
     /// already cropped and turned to the camera's orientation. The recipe
-    /// plans it from the patch graph's footprints; None plans it.
+    /// plans it from the patch graph's support rules; None plans it.
     /// Every branch of one patch shares it, so their images align.
     pub patch_storage: Option<[u32; 4]>,
     /// Selected-range color preview.
@@ -284,10 +283,9 @@ impl Settings {
 
     /// Supported camera recipes can process native visible detail with neighboring context.
     pub fn regional_preview_available(&self, metadata: &crate::source::Metadata) -> bool {
-        ((self.crop.is_full() && self.rotation.is_neutral())
-            || self.parameters.output_size.is_none())
+        self.parameters.output_size.is_none()
             && super::recipes::family_recipe_of(metadata)
-                .is_ok_and(|recipe| recipe.regional_available(self, metadata))
+                .is_ok_and(|recipe| recipe.regional_available(metadata))
     }
 
     pub fn adaptive_tone_active(&self) -> bool {
@@ -295,13 +293,6 @@ impl Settings {
             && self.parameters.processing_sections.tone
             && self.photographic.tone_method == PhotographicMethod::Universal
             && self.photographic.base_response.is_adaptive()
-    }
-
-    /// An authored crop must precede resizing, including recipes that bake camera framing.
-    pub(crate) fn processing_output_size(&self) -> Option<[u32; 2]> {
-        (self.crop.is_full() && self.rotation.is_neutral())
-            .then_some(self.parameters.output_size)
-            .flatten()
     }
 
     pub fn dehaze_auto(&self) -> bool {
@@ -338,6 +329,11 @@ impl Settings {
             }
             controls
         }
+    }
+
+    pub(super) fn native_sharpening_enabled(&self) -> bool {
+        self.sharpening_enabled
+            && self.photographic.sharpening.method != PhotographicMethod::Universal
     }
 
     pub fn sharpen_selected(&self) -> bool {
@@ -399,13 +395,15 @@ impl Settings {
     }
 
     fn processing_sharpen_amount(&self) -> Option<f32> {
-        if self.photographic.sharpening.method == PhotographicMethod::Universal {
-            Some(0.)
-        } else if self.sharpening_enabled {
+        if self.native_sharpening_enabled() {
             self.sharpen_amount
         } else {
             Some(0.)
         }
+    }
+
+    pub(crate) fn white_balance_bias_active(&self) -> bool {
+        !self.is_monochrome() && !self.white_balance_bias.is_neutral()
     }
 
     /// Effective Color Editor state, after output-section policy is resolved.

@@ -3,14 +3,21 @@
 use super::color_editor::Adjustment;
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Linear, Out, PreparedNode, Run, UniformSlot},
+        SupportRule::Pointwise,
+        Window::Whole,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::NodeParameters,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
+
+mod shader {
+    use super::{PackedRange as Range, Params};
+    crate::gpu::bindings!(finish::advanced_color);
+}
 
 pub const MAX_RANGES: usize = 30;
 pub const MAX_NAME_CHARS: usize = 64;
@@ -152,7 +159,7 @@ struct PackedRange {
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     shape: [u32; 4],
     normalization: [f32; 4],
     guide_matrix: [[f32; 4]; 3],
@@ -162,10 +169,20 @@ pub(crate) struct Params {
     /// Shared gamut protection flag and linear code white before Exposure.
     protection: [f32; 4],
 }
-impl Params {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        extent: [u32; 2],
+
+#[derive(NodeParameters)]
+pub(crate) struct Prepared {
+    space: ColorSpace,
+    /// Range count and monochrome flag.
+    mode: [u32; 2],
+    normalization: [f32; 4],
+    guide_matrix: [[f32; 4]; 3],
+    ranges: [PackedRange; MAX_RANGES],
+    protection: [f32; 4],
+}
+
+impl Prepared {
+    pub(crate) fn new(
         controls: Controls,
         space: ColorSpace,
         white: f32,
@@ -175,12 +192,8 @@ impl Params {
         preview: Option<usize>,
     ) -> Self {
         Self {
-            shape: [
-                extent[0],
-                extent[1],
-                controls.count.min(MAX_RANGES) as u32,
-                u32::from(mono),
-            ],
+            space,
+            mode: [controls.count.min(MAX_RANGES) as u32, u32::from(mono)],
             normalization: [
                 exposure.exp2() / white,
                 white / exposure.exp2(),
@@ -190,8 +203,6 @@ impl Params {
                     .map_or(-1., |i| i as f32),
             ],
             guide_matrix: super::color_editor::guide_matrix(space),
-            to_srgb: TiffColorSpace::Srgb.transform(space),
-            from_srgb: TiffColorSpace::from(space).transform(ColorSpace::Srgb),
             ranges: controls.ranges.map(|r| PackedRange {
                 selection: [r.hue, r.width, r.saturation[0], r.saturation[1]],
                 adjustment: [
@@ -205,43 +216,62 @@ impl Params {
             protection: [1., white, 0., 0.],
         }
     }
-    pub fn with_clipping_protection(mut self, prevent: bool) -> Self {
+    pub(crate) fn with_clipping_protection(mut self, prevent: bool) -> Self {
         self.protection[0] = u32::from(prevent) as f32;
         self
     }
-    pub fn key(self) -> Key {
-        Key::pod(&self)
-    }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: &ReadGuard,
-    mut params: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if input.size() != bytes || guide.size() != bytes {
-        return Err("Advanced Color Range guide geometry mismatch".into());
+
+pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    pub image: In<Self, Linear>,
+    pub guide: In<Self, Linear>,
+    pub output: Out<Self, Linear>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Linear>;
+
+    fn node_label(&self) -> &'static str {
+        "Advanced Color Range"
     }
-    params.shape[..2].copy_from_slice(&extent);
-    let uniform = gpu.uniform(&params)?;
-    let mut output = gpu.storage("Advanced Color Range", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::AdvancedColor,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-            (3, Read(guide)),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let rgb = Linear(self.space);
+        Ports {
+            params: b.uniform(),
+            image: b.input(rgb, Pointwise, Whole),
+            guide: b.input(rgb, Pointwise, Whole),
+            output: b.output("advanced-color.rgb", rgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let image = ctx.read(ports.image);
+        let guide = ctx.read(ports.guide);
+        let [w, h] = ctx.extent;
+        let [count, mono] = self.mode;
+        let params = Params {
+            shape: [w, h, count, mono],
+            normalization: self.normalization,
+            guide_matrix: self.guide_matrix,
+            to_srgb: TiffColorSpace::Srgb.transform(self.space),
+            from_srgb: TiffColorSpace::from(self.space).transform(ColorSpace::Srgb),
+            ranges: self.ranges,
+            protection: self.protection,
+        };
+        let mut output = ctx.zeroed(ports.output, self.node_label())?;
+        shader::AdvancedColor {
+            src: image.binding(),
+            p: &ctx.upload_uniform(ports.params, &params)?,
+            dst: output.binding(),
+            guide: guide.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

@@ -2,18 +2,40 @@
 
 use super::{
     base_response::{BaseResponse, Tuning},
-    photographic, tone_equalizer,
+    image_region, photographic, tone_equalizer,
 };
+#[cfg(test)]
+use crate::gpu::{Context, ReadGuard};
 use crate::{
     color_space::ColorSpace,
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            AdaptiveToneFit, BrightnessGuide, Builder, Image, In, InitialContents::Zeroed, Linear,
+            Out, PreparedNode, Run, Scratch, Slot, Table, TableSlot, UniformSlot,
+        },
+        StoredRegion,
+        SupportRule::{Global, Halo},
+        Window::Whole,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{NodeParameters, ParameterVisitor, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+mod fit {
+    use super::{
+        tone_equalizer::GuideSampling as BrightnessGuideSampling, Params as Context, Region,
+    };
+    crate::gpu::bindings!(finish::adaptive_tone);
+}
+mod gain {
+    use super::{tone_equalizer::GuideSampling as BrightnessGuideSampling, Params as Context};
+    crate::gpu::bindings!(finish::adaptive_gain);
+}
+mod same_grid {
+    use super::{tone_equalizer::GuideSampling as BrightnessGuideSampling, Params as Context};
+    crate::gpu::bindings!(finish::adaptive_gain_same_grid);
+}
 
 /// Native RGB supports the fine structure probe and half-grid gain interpolation.
 /// The broad probe samples an independently prepared whole-photo guide.
@@ -167,293 +189,436 @@ impl Params {
         ])
     }
 
-    pub(crate) fn key(self) -> Key {
-        Key::pod(&self)
+    #[cfg(test)]
+    pub(crate) fn key(self) -> crate::recipe::Key {
+        crate::recipe::Key::pod(&self)
     }
 }
 
-/// The scene fit's result and working buffers. Only the uploaded tone curve
-/// varies in size.
-pub(crate) fn fit_allocation(curve: usize) -> Option<crate::render::allocation::GpuAllocation> {
-    crate::render::allocation::GpuAllocation::new(
-        FIT_BYTES,
-        crate::render::allocation::uploaded_bytes::<f32>(curve)?.checked_add(
-            SAMPLE_BYTES + HISTOGRAM_BYTES + CANDIDATE_BYTES + REGION_BYTES + 3 * RESPONSE_BYTES,
-        )?,
-    )
-}
-
 /// One fitted response holds three amounts, its score and the neutral score.
-const RESPONSE_BYTES: u64 = 5 * 4;
+const RESPONSE_VALUES: u32 = 5;
+const RESPONSE_BYTES: u64 = RESPONSE_VALUES as u64 * size_of::<f32>() as u64;
 /// The scene fit: selected, shadow-reference and initial global responses.
-const FIT_BYTES: u64 = 3 * RESPONSE_BYTES;
+pub(crate) const FIT_BYTES: u64 = 3 * RESPONSE_BYTES;
 /// The fit samples the whole photo at this many midpoints per axis.
 const ANALYSIS_LATTICE: u32 = 256;
+const SAMPLE_GRID: [u32; 2] = [ANALYSIS_LATTICE; 2];
 /// Sample counts and summed structure for each of 4096 joint bins.
-const HISTOGRAM_BYTES: u64 = 4096 * 2 * 4;
+const HISTOGRAM: [u32; 2] = [4096, 2];
 /// Coarse-lattice and refinement trials. Match `CANDIDATES` and `trial_count()`
 /// in adaptive_tone.wgsl; one workgroup scores each trial.
 const CANDIDATES: u32 = 96;
 const REFINE_TRIALS: u32 = 29;
-const CANDIDATE_BYTES: u64 = CANDIDATES as u64 * 16;
+const SEARCH_STEPS: [f32; 3] = [0., 0.16, 0.06];
 /// Overlapping analysis windows. Match `REGION_COUNT` in adaptive_tone_regions.wgsl.
 const REGION_COUNT: u32 = 1235;
-const REGION_BYTES: u64 = REGION_COUNT as u64 * 64;
-/// Each analysis sample keeps light, base, peak offset and structure.
-const SAMPLE_BYTES: u64 = ANALYSIS_LATTICE as u64 * ANALYSIS_LATTICE as u64 * 16;
 
-pub(crate) struct Samples<'a> {
-    pub rgb: &'a ReadGuard,
-    pub mask: &'a ReadGuard,
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Region {
+    all: [f32; 4],
+    bright: [f32; 4],
+    dark: [f32; 4],
+    support: [f32; 4],
 }
 
-impl Samples<'_> {
-    fn check(&self, geometry: Params) -> Result<()> {
-        let extent = geometry.extent();
-        let step = if geometry.guide.is_mapped() {
-            geometry.guide.cell_step()
-        } else {
-            geometry.sampling[0]
+#[derive(Clone)]
+pub(crate) struct Fit {
+    pub analysis: Params,
+    pub curve: Shared<f32>,
+    pub space: ColorSpace,
+}
+
+type Search = [UniformSlot<FitPorts, Params>; SEARCH_STEPS.len()];
+
+pub(crate) struct FitPorts {
+    params: UniformSlot<Self, Params>,
+    global: Search,
+    natural: Search,
+    strong: Option<Search>,
+    curve: TableSlot<Self, f32>,
+    histogram: Slot<Self, u32>,
+    candidates: Slot<Self, [f32; 4]>,
+    chosen: Slot<Self, f32>,
+    reference: Slot<Self, f32>,
+    regions: Slot<Self, Region>,
+    samples: Slot<Self, [f32; 4]>,
+    pub rgb: In<Self, Linear>,
+    pub guide: In<Self, BrightnessGuide>,
+    pub output: Out<Self, AdaptiveToneFit>,
+}
+
+impl NodeParameters for Fit {
+    fn visit(&self, v: &mut impl ParameterVisitor) {
+        v.scalar(&self.analysis);
+        v.shared(&self.curve);
+    }
+}
+impl PreparedNode for Fit {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = FitPorts;
+    type Output = Image<AdaptiveToneFit>;
+    fn node_label(&self) -> &'static str {
+        "fit whole-photo base response"
+    }
+    fn describe_ports(&self, b: &mut Builder<FitPorts>) -> FitPorts {
+        b.require_extent(self.analysis.extent());
+        let search = |b: &mut Builder<FitPorts>| SEARCH_STEPS.map(|_| b.uniform());
+        let response = Fixed([RESPONSE_VALUES, 1]);
+        FitPorts {
+            params: b.uniform(),
+            global: search(b),
+            natural: search(b),
+            strong: (self.analysis.values[2] > 0.).then(|| search(b)),
+            curve: b.table_slot("adaptive tone parameters", self.curve.len()),
+            histogram: b.plane("adaptive joint histogram", Zeroed, Fixed(HISTOGRAM)),
+            candidates: b.plane("adaptive candidate scores", Zeroed, Fixed([CANDIDATES, 1])),
+            chosen: b.plane("adaptive selected response", Zeroed, response),
+            reference: b.plane("adaptive reference response", Zeroed, response),
+            regions: b.plane(
+                "adaptive region summaries",
+                Zeroed,
+                Fixed([REGION_COUNT, 1]),
+            ),
+            samples: b.plane("adaptive regional samples", Zeroed, Fixed(SAMPLE_GRID)),
+            rgb: b.input(Linear(self.space), Global, Whole),
+            guide: b.input_grid(
+                BrightnessGuide,
+                Fixed(self.analysis.guide_extent()),
+                Global,
+                Whole,
+            ),
+            output: b.output("base-response.fit", AdaptiveToneFit, Inherited),
+        }
+    }
+    fn execute(&self, ctx: &mut Run<FitPorts>, ports: FitPorts) -> Result<Self::Output> {
+        let params = self.analysis;
+        let source_rgb = ctx.read(ports.rgb).binding();
+        let base_mask = ctx.read(ports.guide).binding();
+        let mut buffers = FitBuffers {
+            curve: ctx.bind_shared(ports.curve, &self.curve)?,
+            histogram: ctx.acquire(ports.histogram)?,
+            candidates: ctx.acquire(ports.candidates)?,
+            chosen: ctx.acquire(ports.chosen)?,
+            reference: ctx.acquire(ports.reference)?,
+            regions: ctx.acquire(ports.regions)?,
         };
-        if self.rgb.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12
-            || self.mask.size()
-                != tone_equalizer::guide_storage_bytes(geometry.guide_extent(), step)
-        {
-            return Err("adaptive RGB or compact brightness guide has an unexpected size".into());
+        let mut samples = ctx.acquire(ports.samples)?;
+        let context = &ctx.upload_uniform(ports.params, &params)?;
+        fit::Histogram {
+            source_rgb,
+            base_mask,
+            context,
+            counts: buffers.histogram.write(),
+        }
+        .dispatch_over(ctx.gpu, SAMPLE_GRID);
+        fit::SampleRegions {
+            source_rgb,
+            base_mask,
+            context,
+            samples: samples.write(),
+        }
+        .dispatch_over(ctx.gpu, SAMPLE_GRID);
+        fit::SummarizeRegions {
+            tone_curve: buffers.curve.binding(),
+            context,
+            samples: samples.read(),
+            regions: buffers.regions.write(),
+        }
+        .dispatch_groups(ctx.gpu, [REGION_COUNT, 1]);
+        drop(samples);
+        let natural = Params {
+            values: [params.values[0], params.values[1], 0., params.values[3]],
+            limits: params.natural_limits,
+            ..params
+        };
+        buffers.search(ctx, ports.global, natural, false)?;
+        let mut fitted = ctx.output(ports.output)?;
+        let mut save = |index: u64, response: &Scratch<f32>| {
+            ctx.gpu.copy_ranges(
+                response.buffer(),
+                fitted.write(),
+                [[0, index * RESPONSE_BYTES, RESPONSE_BYTES]],
+            );
+        };
+        // adaptive_common.wgsl reads selected, shadow anchor and initial global response in that order.
+        save(2, &buffers.chosen);
+        buffers.checkpoint(ctx);
+        buffers.search(ctx, ports.natural, natural, true)?;
+        if let Some(strong) = ports.strong {
+            buffers.checkpoint(ctx);
+            buffers.search(ctx, strong, params, true)?;
+        }
+        save(0, &buffers.chosen);
+        save(1, &buffers.reference);
+        Ok(fitted)
+    }
+}
+struct FitBuffers {
+    curve: Table<f32>,
+    histogram: Scratch<u32>,
+    candidates: Scratch<[f32; 4]>,
+    chosen: Scratch<f32>,
+    reference: Scratch<f32>,
+    regions: Scratch<Region>,
+}
+impl FitBuffers {
+    fn checkpoint(&mut self, ctx: &Run<FitPorts>) {
+        self.reference.copy_from(ctx.gpu, self.chosen.read());
+    }
+
+    /// One coarse lattice pass and two refinements, each followed by selection.
+    fn search(
+        &mut self,
+        ctx: &Run<FitPorts>,
+        search: Search,
+        mut params: Params,
+        regional: bool,
+    ) -> Result<()> {
+        params.analysis[3] = f32::from(regional);
+        for (step, slot) in SEARCH_STEPS.into_iter().zip(search) {
+            params.analysis[2] = step;
+            let context = &ctx.upload_uniform(slot, &params)?;
+            let tone_curve = self.curve.binding();
+            let counts = self.histogram.read();
+            let candidates = self.candidates.write();
+            let chosen = self.chosen.read();
+            let reference = self.reference.read();
+            if step > 0. {
+                fit::Refine {
+                    tone_curve,
+                    context,
+                    counts,
+                    candidates,
+                    chosen,
+                    reference,
+                    regions: self.regions.read(),
+                }
+                .dispatch_groups(ctx.gpu, [REFINE_TRIALS, 1]);
+            } else if regional {
+                fit::FitRegions {
+                    tone_curve,
+                    context,
+                    counts,
+                    candidates,
+                    chosen,
+                    reference,
+                    regions: self.regions.read(),
+                }
+                .dispatch_groups(ctx.gpu, [CANDIDATES, 1]);
+            } else {
+                fit::Fit {
+                    tone_curve,
+                    context,
+                    counts,
+                    candidates,
+                    chosen,
+                    reference,
+                }
+                .dispatch_groups(ctx.gpu, [CANDIDATES, 1]);
+            }
+            fit::SelectFit {
+                context,
+                candidates: self.candidates.read(),
+                chosen: self.chosen.write(),
+            }
+            .dispatch_over(ctx.gpu, [1, 1]);
         }
         Ok(())
     }
 }
 
-/// Fit the scene response from whole-photo samples. The result does not
-/// depend on where the response is later applied.
-pub(crate) fn fit_scene(
-    gpu: &Context,
-    analysis: Samples<'_>,
-    curve: &crate::recipe::Shared<f32>,
-    params: Params,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    analysis.check(params)?;
-    let curve = gpu.upload_shared("adaptive tone parameters", curve)?;
-    let mut buffers = FitBuffers {
-        curve,
-        histogram: gpu.storage("adaptive joint histogram", HISTOGRAM_BYTES)?,
-        candidates: gpu.storage("adaptive candidate scores", CANDIDATE_BYTES)?,
-        chosen: gpu.storage("adaptive selected response", RESPONSE_BYTES)?,
-        reference: gpu.storage("adaptive reference response", RESPONSE_BYTES)?,
-        global_reference: gpu.storage("adaptive initial response", RESPONSE_BYTES)?,
-        regions: gpu.storage("adaptive region summaries", REGION_BYTES)?,
-    };
-    let mut samples = gpu.storage("adaptive regional samples", SAMPLE_BYTES)?;
-    let context = gpu.uniform(&params)?;
-    let groups = [ANALYSIS_LATTICE.div_ceil(8); 2];
-    let mut trace = gpu.trace(profile.mode.gpu(), 32);
-    gpu.dispatch(
-        Kernel::AdaptiveToneHistogram,
-        &mut [
-            (0, Read(analysis.rgb)),
-            (1, Read(analysis.mask)),
-            (3, Read(&context)),
-            (4, Write(buffers.histogram.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::AdaptiveToneSampleRegions,
-        &mut [
-            (0, Read(analysis.rgb)),
-            (1, Read(analysis.mask)),
-            (3, Read(&context)),
-            (8, Write(samples.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::AdaptiveToneRegionSummary,
-        &mut [
-            (2, Read(&buffers.curve)),
-            (3, Read(&context)),
-            (8, Read(&samples)),
-            (9, Write(buffers.regions.write())),
-        ],
-        // One workgroup summarizes each region.
-        [REGION_COUNT, 1],
-        &mut trace,
-    );
-    let natural = Params {
-        values: [params.values[0], params.values[1], 0., params.values[3]],
-        limits: params.natural_limits,
-        ..params
-    };
-    search(gpu, &mut buffers, natural, false, &mut trace)?;
-    gpu.copy(
-        &buffers.chosen,
-        buffers.global_reference.write(),
-        RESPONSE_BYTES,
-    );
-    checkpoint(gpu, &mut buffers);
-    search(gpu, &mut buffers, natural, true, &mut trace)?;
-    if params.values[2] > 0. {
-        checkpoint(gpu, &mut buffers);
-        search(gpu, &mut buffers, params, true, &mut trace)?;
-    }
-    gpu.finish_trace(&trace, profile)?;
-    let mut fitted = gpu.storage("adaptive scene fit", FIT_BYTES)?;
-    // This order matches FITTED_SELECTED, FITTED_REFERENCE and FITTED_INITIAL in the shader.
-    for (index, response) in [
-        &buffers.chosen,
-        &buffers.reference,
-        &buffers.global_reference,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        gpu.copy_ranges(
-            response,
-            fitted.write(),
-            [[0, index as u64 * RESPONSE_BYTES, RESPONSE_BYTES]],
-        );
-    }
-    Ok(fitted)
+#[derive(Clone)]
+pub(crate) struct Apply {
+    pub window: image_region::Window,
+    pub params: Params,
+    pub curve: Shared<f32>,
+    pub space: ColorSpace,
 }
 
-/// Apply a fitted scene response as one spatial RGB gain.
+impl Apply {
+    pub(crate) fn prepare_region(&self, bounds: [u32; 4]) -> Result<Option<(Self, StoredRegion)>> {
+        let [w, h] = self.params.extent();
+        let bounds = self.params.aligned_output(bounds)?;
+        if bounds == [0, 0, w, h] {
+            return Ok(None);
+        }
+        let mut node = self.clone();
+        node.window.output = Some(bounds);
+        Ok(Some((
+            node,
+            StoredRegion {
+                bounds,
+                restart_from_inputs: false,
+            },
+        )))
+    }
+}
+pub(crate) struct ApplyPorts {
+    gains: Option<tone_equalizer::Gains<Self>>,
+    curve: TableSlot<Self, f32>,
+    params: UniformSlot<Self, Params>,
+    pub rgb: In<Self, Linear>,
+    pub guide: In<Self, BrightnessGuide>,
+    pub fit: In<Self, AdaptiveToneFit>,
+    pub output: Out<Self, Linear>,
+}
+
+impl NodeParameters for Apply {
+    fn visit(&self, v: &mut impl ParameterVisitor) {
+        v.scalar(&self.params);
+        v.shared(&self.curve);
+        if let Some(bounds) = self.window.output {
+            v.scalar(&bounds);
+        }
+    }
+}
+
+impl PreparedNode for Apply {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = ApplyPorts;
+    type Output = Image<Linear>;
+    fn node_label(&self) -> &'static str {
+        "apply regional base response"
+    }
+    fn describe_ports(&self, b: &mut Builder<ApplyPorts>) -> ApplyPorts {
+        b.require_extent(self.params.extent());
+        let support = Halo {
+            radius: REGIONAL_SUPPORT,
+            alignment: tone_equalizer::GUIDE_SCALE,
+        };
+        ApplyPorts {
+            gains: b.over_grid(|b, grid| {
+                Ok(tone_equalizer::Gains::declare(
+                    b,
+                    grid,
+                    self.params.sampling[1],
+                    self.window.crop(grid)?,
+                    "adaptive HDR gains",
+                ))
+            }),
+            curve: b.table_slot("adaptive tone parameters", self.curve.len()),
+            params: b.uniform(),
+            rgb: b.input(Linear(self.space), support, Whole),
+            guide: b.input_grid(
+                BrightnessGuide,
+                Fixed(self.params.guide_extent()),
+                Global,
+                Whole,
+            ),
+            fit: b.input(AdaptiveToneFit, Global, Whole),
+            output: b.output(
+                "base-response.rgb",
+                Linear(self.space),
+                self.window.geometry(),
+            ),
+        }
+    }
+    fn execute(&self, ctx: &mut Run<ApplyPorts>, ports: ApplyPorts) -> Result<Self::Output> {
+        let gains = ports.gains.ok_or("missing adaptive gain geometry")?;
+        let input = ctx.read(ports.rgb);
+        let source_rgb = input.binding();
+        let base_mask = ctx.read(ports.guide).binding();
+        let fitted = ctx.read(ports.fit).binding();
+        let [w, h] = ctx.extent;
+        let curve = ctx.bind_shared(ports.curve, &self.curve)?;
+        let tone_curve = curve.binding();
+        let step = self.params.sampling[1];
+        let half = gains.half;
+        let mut gain = ctx.acquire(gains.plane)?;
+        let gains_out = gain.write();
+        let context = &ctx.upload_uniform(ports.params, &self.params)?;
+        if self.params.sampling[3] != 0 {
+            same_grid::Main {
+                source_rgb,
+                base_mask,
+                tone_curve,
+                context,
+                fitted,
+                gains_out,
+            }
+            .dispatch_over(ctx.gpu, half);
+        } else {
+            gain::Main {
+                source_rgb,
+                base_mask,
+                tone_curve,
+                context,
+                fitted,
+                gains_out,
+            }
+            .dispatch_over(ctx.gpu, half);
+        }
+        let adjustment = ctx.upload_uniform(
+            gains.adjustment,
+            &tone_equalizer::Adjustment {
+                shape: [w, h, half[0], half[1]],
+                amounts: [0.; 4],
+                luma: [0.; 4],
+                pivot: [self.params.values[1], step as f32, 0., 0.],
+            },
+        )?;
+        tone_equalizer::apply_gain(ctx, input, ports.output, &adjustment, &gain, gains.crop)
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct Samples<'a> {
+    pub rgb: &'a ReadGuard,
+    pub mask: &'a ReadGuard,
+}
+#[cfg(test)]
+pub(crate) fn fit_scene(
+    gpu: &Context,
+    input: Samples<'_>,
+    curve: &Shared<f32>,
+    analysis: Params,
+) -> Result<ReadGuard> {
+    let node = Fit {
+        analysis,
+        curve: curve.clone(),
+        space: ColorSpace::Srgb,
+    };
+    let output = crate::graph::contract::run_for_test_with_grids(
+        gpu.executor(),
+        "AdaptiveToneFit",
+        &node,
+        analysis.extent(),
+        &[
+            (input.rgb, analysis.extent()),
+            (input.mask, analysis.guide_extent()),
+        ],
+        &mut Default::default(),
+    )?;
+    Ok(output.buffer().clone())
+}
+#[cfg(test)]
 pub(crate) fn apply_response(
     gpu: &Context,
     input: Samples<'_>,
-    fitted: &ReadGuard,
-    curve: &crate::recipe::Shared<f32>,
+    fit: &ReadGuard,
+    curve: &Shared<f32>,
     params: Params,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    input.check(params)?;
-    if fitted.size() != FIT_BYTES {
-        return Err("adaptive scene fit has an unexpected size".into());
-    }
-    let Samples { rgb: input, mask } = input;
-    let [width, height, _, _] = params.shape;
-    let curve = gpu.upload_shared("adaptive tone parameters", curve)?;
-    let step = params.sampling[1];
-    let gain_extent = [width.div_ceil(step), height.div_ceil(step)];
-    let mut gain = gpu.output_storage(
-        "adaptive HDR gains",
-        u64::from(gain_extent[0]) * u64::from(gain_extent[1]) * 4,
-    )?;
-    let mut output = gpu.output_storage(
-        "adaptive visible RGB",
-        u64::from(width) * u64::from(height) * 12,
-    )?;
-    let context = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        if params.sampling[3] != 0 {
-            Kernel::AdaptiveToneGainSameGrid
-        } else {
-            Kernel::AdaptiveToneGain
-        },
-        &mut [
-            (0, Read(input)),
-            (1, Read(mask)),
-            (2, Read(&curve)),
-            (3, Read(&context)),
-            (11, Read(fitted)),
-            (7, Write(gain.write())),
+    let node = Apply {
+        window: Default::default(),
+        params,
+        curve: curve.clone(),
+        space: ColorSpace::Srgb,
+    };
+    let output = crate::graph::contract::run_for_test_with_grids(
+        gpu.executor(),
+        "AdaptiveTone",
+        &node,
+        params.extent(),
+        &[
+            (input.rgb, params.extent()),
+            (input.mask, params.guide_extent()),
+            (fit, params.extent()),
         ],
-        [gain_extent[0].div_ceil(8), gain_extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    #[repr(C)]
-    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-    struct Adjustment {
-        shape: [u32; 4],
-        amounts: [f32; 4],
-        luma: [f32; 4],
-        pivot: [f32; 4],
-    }
-    let adjustment = gpu.uniform(&Adjustment {
-        shape: [width, height, gain_extent[0], gain_extent[1]],
-        amounts: [0.; 4],
-        luma: [0.; 4],
-        pivot: [params.values[1], step as f32, 0., 0.],
-    })?;
-    gpu.dispatch(
-        Kernel::ToneEqualizerApply,
-        &mut [
-            (0, Read(input)),
-            (6, Read(&adjustment)),
-            (7, Write(output.write())),
-            (11, Read(&gain)),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
-
-struct FitBuffers {
-    curve: ReadGuard,
-    histogram: ReadGuard,
-    candidates: ReadGuard,
-    chosen: ReadGuard,
-    reference: ReadGuard,
-    global_reference: ReadGuard,
-    regions: ReadGuard,
-}
-fn checkpoint(gpu: &Context, buffers: &mut FitBuffers) {
-    gpu.copy(&buffers.chosen, buffers.reference.write(), RESPONSE_BYTES);
-}
-
-/// One coarse lattice pass and two refinements, each followed by selection.
-fn search(
-    gpu: &Context,
-    buffers: &mut FitBuffers,
-    mut params: Params,
-    regional: bool,
-    trace: &mut crate::gpu::GpuTrace,
-) -> Result<()> {
-    params.analysis[3] = f32::from(regional);
-    for step in [0., 0.16, 0.06] {
-        params.analysis[2] = step;
-        let context = gpu.uniform(&params)?;
-        let mut bindings = vec![
-            (2, Read(&buffers.curve)),
-            (3, Read(&context)),
-            (4, Read(&buffers.histogram)),
-            (5, Write(buffers.candidates.write())),
-            (6, Read(&buffers.chosen)),
-            (10, Read(&buffers.reference)),
-        ];
-        if regional || step > 0. {
-            bindings.push((9, Read(&buffers.regions)));
-        }
-        gpu.dispatch(
-            if step > 0. {
-                Kernel::AdaptiveToneRefine
-            } else if regional {
-                Kernel::AdaptiveToneRegionFit
-            } else {
-                Kernel::AdaptiveToneGlobalFit
-            },
-            &mut bindings,
-            [if step > 0. { REFINE_TRIALS } else { CANDIDATES }, 1],
-            trace,
-        );
-        gpu.dispatch(
-            Kernel::AdaptiveToneSelect,
-            &mut [
-                (3, Read(&context)),
-                (5, Read(&buffers.candidates)),
-                (6, Write(buffers.chosen.write())),
-            ],
-            [1, 1],
-            trace,
-        );
-    }
-    Ok(())
+        &mut Default::default(),
+    )?;
+    Ok(output.buffer().clone())
 }
 
 #[cfg(test)]

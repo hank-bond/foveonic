@@ -45,17 +45,12 @@ fn original_dp_metadata_prepares_all_shared_color_stages() {
         expected
     );
     assert_eq!(
-        prepare(metadata, 1., "Sunlight", "Standard")
+        prepare(metadata, expected, 1., "Sunlight", "Standard")
             .unwrap()
             .extent(),
         expected
     );
-    assert_eq!(
-        super::super::mcc::prepare(metadata, "Standard")
-            .unwrap()
-            .extent(),
-        expected
-    );
+    super::super::mcc::prepare(metadata, "Standard").unwrap();
     prepare_shading(metadata, "Sunlight").unwrap();
 }
 
@@ -65,6 +60,7 @@ fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation()
     let source =
         crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let metadata = &source.metadata;
+    let extent = super::super::calibration::color_extent(metadata).unwrap();
     let recorded = super::super::hlp::recorded_balance(metadata).unwrap();
     let gains = &metadata.lists["WhiteBalanceGains"];
     let mut keys = Vec::new();
@@ -72,7 +68,7 @@ fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation()
         let gain = super::super::calibration::white_balance(metadata, selected).unwrap();
         assert_eq!(gain[1], 1.);
         for mode in super::super::appearance::MODES {
-            let prepared = prepare(metadata, 1., selected, mode).unwrap();
+            let prepared = prepare(metadata, extent, 1., selected, mode).unwrap();
             keys.push(prepared.key());
         }
         let shading = prepare_shading(metadata, selected).unwrap();
@@ -94,7 +90,7 @@ fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation()
     assert!(keys.len() >= 7);
     assert!(keys.windows(2).any(|pair| pair[0] != pair[1]));
     assert!(
-        prepare(metadata, 1., "ColorTemp", "Standard").is_err(),
+        prepare(metadata, extent, 1., "ColorTemp", "Standard").is_err(),
         "temperature editing needs its own preparation"
     );
     assert!(
@@ -122,15 +118,20 @@ fn identity_shading_keeps_rgb_history_and_blue_samples_exact() {
         .test_context()
         .upload("Unchanged shading history", &rgb)
         .unwrap();
-    let output = spatial_color_gain::apply(
-        &gpu.test_context(),
-        &input,
-        &spatial_color_gain::Prepared::new([17, 13], grid(), grid()).unwrap(),
+    let output = crate::graph::contract::run_for_test(
+        &gpu,
+        "SpatialColorGain",
+        &spatial_color_gain::Prepared::new([17, 13], grid(), grid())
+            .unwrap()
+            .named("shading.source-after"),
+        [17, 13],
+        &[&input],
         &mut Default::default(),
     )
     .unwrap();
+    assert!(output.buffer().shares_storage(&input));
     assert_eq!(
-        gpu.readback(&output).unwrap(),
+        gpu.readback(output.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&rgb)
     );
     let blue: Vec<f32> = (0..34 * 26)
@@ -140,15 +141,18 @@ fn identity_shading_keeps_rgb_history_and_blue_samples_exact() {
         .test_context()
         .upload("Unchanged high-resolution blue", &blue)
         .unwrap();
-    let output = cell_gain::apply(
-        &gpu.test_context(),
-        &input,
-        &cell_gain::Prepared::new([34, 26], grid()).unwrap(),
+    let output = crate::graph::contract::run_for_test(
+        &gpu,
+        "CellGain",
+        &std::sync::Arc::new(cell_gain::Prepared::new([34, 26], grid()).unwrap()),
+        [34, 26],
+        &[&input],
         &mut Default::default(),
     )
     .unwrap();
+    assert!(output.buffer().shares_storage(&input));
     assert_eq!(
-        gpu.readback(&output).unwrap(),
+        gpu.readback(output.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&blue)
     );
 }

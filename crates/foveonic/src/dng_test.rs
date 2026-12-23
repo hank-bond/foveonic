@@ -13,12 +13,8 @@ fn export_shader_has_valid_guarded_entry_points_without_hardware() {
         front::wgsl,
         valid::{Capabilities, GlobalUse, ValidationFlags, Validator},
     };
-    let source = format!(
-        "{}\n{}",
-        include_str!("gpu/shaders/sample.wgsl"),
-        include_str!("dng/dng.wgsl")
-    );
-    let module = wgsl::parse_str(&source).unwrap();
+    let source = crate::gpu::shader::dng::encode::CONVERT.shader();
+    let module = wgsl::parse_str(source).unwrap();
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
         .validate(&module)
         .unwrap();

@@ -1,0 +1,7 @@
+# The gate checks this crate with the default lint level set to allow.
+# nodes/mod.rs raises it to deny, so GPU internals can use the underlying methods.
+disallowed-methods = [
+    { path = "foveonic::gpu::context::Context::dispatch", reason = "use a generated shader call" },
+    { path = "foveonic::gpu::context::Context::storage", reason = "request a typed scratch plane or declared output" },
+    { path = "foveonic::gpu::context::Context::output_storage", reason = "request a typed scratch plane or declared output" },
+]

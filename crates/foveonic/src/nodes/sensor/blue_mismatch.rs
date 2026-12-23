@@ -1,31 +1,40 @@
 //! Repairs odd-phase blue runs, counting each column's run from zero.
+
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, UniformSlot},
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::NodeParameters,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::blue_mismatch);
+}
 
 /// Column scans over every second row and column reach five samples (blue_mismatch.wgsl).
-pub(crate) const SUPPORT: u32 = 5;
+const SUPPORT: u32 = 5;
 /// The scans visit every second row and column.
-pub(crate) const PHASE: u32 = 2;
+const PHASE: u32 = 2;
 const MAXIMUM_NEIGHBOR_DEFICIT: f32 = 2000.;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct Params {
+pub(crate) struct Params {
     extent: [u32; 4],
     rectangle: [u32; 4],
     controls: [f32; 4],
 }
-#[derive(Clone, Debug)]
-pub struct Prepared {
-    params: Params,
+
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
 }
-impl Prepared {
+
+impl Params {
     /// Rectangle coordinates are physical samples. Left/top start the selected odd
     /// phase. Right/bottom are exclusive and retain the worker's two-sample step.
     pub(crate) fn new(extent: [u32; 2], rectangle: [u32; 4], threshold: f32) -> Result<Self> {
@@ -48,51 +57,59 @@ impl Prepared {
             return Err("invalid blue mismatch scan geometry".into());
         }
         Ok(Self {
-            params: Params {
-                extent: [w, h, 0, 0],
-                rectangle,
-                controls: [threshold, MAXIMUM_NEIGHBOR_DEFICIT, 0., 0.],
-            },
+            extent: [w, h, 0, 0],
+            rectangle,
+            controls: [threshold, MAXIMUM_NEIGHBOR_DEFICIT, 0., 0.],
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        [self.params.extent[0], self.params.extent[1]]
+}
+
+pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    pub input: In<Self, CorrectedSensorBlue>,
+    pub output: Out<Self, CorrectedSensorBlue>,
+}
+
+impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<CorrectedSensorBlue>;
+
+    fn node_label(&self) -> &'static str {
+        "repair highlight blue mismatch"
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params)
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.extent[0], self.extent[1]]);
+        let support = SupportRule::Halo {
+            radius: SUPPORT,
+            alignment: PHASE,
+        };
+        Ports {
+            params: b.uniform(),
+            input: b.input(CorrectedSensorBlue, support, Window::Whole),
+            output: b.output("blue-mismatch.blue", CorrectedSensorBlue, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let mut output = ctx.output(ports.output)?;
+        ctx.gpu
+            .copy(input.buffer(), output.write(), input.buffer().size());
+        let params = ctx.upload_uniform(ports.params, self)?;
+        // Each invocation scans an entire odd-phase column of the rectangle.
+        let columns = (self.rectangle[2] - self.rectangle[0]).div_ceil(PHASE);
+        shader::BlueMismatch {
+            pixels: input.binding(),
+            p: &params,
+            output: output.binding(),
+        }
+        .dispatch_over(ctx.gpu, [columns, 1]);
+        Ok(output)
     }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    if input.size() != u64::from(w) * u64::from(h) * 4 {
-        return Err("blue mismatch input geometry mismatch".into());
-    }
-    let mut output = gpu.storage("Blue mismatch repair", input.size())?;
-    gpu.copy(input, output.write(), input.size());
-    let params = gpu.uniform(&prepared.params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::BlueMismatch,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&params)),
-            (2, Write(output.write())),
-        ],
-        [
-            ((prepared.params.rectangle[2] - prepared.params.rectangle[0]).div_ceil(2))
-                .div_ceil(64),
-            1,
-        ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
+
 #[cfg(test)]
 #[path = "blue_mismatch_test.rs"]
 mod tests;

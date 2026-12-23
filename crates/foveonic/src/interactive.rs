@@ -2,7 +2,7 @@
 
 use crate::{
     diagnostics::{self, Category},
-    graph::{DataType, Graph},
+    graph::{contract::PreparedNode, DataType, Graph},
     recipe::Key,
     render::{Settings, Value},
     source::Source,
@@ -368,6 +368,24 @@ struct PlannedRecipe {
     sensor_data: HashSet<u64>,
     restart: HashSet<u64>,
 }
+impl PlannedRecipe {
+    fn current_priority(&self, generation: u64) -> Option<(u8, usize)> {
+        self.selected.iter().enumerate().find_map(|(rank, name)| {
+            self.versions
+                .get(name)
+                .filter(|version| version.generation == generation)?;
+            let priority = if self.restart.contains(&generation) {
+                0
+            } else if self.primary.contains(name) {
+                1
+            } else {
+                2
+            };
+            Some((priority, rank))
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
     diagnostic_id: crate::platform::sync::OnceLock<u64>,
@@ -400,13 +418,28 @@ impl Cache {
             .map(|version| version.generation)
     }
 
-    pub(crate) fn trace_checkpoints(&self, graph_id: u64) {
+    fn trace_checkpoints(&self, graph_id: u64, cached: &[bool], needed: &[bool]) {
         diagnostics::event(Category::Cache, "cache.checkpoint.snapshot", |fields| {
             self.diagnostic_source(fields);
-            fields.u64("graph_id", graph_id).str(
-                "entries",
-                &serde_json::to_string(&self.checkpoints()).expect("scalar checkpoint inventory"),
-            );
+            fields
+                .u64("graph_id", graph_id)
+                .u64(
+                    "cached_outputs",
+                    cached.iter().filter(|cached| **cached).count() as u64,
+                )
+                .u64(
+                    "reused_outputs",
+                    needed
+                        .iter()
+                        .zip(cached)
+                        .filter(|(needed, cached)| **needed && **cached)
+                        .count() as u64,
+                )
+                .str(
+                    "entries",
+                    &serde_json::to_string(&self.checkpoints())
+                        .expect("scalar checkpoint inventory"),
+                );
         });
     }
 
@@ -474,7 +507,7 @@ impl Cache {
                         || self.planned.restart.contains(&generation),
                     sensor_data: self.sensor_data.contains(&generation)
                         || self.planned.sensor_data.contains(&generation),
-                    priority: self.current_priority(generation),
+                    priority: self.planned.current_priority(generation),
                     used_frame: entry.used,
                 }
             })
@@ -563,7 +596,7 @@ impl Cache {
                 .u64("allocation_generation", allocation.1)
                 .bool(
                     "selected",
-                    self.current_priority(version.generation).is_some(),
+                    self.planned.current_priority(version.generation).is_some(),
                 )
                 .bool(
                     "sensor_dependency",
@@ -704,8 +737,8 @@ impl Cache {
         let previous = std::mem::take(&mut self.planned.versions);
         let mut dirty = vec![false; graph.outputs.len()];
         for (id, output) in graph.outputs.iter().enumerate() {
-            let parents: Vec<_> = output
-                .dependencies
+            let parents: Vec<_> = graph
+                .dependencies(id)
                 .iter()
                 .map(|input| self.planned.versions[&graph.outputs[*input].cache_name()].clone())
                 .collect();
@@ -721,9 +754,9 @@ impl Cache {
     /// Probe an exact retained output without changing planning state or use order.
     fn contains_output(&self, graph: &Graph, target: usize) -> bool {
         let mut versions: Vec<Option<Arc<Version>>> = Vec::with_capacity(target + 1);
-        for (id, output) in graph.outputs[..=target].iter().enumerate() {
-            let parents: Option<Vec<_>> = output
-                .dependencies
+        for id in 0..=target {
+            let parents: Option<Vec<_>> = graph
+                .dependencies(id)
                 .iter()
                 .map(|&input| versions[input].clone())
                 .collect();
@@ -746,15 +779,12 @@ impl Cache {
 
     /// Build frontiers from exact changed dependencies. Retained results from another
     /// root, scale or scope may satisfy them only when their complete identity matches.
-    fn plan(&mut self, graph: &Graph, targets: &[usize]) -> crate::source::Result<Vec<usize>> {
-        self.plan_for(graph, targets, false)
-    }
     fn plan_for(
         &mut self,
         graph: &Graph,
         targets: &[usize],
         preparing: bool,
-    ) -> crate::source::Result<Vec<usize>> {
+    ) -> crate::source::Result<()> {
         self.frame += 1;
         let required = graph.required(targets)?;
         let initial = self.planned.versions.is_empty();
@@ -764,21 +794,25 @@ impl Cache {
             .zip(&dirty)
             .any(|(required, dirty)| *required && *dirty);
         if initial {
-            let node = graph
+            let pivot = graph
                 .nodes
                 .iter()
-                .find(|node| {
-                    matches!(
-                        node.operation,
-                        crate::graph::Operation::Texture { .. }
-                            | crate::graph::Operation::BlueGuidedReconstruct(_)
-                    ) && required[node.outputs[0]]
+                .position(|node| match &node.operation {
+                    crate::graph::Operation::Texture(p) => {
+                        required[node.outputs[p.handles().layers.slot()]]
+                    }
+                    crate::graph::Operation::BlueGuidedReconstruct(p) => {
+                        required[node.outputs[p.handles().rgb.slot()]]
+                    }
+                    _ => false,
                 })
-                .unwrap_or(&graph.nodes[graph.outputs[targets[0]].producer]);
-            let pivot = graph.outputs[node.outputs[0]].producer;
+                .unwrap_or(graph.outputs[targets[0]].producer);
             for (id, output) in graph.outputs.iter().enumerate() {
                 dirty[id] = output.producer == pivot
-                    || output.dependencies.iter().any(|input| dirty[*input]);
+                    || graph.nodes[output.producer]
+                        .inputs
+                        .iter()
+                        .any(|input| dirty[*input]);
             }
         }
         let finishing: Vec<_> = graph
@@ -787,12 +821,12 @@ impl Cache {
             .filter(|node| {
                 matches!(
                     node.operation,
-                    crate::graph::Operation::Tone { .. }
-                        | crate::graph::Operation::TonalRanges { .. }
+                    crate::graph::Operation::Tone(_)
+                        | crate::graph::Operation::TonalRanges(_)
                         | crate::graph::Operation::SignedPhotographic(_)
                         | crate::graph::Operation::LinearSignedResponse(_)
-                        | crate::graph::Operation::LinearCodeResponse { .. }
-                        | crate::graph::Operation::CodeResponse { .. }
+                        | crate::graph::Operation::LinearCodeResponse(_)
+                        | crate::graph::Operation::CodeResponse(_)
                 ) && required[node.outputs[0]]
             })
             .flat_map(|node| {
@@ -809,7 +843,7 @@ impl Cache {
                 .enumerate()
                 .filter(|(id, _)| required[*id] && dirty[*id])
             {
-                for &input in &output.dependencies {
+                for &input in &graph.nodes[output.producer].inputs {
                     let name = graph.outputs[input].cache_name();
                     if !dirty[input] && required[input] && !frontier.contains(&name) {
                         frontier.push(name);
@@ -873,25 +907,6 @@ impl Cache {
                 .position(|id| graph.outputs[*id].cache_name() == *name)
                 .unwrap_or(usize::MAX)
         });
-        let cached: Vec<_> = graph
-            .outputs
-            .iter()
-            .map(|output| self.get(&output.cache_name()).is_some())
-            .collect();
-        let needed = graph.required_until(targets, &cached)?;
-        for (id, output) in graph.outputs.iter().enumerate() {
-            if !needed[id] || !cached[id] {
-                continue;
-            }
-            let generation = self.planned.versions[&output.cache_name()].generation;
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|entry| entry.version.generation == generation)
-            {
-                entry.used = self.frame;
-            }
-        }
         diagnostics::event(Category::Cache, "cache.checkpoint.plan", |fields| {
             self.diagnostic_source(fields);
             fields
@@ -900,18 +915,6 @@ impl Cache {
                 .bool("preparing", preparing)
                 .u64("outputs", graph.outputs.len() as u64)
                 .u64("targets", targets.len() as u64)
-                .u64(
-                    "cached_outputs",
-                    cached.iter().filter(|cached| **cached).count() as u64,
-                )
-                .u64(
-                    "reused_outputs",
-                    needed
-                        .iter()
-                        .zip(&cached)
-                        .filter(|(needed, cached)| **needed && **cached)
-                        .count() as u64,
-                )
                 .u64("selected_inputs", self.planned.selected.len() as u64)
                 .u64(
                     "missing_selected_inputs",
@@ -942,33 +945,23 @@ impl Cache {
                         .count() as u64,
                 );
         });
-        Ok(graph
-            .outputs
-            .iter()
-            .enumerate()
-            .filter_map(|(id, output)| {
-                (needed[id] && self.planned.selected.contains(&output.cache_name())).then_some(id)
-            })
-            .collect())
+        Ok(())
     }
-    fn get(&self, name: &str) -> Option<Value> {
+
+    fn entry_index(&self, name: &str) -> Option<usize> {
         let generation = self.planned.versions.get(name)?.generation;
         self.entries
             .iter()
-            .find(|entry| entry.version.generation == generation)
-            .map(|entry| entry.value.clone())
+            .position(|entry| entry.version.generation == generation)
     }
+
+    fn get(&self, name: &str) -> Option<&Value> {
+        Some(&self.entries[self.entry_index(name)?].value)
+    }
+
     /// Store a selected output. The working set trims retained outputs against the
     /// memory target after the render, through one ordering for every photo.
-    fn put(&mut self, name: &str, value: &Value) {
-        if !self
-            .planned
-            .selected
-            .iter()
-            .any(|selected| selected == name)
-        {
-            return;
-        }
+    fn put(&mut self, name: &str, value: Value) {
         let version = self.planned.versions[name].clone();
         if let Some(entry) = self
             .entries
@@ -989,7 +982,7 @@ impl Cache {
         }
         self.entries.push(Entry {
             version,
-            value: value.clone(),
+            value,
             used: self.frame,
         });
         let entry = self.entries.last().unwrap();
@@ -1001,32 +994,35 @@ impl Cache {
             entry.value.buffer.identity(),
         );
     }
-    fn current_priority(&self, generation: u64) -> Option<(u8, usize)> {
-        self.planned
-            .selected
-            .iter()
-            .enumerate()
-            .find_map(|(rank, name)| {
-                self.planned
-                    .versions
-                    .get(name)
-                    .filter(|version| version.generation == generation)?;
-                let priority = if self.planned.restart.contains(&generation) {
-                    0
-                } else if self.planned.primary.contains(name) {
-                    1
-                } else {
-                    2
-                };
-                Some((priority, rank))
-            })
+
+    pub(crate) fn retain_outputs(&mut self, siblings: impl Iterator<Item = (String, Value)>) {
+        let first = self.entries.len();
+        for (name, value) in siblings {
+            self.put(&name, value);
+        }
+        // Eviction breaks ties by insertion order. Keep siblings in plan order.
+        self.entries[first..]
+            .sort_unstable_by_key(|entry| self.planned.current_priority(entry.version.generation));
     }
+
     fn prune_identities(&mut self) {
         self.identities.retain(|_, bucket| {
             bucket.retain(|identity| identity.strong_count() != 0);
             !bucket.is_empty()
         });
     }
+    pub(crate) fn finish_render<T>(
+        &mut self,
+        result: &crate::source::Result<T>,
+        detail: bool,
+        edit_use: Option<u64>,
+    ) {
+        if result.is_ok() {
+            self.commit(detail, edit_use);
+        }
+        self.prune_identities();
+    }
+
     /// Commit the immutable inputs of a completed recipe. An unsuccessful
     /// request must not make the previous valid recipe's inputs expendable.
     /// `detail` is whether the recipe rendered a detail patch. Every version
@@ -1034,7 +1030,7 @@ impl Cache {
     /// a stage in one version and earlier values of a control are never kept.
     /// Only a render that counts as an edit records the stages its image
     /// restarts from, so a Before image cannot displace the current edit's.
-    pub(crate) fn commit(&mut self, detail: bool, edit_use: Option<u64>) {
+    fn commit(&mut self, detail: bool, edit_use: Option<u64>) {
         self.sensor_data.clone_from(&self.planned.sensor_data);
         let planned = self.planned.versions.values();
         let mut produced = Produced {
@@ -1053,8 +1049,7 @@ impl Cache {
         self.release_unproduced();
     }
     /// Release every version no image produced and no sensor data holds.
-    /// After GPU work failed this drops what it wrote, which never ran.
-    pub(crate) fn release_unproduced(&mut self) {
+    fn release_unproduced(&mut self) {
         for index in (0..self.entries.len()).rev() {
             let generation = self.entries[index].version.generation;
             if !self.sensor_data.contains(&generation)
@@ -1066,7 +1061,6 @@ impl Cache {
                 self.remove_entry(index, "superseded-version");
             }
         }
-        self.prune_identities();
     }
     fn optional(&self) -> impl Iterator<Item = (usize, &Entry)> {
         self.entries.iter().enumerate().filter(|(_, entry)| {
@@ -1081,6 +1075,7 @@ impl Cache {
             .map(|(_, entry)| entry.value.buffer.capacity())
             .sum()
     }
+    #[cfg(test)]
     /// What the optional versions other than the finishing input hold.
     pub(crate) fn optional_bytes_besides_finishing_input(&self) -> u64 {
         self.optional()
@@ -1108,8 +1103,8 @@ impl Cache {
     /// useful and least recently used. Sensor data is never removed, so
     /// pressure cannot silently turn a photo into a source miss.
     /// The finishing input goes only when `finishing_input` allows it.
-    /// Returns an upper bound of the bytes it freed, or None when nothing was optional.
-    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> Option<u64> {
+    /// Returns None if no matching version remains.
+    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> Option<()> {
         let candidate = self
             .optional()
             .filter(|(_, entry)| {
@@ -1117,25 +1112,17 @@ impl Cache {
             })
             .max_by_key(|(_, entry)| {
                 (
-                    self.current_priority(entry.version.generation)
+                    self.planned
+                        .current_priority(entry.version.generation)
                         .unwrap_or((u8::MAX, usize::MAX)),
                     std::cmp::Reverse(entry.used),
                 )
             })
             .map(|(index, _)| index);
         let index = candidate?;
-        let freed = self.removal_bound(index);
         self.remove_entry(index, "optional-version");
         self.prune_identities();
-        Some(freed)
-    }
-    /// What removing an entry can free: its storage and the storage's own
-    /// bookkeeping, and at most every recipe and bookkeeping byte this cache holds.
-    fn removal_bound(&self, index: usize) -> u64 {
-        let mut retained = crate::recipe::RetainedBytes::default();
-        let keys = self.account_keys(&mut retained);
-        let buffer = &self.entries[index].value.buffer;
-        buffer.capacity() + (buffer.owned_cpu_bytes() + keys + retained.bytes()) as u64
+        Some(())
     }
     fn restart_input(&self) -> Option<usize> {
         self.entries.iter().position(|entry| {
@@ -1147,37 +1134,41 @@ impl Cache {
     pub(crate) fn restart_use(&self) -> Option<u64> {
         self.restart_input().map(|_| self.restart_use)
     }
-    /// Returns an upper bound of the bytes it freed, or None when no restart input is held.
-    pub(crate) fn drop_restart_input(&mut self) -> Option<u64> {
+    /// Returns None if no restart input remains.
+    pub(crate) fn drop_restart_input(&mut self) -> Option<()> {
         let index = self.restart_input()?;
-        let freed = self.removal_bound(index);
         let generation = self.entries[index].version.generation;
         self.remove_entry(index, "shared-restart-recency");
         for image in self.produced.values_mut() {
             image.restart.remove(&generation);
         }
         self.prune_identities();
-        Some(freed)
+        Some(())
     }
-    pub(crate) fn finish(&mut self) {
-        self.prune_identities();
-    }
-    /// Preparation admits only declared sensor data. A refresh preserves older valid optional
-    /// inputs, while the initial empty owner carries no speculative native frames.
-    pub(crate) fn finish_sensor_data(&mut self) -> bool {
-        let required = std::mem::take(&mut self.planned.sensor_data);
-        self.planned = PlannedRecipe::default();
-        self.finish();
-        let retained = required.iter().all(|generation| {
-            self.entries
-                .iter()
-                .any(|entry| entry.version.generation == *generation)
-        });
+    /// Sensor preparation has its own plan. Until it succeeds, the last
+    /// edit still determines which inputs ordinary trimming may evict.
+    pub(crate) fn prepare_sensor_data(
+        &mut self,
+        prepare: impl FnOnce(&mut Self) -> crate::source::Result<()>,
+    ) -> crate::source::Result<bool> {
+        let previous = std::mem::take(&mut self.planned);
+        let result = prepare(self);
+        let required = std::mem::take(&mut self.planned).sensor_data;
+        let retained = result.is_ok()
+            && required.iter().all(|generation| {
+                self.entries
+                    .iter()
+                    .any(|entry| entry.version.generation == *generation)
+            });
         if retained {
             self.sensor_data = required;
             self.produced.clear();
+            drop(previous);
+        } else {
+            self.planned = previous;
         }
-        retained
+        self.prune_identities();
+        result.map(|()| retained)
     }
 }
 
@@ -1191,6 +1182,23 @@ impl std::fmt::Display for Superseded {
 impl std::error::Error for Superseded {}
 #[cfg(test)]
 impl Cache {
+    fn plan(&mut self, graph: &Graph, targets: &[usize]) -> crate::source::Result<Vec<usize>> {
+        Ok(self.plan_inputs(graph, targets)?.checkpoints)
+    }
+
+    fn plan_inputs(
+        &mut self,
+        graph: &Graph,
+        targets: &[usize],
+    ) -> crate::source::Result<GraphInputs> {
+        let mut execution = Execution {
+            cache: Some(self),
+            ..Default::default()
+        };
+        execution.plan(graph, targets)?;
+        execution.bind(graph, targets, None)
+    }
+
     /// A cache that holds `values` for these outputs of `graph`, so a test can
     /// run an operation on inputs it chose.
     pub(crate) fn holding(graph: &Graph, values: Vec<(usize, Value)>) -> Self {
@@ -1216,11 +1224,18 @@ impl Cache {
     }
 }
 
+/// One traversal's dependency cut. Only demanded hits own a buffer handle.
+pub(crate) struct GraphInputs {
+    pub values: Vec<Option<Value>>,
+    pub cached: Vec<bool>,
+    pub needed: Vec<bool>,
+    pub checkpoints: Vec<usize>,
+}
+
 #[derive(Default)]
 pub(crate) struct Execution<'a> {
     pub cache: Option<&'a mut Cache>,
     pub cancel: Option<&'a dyn Fn() -> bool>,
-    pub checkpoints: Vec<usize>,
     pub progress: Option<&'a dyn Fn(crate::render::RenderProgress)>,
 }
 impl Execution<'_> {
@@ -1233,7 +1248,7 @@ impl Execution<'_> {
     }
     pub fn plan(&mut self, graph: &Graph, targets: &[usize]) -> crate::source::Result<()> {
         if let Some(cache) = &mut self.cache {
-            self.checkpoints = cache.plan(graph, targets)?;
+            cache.plan_for(graph, targets, false)?;
         }
         Ok(())
     }
@@ -1243,7 +1258,7 @@ impl Execution<'_> {
         targets: &[usize],
     ) -> crate::source::Result<()> {
         if let Some(cache) = &mut self.cache {
-            self.checkpoints = cache.plan_for(graph, targets, true)?;
+            cache.plan_for(graph, targets, true)?;
         }
         Ok(())
     }
@@ -1252,19 +1267,63 @@ impl Execution<'_> {
             .as_ref()
             .is_some_and(|cache| cache.contains_output(graph, output))
     }
-    pub fn seed(&self, name: &str) -> Option<Value> {
+    pub fn cached(&self, name: &str) -> Option<&Value> {
         self.cache.as_ref()?.get(name)
     }
-    pub fn store(&mut self, name: &str, value: &Value) {
-        if let Some(cache) = &mut self.cache {
-            cache.put(name, value);
+
+    pub fn bind(
+        &mut self,
+        graph: &Graph,
+        targets: &[usize],
+        graph_id: Option<u64>,
+    ) -> crate::source::Result<GraphInputs> {
+        let mut cached = vec![false; graph.outputs.len()];
+        let mut hits = Vec::new();
+        let mut checkpoints = Vec::new();
+        if let Some(cache) = self.cache.as_deref() {
+            for (id, output) in graph.outputs.iter().enumerate() {
+                let name = output.cache_name();
+                if cache.planned.selected.contains(&name) {
+                    checkpoints.push(id);
+                }
+                if let Some(index) = cache.entry_index(&name) {
+                    cached[id] = true;
+                    hits.push((id, index));
+                }
+            }
         }
+        let needed = graph.required_until(targets, &cached)?;
+        // A preference must never cause work behind an already cached result.
+        checkpoints.retain(|&id| needed[id]);
+        let mut values = vec![None; graph.outputs.len()];
+        if let Some(cache) = self.cache.as_deref_mut() {
+            for (id, index) in hits {
+                if needed[id] {
+                    let entry = &mut cache.entries[index];
+                    entry.used = cache.frame;
+                    values[id] = Some(entry.value.clone());
+                }
+            }
+            if let Some(id) = graph_id {
+                cache.trace_checkpoints(id, &cached, &needed);
+            }
+        }
+        Ok(GraphInputs {
+            values,
+            cached,
+            needed,
+            checkpoints,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        graph::contract::FilteredTiles,
+        nodes::color::reconstruction::{Column, NoiseBase, Ratio, Stitch},
+    };
     #[test]
     fn diagnostic_identity_is_lazy_and_follows_cache_replacement() {
         let mut first = Cache::default();
@@ -1353,7 +1412,7 @@ mod tests {
         else {
             panic!("base node")
         };
-        params.filter[0] += 0.1;
+        params.0.filtering[0] += 0.1;
         assert!(!cache.contains_output(&changed_parent, root));
         cache.bind_source(&crate::source::SourceOrigin::default());
         assert!(
@@ -1367,7 +1426,9 @@ mod tests {
         let mut cache = Cache::default();
         let build = |left| {
             let mut graph = Graph::default();
-            let root = graph.add(crate::graph::Operation::Source, &[]).unwrap();
+            let root = graph
+                .add(crate::graph::boundary::Source.into(), &[])
+                .unwrap();
             graph.set_view(
                 root,
                 crate::image::View {
@@ -1400,37 +1461,45 @@ mod tests {
         let mut graph = Graph::default();
         let input = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CalibratedLayers,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
-        let base = graph.add(O::NoiseBase(p), &[input]).unwrap();
-        let raw = graph
-            .add(
-                O::Column {
+        let noise = graph
+            .connect(NoiseBase(p), "", |ports| Ok([ports.input.from(input)]))
+            .unwrap();
+        let base = noise.id(&noise.ports.tiles).unwrap();
+        let seed = noise.id(&noise.ports.seed).unwrap();
+        let column = graph
+            .connect(
+                Column {
                     params: p,
                     enabled: true,
                 },
-                &[input],
+                "",
+                |ports| Ok([ports.input.from(input)]),
             )
             .unwrap();
-        let ratio = graph.add(O::Ratio(p), &[raw, base]).unwrap();
-        let prepared =
-            crate::nodes::color::pattern::Prepared::new([64, 64, 1, 0], [0.; 4]).unwrap();
+        let raw = column.id(&column.ports.tiles).unwrap();
+        let ratio = graph
+            .connect(Ratio(p), "", |ports| {
+                Ok([ports.conditioned.bind(raw), ports.base.bind(base)])
+            })
+            .unwrap();
+        let ratio = ratio.id(&ratio.ports.tiles).unwrap();
+        let prepared = crate::nodes::color::pattern::Prepared::new(p, 0, [0.; 4]).unwrap();
         let pattern = graph
-            .add(
-                O::Pattern {
-                    params: p,
-                    prepared,
-                },
-                &[ratio, base + 3],
-            )
+            .connect(prepared, "", |ports| {
+                Ok([ports.original.bind(ratio), ports.seed.bind(seed)])
+            })
             .unwrap();
+        let pattern = pattern.id(&pattern.ports.tiles).unwrap().index();
         let detail = graph
             .add(
-                O::Texture {
+                O::Texture(crate::nodes::color::texture::Restore {
                     params: p,
                     prepared: crate::nodes::color::texture::Prepared::new(
                         crate::noise::Controls {
@@ -1444,8 +1513,8 @@ mod tests {
                         Default::default(),
                     )
                     .unwrap(),
-                },
-                &[raw, base, pattern],
+                }),
+                &[raw.index(), base.index(), pattern],
             )
             .unwrap();
         (graph, detail)
@@ -1472,20 +1541,21 @@ mod tests {
         let space = crate::color_space::ColorSpace::Srgb;
         let finishing_input = graph
             .add_scoped(
-                crate::graph::Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::LinearRgb(space),
-                },
+                }
+                .into(),
                 &[],
                 "finishing",
             )
             .unwrap();
         let finishing = graph
             .add(
-                crate::graph::Operation::Tone {
+                crate::graph::Operation::Tone(crate::nodes::finish::tone::Tone {
                     curve: vec![0., 1.].into(),
                     exposure: 1.,
                     space,
-                },
+                }),
                 &[finishing_input],
             )
             .unwrap();
@@ -1504,8 +1574,9 @@ mod tests {
             .contains(&cache.planned.versions[&finishing_name].generation));
         let restart = *cache.planned.restart.iter().next().unwrap();
         assert!(
-            cache.current_priority(restart).unwrap()
+            cache.planned.current_priority(restart).unwrap()
                 < cache
+                    .planned
                     .current_priority(cache.planned.versions[&finishing_name].generation)
                     .unwrap()
         );
@@ -1514,7 +1585,9 @@ mod tests {
         let completed = cache.produced[&WHOLE_EDIT].restart.clone();
         // Planning another root does not commit an interrupted request's cut.
         let mut other = Graph::default();
-        let other_root = other.add(crate::graph::Operation::Source, &[]).unwrap();
+        let other_root = other
+            .add(crate::graph::boundary::Source.into(), &[])
+            .unwrap();
         cache.plan(&other, &[other_root]).unwrap();
         assert!(cache.planned.restart.is_empty());
         assert_eq!(cache.produced[&WHOLE_EDIT].restart, completed);
@@ -1539,7 +1612,7 @@ mod tests {
             view: None,
         };
         for id in checkpoints {
-            cache.put(&graph.outputs[id].cache_name(), &value);
+            cache.put(&graph.outputs[id].cache_name(), value.clone());
         }
         cache.commit(false, Some(1));
         let identities = cache.planned.versions.len();
@@ -1611,7 +1684,7 @@ mod tests {
         let crate::graph::Operation::NoiseBase(params) = &mut changed.nodes[1].operation else {
             panic!("expected noise base");
         };
-        params.reduction[0] = 0.25;
+        params.0.reduction[0] = 0.25;
         cache.plan(&changed, &[root]).unwrap();
         let new_input = cache.planned.versions["noise.tiles"].generation;
         assert_ne!(new_input, input);
@@ -1628,45 +1701,52 @@ mod tests {
         use bytemuck::Zeroable;
         let (mut graph, detail) = graph_for_detail(1.);
         let detail_node = graph.outputs[detail].producer;
-        let O::Texture { params, .. } = graph.nodes[detail_node].operation else {
+        let O::Texture(crate::nodes::color::texture::Restore { params, .. }) =
+            graph.nodes[detail_node].operation
+        else {
             unreachable!()
         };
-        let layers = graph.add(O::StitchLayers { params }, &[detail]).unwrap();
+        let layers = graph
+            .add(
+                O::StitchLayers(Stitch::new(params, FilteredTiles, "reconstruction.layers")),
+                &[detail],
+            )
+            .unwrap();
         let rgb = graph
             .add(
-                O::Color {
+                O::Color(crate::nodes::color::matrix::Prepared {
                     params: crate::nodes::sensor::calibration::ColorParams::zeroed(),
                     rectangle: None,
                     space: C::Srgb,
-                },
+                }),
                 &[layers],
             )
             .unwrap();
         let signal = graph
             .add(
-                O::SharpSignal {
+                O::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                     space: C::Srgb,
                     scale: 1.,
-                },
+                }),
                 &[rgb],
             )
             .unwrap();
         let sharpened = graph
             .add(
-                O::Sharpen {
+                O::Sharpen(crate::nodes::finish::sharpen::Color {
                     amount: 0.75,
                     space: C::Srgb,
-                },
+                }),
                 &[rgb, signal],
             )
             .unwrap();
         let final_id = graph
             .add(
-                O::Tone {
+                O::Tone(crate::nodes::finish::tone::Tone {
                     curve: vec![0., 1.].into(),
                     exposure: 0.,
                     space: C::Srgb,
-                },
+                }),
                 &[sharpened],
             )
             .unwrap();
@@ -1675,7 +1755,7 @@ mod tests {
         let frontier = cache.plan(&graph, &[final_id]).unwrap();
         assert!(inputs.iter().all(|id| frontier.contains(id)));
         let old_signal = cache.planned.versions["detail.signal"].generation;
-        graph.nodes[detail_node].operation = O::Texture {
+        graph.nodes[detail_node].operation = O::Texture(crate::nodes::color::texture::Restore {
             params,
             prepared: crate::nodes::color::texture::Prepared::new(
                 crate::noise::Controls {
@@ -1689,18 +1769,19 @@ mod tests {
                 Default::default(),
             )
             .unwrap(),
-        };
+        });
         let frontier = cache.plan(&graph, &[final_id]).unwrap();
         assert!(inputs.iter().all(|id| frontier.contains(id)));
         assert_ne!(
             old_signal,
             cache.planned.versions["detail.signal"].generation
         );
-        graph.nodes[graph.outputs[final_id].producer].operation = O::Tone {
-            curve: vec![0., 1.].into(),
-            exposure: 0.5,
-            space: C::Srgb,
-        };
+        graph.nodes[graph.outputs[final_id].producer].operation =
+            O::Tone(crate::nodes::finish::tone::Tone {
+                curve: vec![0., 1.].into(),
+                exposure: 0.5,
+                space: C::Srgb,
+            });
         assert_eq!(cache.plan(&graph, &[final_id]).unwrap(), vec![sharpened]);
     }
     #[test]
@@ -1712,42 +1793,51 @@ mod tests {
         let mut graph = Graph::default();
         let rgb = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CorrectedSensorRgb,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         graph.outputs[rgb].name = "test.rgb";
         let blue = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CorrectedSensorBlue,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         graph.outputs[blue].name = "test.blue";
         let mask = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::HighlightMask,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         graph.outputs[mask].name = "test.mask";
-        let reconstructed = graph
-            .add(
-                O::BlueGuidedReconstruct(Arc::new(
-                    blue_guided_reconstruct::Prepared::new([8, 8], 0., [0.; 3], None).unwrap(),
-                )),
-                &[rgb, rgb, rgb, blue],
+        let prepare = |suppression| {
+            Arc::new(
+                blue_guided_reconstruct::Prepared::new([8, 8], suppression, [0.; 3], None).unwrap(),
             )
+        };
+        let node = graph
+            .connect(prepare(0.), "", |p| {
+                Ok([
+                    p.guide.from(rgb),
+                    p.preprocessed.from(rgb),
+                    p.color.from(rgb),
+                    p.blue.from(blue),
+                ])
+            })
             .unwrap();
-        let residual = graph
-            .named_output(reconstructed, "reconstruction.residual")
-            .unwrap();
+        let reconstructed = node.id(&node.ports.rgb).unwrap().index();
+        let residual = node.id(&node.ports.residual).unwrap().index();
         let params = |scale| residual_finish::Params::new([16, 16], scale, 0., 0, 0., 0.).unwrap();
         let detail = |scale| O::ResidualDetail(params(scale).with_half_size_mask());
         let root = graph
@@ -1755,10 +1845,10 @@ mod tests {
             .unwrap();
         let finished = graph
             .add(
-                O::ResidualRgb {
+                O::ResidualRgb(residual_finish::Rgb {
                     params: params(1.),
                     wait_for_reconstruction: false,
-                },
+                }),
                 &[reconstructed, residual],
             )
             .unwrap();
@@ -1781,9 +1871,8 @@ mod tests {
             cache.planned.versions["reconstruction.detail"].generation,
             previous
         );
-        graph.nodes[graph.outputs[reconstructed].producer].operation = O::BlueGuidedReconstruct(
-            Arc::new(blue_guided_reconstruct::Prepared::new([8, 8], 0.5, [0.; 3], None).unwrap()),
-        );
+        graph.nodes[graph.outputs[reconstructed].producer].operation =
+            O::BlueGuidedReconstruct(prepare(0.5));
         assert_eq!(cache.plan(&graph, &[root]).unwrap(), frontier);
     }
 
@@ -1793,7 +1882,7 @@ mod tests {
         use bytemuck::Zeroable;
         let a = Parameters::zeroed();
         let mut b = a;
-        b.filter[3] = 0.9;
+        b.filtering[3] = 0.9;
         assert!(a.key(S::Base) != b.key(S::Base));
         assert!(a.key(S::Column) == b.key(S::Column));
         b = a;
@@ -1804,7 +1893,9 @@ mod tests {
 
     #[test]
     fn regional_keys_separate_global_context_tiles_and_projected_views() {
-        use crate::{graph::Operation as O, noise::Parameters};
+        use crate::{
+            graph::Operation as O, nodes::color::reconstruction::NoiseContext, noise::Parameters,
+        };
         use bytemuck::Zeroable;
         let mut p = Parameters::zeroed();
         p.source = [256, 256, 4, 4];
@@ -1815,37 +1906,44 @@ mod tests {
         let b = p.for_region([20, 20, 30, 30]).unwrap();
         let distant = p.for_region([200, 200, 210, 210]).unwrap();
         assert!(
-            O::NoiseContext(a).key("noise.global-context")
-                == O::NoiseContext(distant).key("noise.global-context")
+            O::NoiseContext(NoiseContext::new(a).unwrap()).key("noise.global-context")
+                == O::NoiseContext(NoiseContext::new(distant).unwrap()).key("noise.global-context")
         );
-        assert!(O::NoiseBase(a).key("noise.tiles") == O::NoiseBase(b).key("noise.tiles"));
-        assert!(O::NoiseBase(a).key("noise.layers") != O::NoiseBase(b).key("noise.layers"));
-        assert!(O::NoiseBase(a).key("noise.tiles") != O::NoiseBase(distant).key("noise.tiles"));
+        assert!(
+            O::NoiseBase(NoiseBase(a)).key("noise.tiles")
+                == O::NoiseBase(NoiseBase(b)).key("noise.tiles")
+        );
+        let stitch = |params| O::StitchLayers(Stitch::new(params, FilteredTiles, "noise.layers"));
+        assert!(stitch(a).key("noise.layers") != stitch(b).key("noise.layers"));
+        assert!(
+            O::NoiseBase(NoiseBase(a)).key("noise.tiles")
+                != O::NoiseBase(NoiseBase(distant)).key("noise.tiles")
+        );
         let prepared =
             crate::nodes::color::texture::Prepared::new(Default::default(), 1., Default::default())
                 .unwrap();
         assert!(
-            O::Texture {
+            O::Texture(crate::nodes::color::texture::Restore {
                 params: a,
                 prepared
-            }
+            })
             .key("texture.layers-tiles")
-                == O::Texture {
+                == O::Texture(crate::nodes::color::texture::Restore {
                     params: b,
                     prepared
-                }
+                })
                 .key("texture.layers-tiles")
         );
         assert!(
-            O::Texture {
+            O::Texture(crate::nodes::color::texture::Restore {
                 params: a,
                 prepared
-            }
+            })
             .key("texture.change")
-                != O::Texture {
+                != O::Texture(crate::nodes::color::texture::Restore {
                     params: b,
                     prepared
-                }
+                })
                 .key("texture.change")
         );
     }
@@ -1905,40 +2003,32 @@ mod tests {
     #[test]
     #[ignore = "gpu"]
     fn cached_edit_boundary_does_not_refill_evicted_upstream_checkpoints() {
-        use crate::{
-            color_space::ColorSpace, graph::Operation, nodes::finish::photographic::Params,
-        };
+        use crate::{color_space::ColorSpace, nodes::finish::photographic::tone::Contrast};
         let gpu = crate::gpu::Gpu::test_executor();
         let recipe = |amount| {
             let mut graph = Graph::default();
             let input = graph
                 .add(
-                    Operation::RenderedInput {
+                    crate::graph::boundary::RenderedInput {
                         data: DataType::ToneMappedRgb(ColorSpace::Srgb),
-                    },
+                    }
+                    .into(),
                     &[],
                 )
                 .unwrap();
-            let mut params = Params::new([1, 1], ColorSpace::Srgb);
             let base = graph
                 .add(
-                    Operation::ImageAlias {
+                    crate::graph::boundary::ImageAlias {
                         dehaze_basis: None,
                         data: DataType::ToneMappedRgb(ColorSpace::Srgb),
                         output: "finish.base",
-                    },
+                    }
+                    .into(),
                     &[input],
                 )
                 .unwrap();
-            params.values = [amount, 1., 0., 0.];
             let target = graph
-                .add(
-                    Operation::PhotographicTone {
-                        params,
-                        space: ColorSpace::Srgb,
-                    },
-                    &[base],
-                )
+                .add(Contrast::new(ColorSpace::Srgb, amount).into(), &[base])
                 .unwrap();
             graph.retain_for_session(input);
             graph.retain_for_session(base);
@@ -1949,7 +2039,7 @@ mod tests {
         assert!(cache.plan(&graph, &[target]).unwrap().contains(&input));
         cache.put(
             "finish.base",
-            &Value {
+            Value {
                 view_baked: false,
                 buffer: gpu
                     .test_context()

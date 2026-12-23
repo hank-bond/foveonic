@@ -1,17 +1,25 @@
 //! Repairs ordered RGB defect records with directional and masked-neighborhood passes.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, NodeIdentity, PreparedNode, Rewrite, Run, Sensor, TableSlot,
+            UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{Key, NodeParameters, RetainedBytes, Shared},
     source::Result,
 };
+use std::sync::Arc;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::chroma_repair);
+}
 
 #[derive(Clone, Copy, Debug)]
-pub enum Stage {
+pub(crate) enum Stage {
     Single,
     General,
 }
@@ -21,8 +29,13 @@ struct Params {
     shape: [u32; 4],
     controls: [u32; 4],
 }
+pub(crate) struct Repair {
+    prepared: Arc<Prepared>,
+    stage: Stage,
+}
+
 #[derive(Clone, Debug)]
-pub struct Prepared {
+pub(crate) struct Prepared {
     params: Params,
     records: Shared<[u32; 4]>,
     batches: [Shared<[u32; 2]>; 2],
@@ -55,26 +68,25 @@ impl Prepared {
         coefficients[..9].copy_from_slice(&noise);
         let mut jobs = Vec::new();
         let mut batches = [Vec::new(), Vec::new()];
-        for (stage, stage_batches) in batches.iter_mut().enumerate() {
+        for stage in [Stage::Single, Stage::General] {
+            let stage_batches = &mut batches[stage as usize];
             let selected = records.iter().filter(|&&[y, x, flags]| {
                 if y <= 1 || y >= extent[1] - 1 || x <= 1 || x >= extent[0] - 1 {
                     return false;
                 }
                 let bits = flags & 255;
                 let severity = (flags >> 8) & 15;
-                if stage == 0 {
-                    bits == 255 && (!single_uses_threshold || threshold <= severity)
-                } else {
-                    bits != 0 && bits != 255 && threshold <= severity
+                match stage {
+                    Stage::Single => {
+                        bits == 255 && (!single_uses_threshold || threshold <= severity)
+                    }
+                    Stage::General => bits != 0 && bits != 255 && threshold <= severity,
                 }
             });
             for level in schedule(extent, selected.map(|r| [r[0], r[1], r[2], 0])) {
                 stage_batches.push([u32::try_from(jobs.len())?, u32::try_from(level.len())?]);
                 jobs.extend(level);
             }
-        }
-        if jobs.is_empty() {
-            jobs.push([0; 4]);
         }
         Ok(Self {
             params: Params {
@@ -89,28 +101,51 @@ impl Prepared {
             records: jobs.into(),
             batches: batches.map(Into::into),
             noise: coefficients,
-            transforms: transforms.into(),
+            transforms: transforms.to_vec().into(),
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        [self.params.shape[0], self.params.shape[1]]
-    }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params)
-            .join(self.records.key())
-            .join(self.batches[0].key())
-            .join(self.batches[1].key())
-            .slice(&self.noise)
-            .join(self.transforms.key())
-    }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.records.account(retained);
-        for batches in &self.batches {
-            batches.account(retained);
+    pub(crate) fn stage(self: &Arc<Self>, stage: Stage) -> Repair {
+        Repair {
+            prepared: self.clone(),
+            stage,
         }
-        self.transforms.account(retained);
     }
 }
+
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.params);
+        visitor.shared(&self.records);
+        for batches in &self.batches {
+            visitor.shared(batches);
+        }
+        visitor.scalar(&self.noise);
+        visitor.shared(&self.transforms);
+    }
+}
+
+impl NodeIdentity for Repair {
+    fn node_key(&self, _: &str) -> Key {
+        self.prepared
+            .parameter_key()
+            .join(Key::pod(&(self.stage as u32)))
+    }
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        self.prepared.account_node(bytes)
+    }
+}
+
+impl Repair {
+    fn batches(&self) -> &[[u32; 2]] {
+        &self.prepared.batches[self.stage as usize]
+    }
+
+    pub(crate) fn is_identity(&self) -> bool {
+        self.batches().is_empty()
+    }
+}
+
 // Bound temporary dense scheduling storage to 64 MiB. Larger sparse inputs
 // retain coordinate hashing instead of allocating a full image-sized table.
 const MAX_DENSE_DEPENDENCY_CELLS: u64 = 16 * 1024 * 1024;
@@ -169,7 +204,7 @@ fn schedule(extent: [u32; 2], records: impl IntoIterator<Item = [u32; 4]>) -> Ve
 }
 
 /// Double camera-to-luma/chroma projection shared by ordinary defect filters.
-pub(crate) fn projection(matrix: [f64; 9]) -> Result<Vec<[f32; 2]>> {
+pub(crate) fn projection(matrix: [f64; 9]) -> Result<[[f32; 2]; 18]> {
     let inverse = inverse(matrix)?;
     let forward = matmul(
         [
@@ -181,15 +216,13 @@ pub(crate) fn projection(matrix: [f64; 9]) -> Result<Vec<[f32; 2]>> {
         inverse,
         [1., 0., 1.13983, 1., -0.39465, -0.5806, 1., 2.03211, 0.],
     );
-    let transforms = forward
-        .into_iter()
-        .chain(backward)
-        .map(|v| {
-            let high = v as f32;
-            [high, (v - f64::from(high)) as f32]
-        })
-        .collect();
-    Ok(transforms)
+    let mut coefficients = [0.; 18];
+    coefficients[..9].copy_from_slice(&forward);
+    coefficients[9..].copy_from_slice(&backward);
+    Ok(coefficients.map(|v| {
+        let high = v as f32;
+        [high, (v - f64::from(high)) as f32]
+    }))
 }
 fn matmul(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
     std::array::from_fn(|i| {
@@ -221,60 +254,103 @@ fn inverse(a: [f64; 9]) -> Result<[f64; 9]> {
     }
     Ok(inverse)
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: ReadGuard,
-    prepared: &Prepared,
-    stage: Stage,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let cells = u64::from(w) * u64::from(h);
-    if input.size() != cells * 12 {
-        return Err("chroma repair input geometry mismatch".into());
-    }
-    let stage_batches = &prepared.batches[match stage {
-        Stage::Single => 0,
-        Stage::General => 1,
-    }];
-    if stage_batches.is_empty() {
-        return Ok(input);
-    }
-    let mut output = gpu.own_or_copy(input, "Ordered chroma repair")?;
-    let records = gpu.upload("Chroma defect records", &prepared.records)?;
-    let noise = gpu.upload("Chroma noise model", &prepared.noise)?;
-    let matrix = gpu.upload("Chroma color projection", &prepared.transforms)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), stage_batches.len() as u32);
-    for &[start, count] in stage_batches.iter() {
-        let groups = count.div_ceil(64);
-        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
-        let mut params = prepared.params;
-        params.shape[2] = groups_x * 64;
-        params.controls[2] = start;
-        params.controls[3] = count;
-        let params = gpu.uniform(&params)?;
-        let mut bindings = vec![
-            (0, Write(output.write())),
-            (1, Read(&params)),
-            (2, Read(&records)),
-            (3, Read(&noise)),
-        ];
-        if matches!(stage, Stage::Single) {
-            bindings.push((4, Read(&matrix)));
-        }
-        gpu.dispatch(
-            match stage {
-                Stage::Single => Kernel::ChromaSingle,
-                Stage::General => Kernel::ChromaGeneral,
-            },
-            &mut bindings,
-            [groups_x, groups.div_ceil(groups_x)],
-            &mut trace,
-        );
-    }
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+pub(crate) struct Ports {
+    pub rgb: Rewrite<Self, Sensor>,
+    work: Option<Work>,
 }
+
+struct Work {
+    records: TableSlot<Ports, [u32; 4]>,
+    noise: TableSlot<Ports, f32>,
+    matrix: Option<TableSlot<Ports, [f32; 2]>>,
+    batches: Vec<UniformSlot<Ports, Params>>,
+}
+
+impl PreparedNode for Repair {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+
+    fn node_label(&self) -> &'static str {
+        "repair ordered RGB defects"
+    }
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        let [width, height, ..] = self.prepared.params.shape;
+        let extent = [width, height];
+        builder.require_extent(extent);
+        let name = match self.stage {
+            Stage::Single => "chroma-repair.single",
+            Stage::General => "chroma-repair.rgb",
+        };
+        Ports {
+            rgb: builder.rewrite(
+                name,
+                Sensor,
+                foveonic_engine::Geometry::Fixed(extent),
+                SupportRule::Global,
+                Window::Whole,
+            ),
+            work: (!self.is_identity()).then(|| Work {
+                records: builder.table_slot("Chroma defect records", self.prepared.records.len()),
+                noise: builder.table_slot("Chroma noise model", self.prepared.noise.len()),
+                matrix: matches!(self.stage, Stage::Single).then(|| {
+                    builder.table_slot("Chroma color projection", self.prepared.transforms.len())
+                }),
+                batches: builder.uniforms(self.batches().len()),
+            }),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let Some(work) = ports.work else {
+            return ctx.forward(ports.rgb);
+        };
+        let mut output = ctx.rewrite(ports.rgb)?;
+        let prepared = &self.prepared;
+        let records = ctx.upload_declared(work.records, &prepared.records)?;
+        let noise = ctx.upload_declared(work.noise, &prepared.noise)?;
+        let matrix = work
+            .matrix
+            .map(|slot| ctx.upload_declared(slot, &prepared.transforms))
+            .transpose()?;
+        let maximum = ctx.gpu.limits().max_compute_workgroups_per_dimension;
+        let lanes = match self.stage {
+            Stage::Single => shader::ChromaSingle::WORKGROUP[0],
+            Stage::General => shader::ChromaGeneral::WORKGROUP[0],
+        };
+        for (&[start, count], slot) in self.batches().iter().zip(work.batches) {
+            let groups = count.div_ceil(lanes);
+            let width = groups.min(maximum) * lanes;
+            let grid = [width, count.div_ceil(width)];
+            let mut params = prepared.params;
+            params.shape[2] = width;
+            params.controls[2] = start;
+            params.controls[3] = count;
+            let p = &ctx.upload_uniform(slot, &params)?;
+            match &matrix {
+                Some(matrix) => shader::ChromaSingle {
+                    pixels: output.binding(),
+                    p,
+                    records: records.binding(),
+                    noise: noise.binding(),
+                    matrix: matrix.binding(),
+                }
+                .dispatch_over(ctx.gpu, grid),
+                None => shader::ChromaGeneral {
+                    pixels: output.binding(),
+                    p,
+                    records: records.binding(),
+                    noise: noise.binding(),
+                }
+                .dispatch_over(ctx.gpu, grid),
+            }
+        }
+        Ok(output)
+    }
+}
+
 #[cfg(test)]
 #[path = "chroma_repair_test.rs"]
 mod tests;

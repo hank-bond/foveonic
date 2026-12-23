@@ -1,6 +1,7 @@
 //! Verifies bounded saved ranges, transient preview policy and guide-selected GPU effects.
 
 use super::*;
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 #[test]
 fn stored_ranges_are_compact_bounded_and_validated() {
@@ -89,23 +90,21 @@ fn run(
     for range in ranges {
         controls.push(*range);
     }
-    let mut params = Params::new(
-        extent,
-        controls,
-        ColorSpace::Srgb,
-        1.,
-        1.,
-        0.,
-        mono,
-        preview,
-    );
+    let mut params = Prepared::new(controls, ColorSpace::Srgb, 1., 1., 0., mono, preview);
     params.guide_matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
-    let output = apply(gpu, &input, &guide, params, extent, &mut Profile::default()).unwrap();
+    let output = check_allocation(
+        gpu.executor(),
+        "AdvancedColor",
+        &Arc::new(params),
+        extent,
+        &[(&input, extent), (&guide, extent)],
+        &[true],
+    );
     assert_eq!(
         gpu.readback(&input).unwrap(),
         bytemuck::cast_slice::<f32, u8>(source)
     );
-    bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+    bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 
 #[test]
@@ -222,25 +221,27 @@ fn advanced_color_lightness_retains_chromatic_components_in_working_spaces() {
                 },
                 ..Default::default()
             });
-            let mut params = Params::new([1, 1], controls, space, white, 1., exposure, false, None);
+            let mut params = Prepared::new(controls, space, white, 1., exposure, false, None);
             params.guide_matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
-            let values = transform(rgb, params.from_srgb).map(|v| v * params.normalization[1]);
+            let params = Arc::new(params);
+            let values = transform(rgb, TiffColorSpace::from(space).transform(ColorSpace::Srgb))
+                .map(|v| v * params.normalization[1]);
             let input = gpu.upload("Colored lightness", &values).unwrap();
             let guide = gpu.upload("Blue selection", &[0_f32, 0., 1.]).unwrap();
-            let output = apply(
-                &gpu,
-                &input,
-                &guide,
-                params,
-                [1, 1],
-                &mut Profile::default(),
-            )
-            .unwrap();
-            let bytes = gpu.readback(&output).unwrap();
+            let extent = [1, 1];
+            let output = check_allocation(
+                gpu.executor(),
+                "AdvancedColor",
+                &params,
+                extent,
+                &[(&input, extent), (&guide, extent)],
+                &[true],
+            );
+            let bytes = gpu.readback(output.buffer()).unwrap();
             let pixels: &[f32; 3] = bytemuck::from_bytes(&bytes);
             let after = lab(transform(
                 pixels.map(|v| v * params.normalization[0]),
-                params.to_srgb,
+                TiffColorSpace::Srgb.transform(space),
             ));
             for (actual, expected) in
                 after
@@ -260,8 +261,9 @@ fn advanced_color_lightness_retains_chromatic_components_in_working_spaces() {
 fn names_round_trip_with_ranges_without_changing_gpu_parameters() {
     let mut controls = Controls::default();
     controls.push(Range::default());
-    let parameters =
-        |controls| Params::new([1, 1], controls, ColorSpace::Srgb, 1., 1., 0., false, None).key();
+    let parameters = |controls| {
+        Prepared::new(controls, ColorSpace::Srgb, 1., 1., 0., false, None).parameter_key()
+    };
     let before = parameters(controls);
     controls.ranges[0].name = "Sky".try_into().unwrap();
     assert!(

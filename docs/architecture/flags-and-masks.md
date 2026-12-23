@@ -6,7 +6,7 @@ read_when: "Read before adding or changing a node output or scratch buffer that 
 
 # Flags and masks
 
-Most per-pixel flags are zero almost everywhere. A dense map with one 32-bit word per pixel costs 80–115 MiB at a Quattro's full blue resolution, and the planner charged unknown layouts four times that. The [defect sets plan](../../plans/defect-sets.md) replaced most such maps. This page records how to choose for a new node.
+Most per-pixel flags are zero almost everywhere. A dense map with one 32-bit word per pixel costs 80–115 MiB at a Quattro's full blue resolution, and the planner charged unknown layouts four times that. The [defect sets plan](../../plans/archived/defect-sets.md) replaced most such maps. This page records how to choose for a new node.
 
 ## Choose the structure
 
@@ -42,9 +42,9 @@ A shader that searches the set binds the uploaded entries as `defect_entries` an
 
 A byte mask holds one value from 0 to 255 for each pixel, four pixels to a 32-bit word, and every row starts on a new word (`byte_mask.rs`). Shaders address it through `byte_mask.wgsl` (`byte_word`, `byte_shift`, `byte_value`). `DataType::HighlightMask` outputs are byte masks.
 
-- Neighbouring pixels share a word, so a shader that writes one pixel per invocation sets its byte with `atomicOr` into storage that starts zeroed: allocate it with `gpu.storage`, not `output_storage`, and skip zero values. A node with one writer per word could store whole words instead.
+- Neighbouring pixels share a word. A shader that writes one pixel per invocation sets its byte with `atomicOr` and can skip zero values. Start with cleared storage even when reusing a buffer. [Pooling](../../crates/foveonic/src/nodes/sensor/pool.rs) uses `ctx.zeroed` for the declared output. A generated call borrows the `atomic<u32>` array as writable `u32` words. The shader owns the atomic operations. A node with one writer per word can store whole words.
 - Readers unpack with `byte_value`. They never read the padding at a row's end.
-- A copied region must start on a word, so its rows copy as whole words (`image_region::Prepared::byte_mask`).
+- A copied region must start on a word, so its rows copy as whole words (see [ImageRegion](../../crates/foveonic/src/nodes/finish/image_region.rs)).
 - A value wider than a byte needs its own layout. Keep a word per pixel only for values that need it.
 
 ## Grid-indexed buffers
@@ -57,11 +57,11 @@ If a mask exists only to be read once per pixel by one node, compute it in that 
 
 ## Plan the memory
 
-- Declare every output's real size. Image outputs get it from their image description. Other layouts are sized by their data type (`DataType::planned_bytes`): `DefectMap` at `defect_set::map_bytes` and `HighlightMask` at `byte_mask::bytes`. Anything else falls back to 16 bytes a pixel, which overstates small layouts and has hidden wrong extents.
-- Before giving an output its true size, check that the node's first-run estimate still covers its scratch. Without an audited contract it reserves three times its planned outputs, which small masks can bring below a node's work buffers. `HighlightRestoration` has an audited contract for that reason (`Prepared::allocation`), and a GPU test checks that its first estimate equals what its first run takes. After the first run the estimate is learned per operation kind from the largest run so far, so the contract matters most for the first run. A learned estimate can still fall short when a later run of the same kind requires fewer outputs than the node allocates, or runs a mode with more scratch, by those outputs or that scratch.
+- Declare every output's real size. Image outputs get it from their image description. [`DataType::byte_len`](../../crates/foveonic/src/graph.rs) uses `defect_set::map_bytes` for `DefectMap` and `byte_mask::bytes` for `HighlightMask`. Clipping evidence holds eight floats per output cell.
+- Check each requested output subset against the [node memory contract](../specs/render-nodes.md#memory). A small mask can require a full image of working storage. HighlightRestoration uses `always_written` to charge fixed shader destinations as temporary storage when only a mask is requested. Its GPU tests compare each declaration with actual requests.
 - An output's declared extent must match what the node writes.
-- Scratch belongs to the node and is learned after its first run. Size it for the mode the node runs in, such as RGB-only or blue not requested, and keep every write inside it.
-- Before closing the change, compare the planner's first estimate with the attributed run in a `FOVEONIC_GPU_MEMORY_LOG` log ([memory per step](../profiling.md#memory-per-step)).
+- Scratch belongs to the node. Size it for the mode the node runs in, such as RGB-only or blue not requested, and keep every write inside it.
+- Before closing the change, compare the planner's estimate with the attributed run in a `FOVEONIC_GPU_MEMORY_LOG` log ([memory per step](../profiling.md#memory-per-step)).
 
 ## Check the change
 

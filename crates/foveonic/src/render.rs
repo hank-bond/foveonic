@@ -3,7 +3,9 @@
 #[cfg(feature = "test-support")]
 pub use crate::gpu::live_devices;
 use crate::gpu::Gpu;
-use crate::graph::{Graph, Operation};
+#[cfg(test)]
+use crate::graph::Operation;
+use crate::graph::{contract::ReadBinding, Graph};
 use crate::image::{Description, ImageTexture, Layout, RenderedImage, Shown, Space};
 use crate::inspection::Artifact;
 pub use crate::interactive::NativePhoto;
@@ -32,6 +34,12 @@ pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
+#[cfg(test)]
+pub(crate) use recipes::merrill::{
+    layer_color::{gains as merrill_gains, test_color_field},
+    repair::prepare as prepare_merrill_repair,
+};
+
 pub(crate) use recipes::quattro::mark_monochrome_capture as mark_quattro_monochrome_capture;
 mod reduced;
 mod scale;
@@ -415,7 +423,7 @@ impl Engine {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("color pick must be inside the photograph".into());
         }
-        let crate::image::Space::LinearRgb(space) = guide.description().space else {
+        let Some((pixels, space)) = ReadBinding::linear_rgb(guide) else {
             return Err("color pick requires a linear color guide".into());
         };
         let view = guide.view();
@@ -423,7 +431,7 @@ impl Engine {
         let white = guide.description().linear_white as f32;
         crate::nodes::finish::color_editor::pick(
             &self.gpu.context(crate::gpu::Owner::Picks),
-            guide.buffer(),
+            pixels,
             crate::nodes::finish::color_editor::PickParams::new(
                 guide.description().extent,
                 space,
@@ -443,13 +451,13 @@ impl Engine {
         let image = crate::image::rendered(image);
         self.check_owner(image)?;
         use crate::nodes::finish::white_balance::{self, PickParams};
-        let crate::image::Space::LinearRgb(space) = image.description().space else {
+        let Some((pixels, space)) = ReadBinding::linear_rgb(image) else {
             return Err("White balance requires a linear color image.".into());
         };
         let view = image.view();
         white_balance::pick(
             &self.gpu.context(crate::gpu::Owner::Picks),
-            image.buffer(),
+            pixels,
             PickParams::new(
                 image.description().extent,
                 space,
@@ -468,9 +476,8 @@ impl Engine {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("haze pick must be inside the photograph".into());
         }
-        let crate::image::Space::LinearRgb(_) = image.description().space else {
-            return Err("haze selection requires a linear image".into());
-        };
+        let (input, _) =
+            ReadBinding::linear_rgb(image).ok_or("haze selection requires a linear image")?;
         let view = image.view();
         let pixel = image.pixel_at_uv(uv)?;
         let params = crate::nodes::finish::dehaze::Estimate::patch(
@@ -483,11 +490,10 @@ impl Engine {
             pixel,
             view.pick_bounds(image.description().extent),
         );
-        let result = crate::nodes::finish::dehaze::estimate(
+        let result = crate::nodes::finish::dehaze::pick(
             &self.gpu.context(crate::gpu::Owner::Picks),
-            image.buffer(),
+            input,
             params,
-            &mut Profile::default(),
         )?;
         let bytes = self.gpu.readback(&result)?;
         let values: &[f32] = bytemuck::cast_slice(&bytes);
@@ -641,7 +647,6 @@ impl Engine {
         let mut execution = Execution {
             cache: Some(&mut session.cache),
             cancel: Some(&cancel),
-            checkpoints: Vec::new(),
             progress,
         };
         if let Some(start) = preparation {
@@ -656,7 +661,7 @@ impl Engine {
         );
         profile.measure("finish session cache", || {
             let detail = settings.parameters.preview_region.is_some();
-            driver::settle(&mut session.cache, &result, detail, None);
+            session.cache.finish_render(&result, detail, None);
         });
         match result {
             Ok(artifacts) => Ok(Some(artifacts)),
@@ -753,12 +758,14 @@ impl Engine {
             return Err("photographic export requires tone-mapped RGB".into());
         };
         let mut graph = Graph::default();
-        let input = graph.add(
-            Operation::RenderedInput {
+        let rendered = graph.connect(
+            crate::graph::boundary::RenderedInput {
                 data: image.description.space.into(),
             },
-            &[],
+            "",
+            |_| Ok([]),
         )?;
+        let input = rendered.id(&rendered.ports.image)?.index();
         // The camera's output preference is independent of working primaries.
         let destination = image
             .settings
@@ -775,14 +782,16 @@ impl Engine {
         params.output[3] = u32::from(
             destination != TiffColorSpace::from(space) && !image.settings.is_monochrome(),
         );
-        let encoded = graph.add(
-            Operation::Encode {
+        let node = graph.connect(
+            crate::nodes::finish::resize::Encode {
                 params,
                 space,
                 destination,
             },
-            &[input],
+            "",
+            |p| Ok([p.input.from(input)]),
         )?;
+        let encoded = node.id(&node.ports.output)?.index();
         let value = self
             .run_graph(
                 Input::Rendered(image),
@@ -850,12 +859,12 @@ impl Engine {
             ViewPrecision::Full => (
                 Layout::Rgba32FloatTexture,
                 wgpu::TextureFormat::Rgba32Float,
-                crate::gpu::Kernel::View,
+                crate::gpu::shader::display::view::MAIN,
             ),
             ViewPrecision::Half => (
                 Layout::Rgba16FloatTexture,
                 wgpu::TextureFormat::Rgba16Float,
-                crate::gpu::Kernel::ViewHalf,
+                crate::gpu::shader::display::view_half::MAIN,
             ),
         };
         profile.mode.check_gpu_features(self.device().features())?;
@@ -902,8 +911,11 @@ impl Engine {
             view_formats: &[],
             texture_binding_view_dimension: None,
         })?;
-        let mut trace = self.gpu.trace(profile.mode.gpu(), 1);
-        self.gpu.view(
+        let mut display = self
+            .gpu
+            .context(crate::gpu::Owner::Display)
+            .timed(profile.mode);
+        display.view(
             &image.buffer,
             &params,
             &view.sampling_uniform(),
@@ -911,10 +923,11 @@ impl Engine {
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default()),
             kernel,
-            &mut trace,
         )?;
         profile.record("submit view texture", start);
-        self.gpu.finish_trace(&trace, profile)?;
+        for timings in display.finish_timings() {
+            timings.collect(&self.gpu, profile)?;
+        }
         Ok(ImageTexture {
             texture,
             description: Description {

@@ -19,7 +19,9 @@ fn admission_cache() -> Cache {
     ] {
         let version = cache.intern(
             Recipe {
-                operation: std::mem::discriminant(&Operation::Source),
+                operation: std::mem::discriminant(&crate::graph::Operation::Source(
+                    crate::graph::boundary::Source,
+                )),
                 parameters: Key::pod(&0_u32),
                 data: DataType::SensorLayers,
                 role: name,
@@ -68,7 +70,7 @@ fn existing_version_admission_keeps_its_original_buffer() {
     retain_admission_value(&mut cache, "sensor", &sensor, 1);
     retain_admission_value(&mut cache, "incoming", &original, 2);
 
-    cache.put("incoming", &repeated);
+    cache.put("incoming", repeated.clone());
 
     assert_eq!(cache.bytes(), 96);
     assert_eq!(cache.entries.len(), 2);
@@ -81,14 +83,14 @@ fn existing_version_admission_keeps_its_original_buffer() {
 
 #[test]
 #[ignore = "gpu"]
-fn checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds() {
+fn a_checkpoint_leaves_a_larger_spare_alone() {
     const MIB: u64 = 1 << 20;
     // A fresh device: executors of the shared test device also share its spare.
     let gpu = crate::gpu::Gpu::new().unwrap();
     let _job = gpu.reuse_scope();
     drop(gpu.test_context().storage("released", 3 * MIB).unwrap());
     let buffer = gpu.test_context().storage("checkpoint", 2 * MIB).unwrap();
-    assert_eq!((buffer.size(), buffer.capacity()), (2 * MIB, 3 * MIB));
+    assert_eq!((buffer.size(), buffer.capacity()), (2 * MIB, 2 * MIB));
     let value = Value {
         view_baked: false,
         buffer,
@@ -100,8 +102,8 @@ fn checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds() {
     retain_admission_value(&mut cache, "old", &value, 1);
     drop(value);
     // The budget must see the memory the checkpoint keeps resident.
-    assert_eq!(cache.bytes(), 3 * MIB);
-    assert_eq!(cache.optional_bytes(), 3 * MIB);
+    assert_eq!(cache.bytes(), 2 * MIB);
+    assert_eq!(cache.optional_bytes(), 2 * MIB);
     assert!(cache.trim_optional(true).is_some());
     assert_eq!(cache.bytes(), 0);
     gpu.drop_spare();
@@ -195,7 +197,9 @@ fn each_image_keeps_one_version_and_its_own_restart_stages() {
     // image that planned the old one has rendered again.
     let replacement = cache.intern(
         Recipe {
-            operation: std::mem::discriminant(&Operation::Source),
+            operation: std::mem::discriminant(&crate::graph::Operation::Source(
+                crate::graph::boundary::Source,
+            )),
             parameters: Key::pod(&1_u32),
             data: DataType::SensorLayers,
             role: "old",
@@ -212,10 +216,17 @@ fn each_image_keeps_one_version_and_its_own_restart_stages() {
     cache.commit(false, Some(4));
     assert!(!held(&cache, old) && held(&cache, newer));
 
-    cache
-        .plan_for(&source_graph("sensor", 16).0, &[], true)
-        .unwrap();
-    cache.finish_sensor_data();
+    let (graph, _, sensor, _) = source_graph("sensor", 16);
+    assert!(cache
+        .prepare_sensor_data(|cache| {
+            cache.plan_for(&graph, &[sensor], true)?;
+            cache.put(
+                &graph.outputs[sensor].cache_name(),
+                admission_value(&gpu, 16 * 16 * 12),
+            );
+            Ok(())
+        })
+        .unwrap());
     assert!(
         cache.produced.is_empty(),
         "new sensor data starts every image over"
@@ -266,7 +277,6 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
     let mut cache = Cache::default();
     for width in [16, 15] {
         let (graph, _, sensor, _) = source_graph("sensor", width);
-        cache.plan_for(&graph, &[sensor], true).unwrap();
         let value = Value {
             working_scale: crate::render::Scale::NATIVE,
             view_baked: false,
@@ -280,8 +290,13 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
                 )
                 .unwrap(),
         };
-        cache.put(&graph.outputs[sensor].cache_name(), &value);
-        assert!(cache.finish_sensor_data());
+        assert!(cache
+            .prepare_sensor_data(|cache| {
+                cache.plan_for(&graph, &[sensor], true)?;
+                cache.put(&graph.outputs[sensor].cache_name(), value);
+                Ok(())
+            })
+            .unwrap());
     }
     assert_eq!(cache.entries.len(), 2);
     assert!(
@@ -309,30 +324,31 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
 
 fn source_graph(scope: &str, width: u32) -> (Graph, usize, usize, usize) {
     let mut graph = Graph::default();
-    let source = graph.add_scoped(Operation::Source, &[], scope).unwrap();
+    let source = graph
+        .add_scoped(crate::graph::boundary::Source.into(), &[], scope)
+        .unwrap();
     let region = graph
         .add_scoped(
-            Operation::ImageRegion {
-                prepared: crate::nodes::finish::image_region::Prepared::new(
-                    [16, 16],
-                    [0, 0, width, 16],
-                    3,
-                )
-                .unwrap(),
-                data: DataType::SensorLayers,
-                output: "sensor.input",
-            },
+            crate::nodes::finish::image_region::Region::new(
+                DataType::SensorLayers,
+                [16, 16],
+                [0, 0, width, 16],
+                "sensor.input",
+            )
+            .unwrap()
+            .into(),
             &[source],
             scope,
         )
         .unwrap();
     let sensor = graph
         .add_scoped(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::SensorLayers,
                 output: "sensor.data",
-            },
+            }
+            .into(),
             &[region],
             scope,
         )
@@ -340,11 +356,12 @@ fn source_graph(scope: &str, width: u32) -> (Graph, usize, usize, usize) {
     graph.retain_as_sensor_data(sensor);
     let target = graph
         .add_scoped(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::SensorLayers,
                 output: "view.result",
-            },
+            }
+            .into(),
             &[sensor],
             scope,
         )
@@ -359,7 +376,7 @@ fn structural_identity_ignores_scope_and_keeps_exact_ancestry() {
     cache.plan(&first, &[target]).unwrap();
     let retained = cache.planned.versions[&first.outputs[sensor].cache_name()].clone();
     cache.planned = PlannedRecipe::default();
-    cache.finish();
+    cache.prune_identities();
     let (second, _, sensor, target) = source_graph("different-scope", 16);
     cache.plan(&second, &[target]).unwrap();
     assert_eq!(
@@ -378,7 +395,9 @@ fn structural_identity_ignores_scope_and_keeps_exact_ancestry() {
 fn structural_hash_collision_still_checks_exact_parameters_and_output_roles() {
     let mut cache = Cache::default();
     let recipe = |amount, role| Recipe {
-        operation: std::mem::discriminant(&Operation::Source),
+        operation: std::mem::discriminant(&crate::graph::Operation::Source(
+            crate::graph::boundary::Source,
+        )),
         parameters: Key::pod(&amount),
         data: DataType::SensorLayers,
         role,
@@ -401,7 +420,6 @@ fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters()
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = Cache::default();
     let (graph, source, sensor, target) = source_graph("main", 16);
-    cache.plan_for(&graph, &[sensor], true).unwrap();
     let value = Value {
         view_baked: false,
         buffer: gpu
@@ -412,20 +430,17 @@ fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters()
         working_scale: crate::render::Scale::NATIVE,
         view: None,
     };
-    let native = Value {
-        view_baked: false,
-        buffer: gpu
-            .test_context()
-            .upload("Temporary native", &[5_f32; 16 * 16 * 3])
-            .unwrap(),
-        description: None,
-        working_scale: crate::render::Scale::NATIVE,
-        view: None,
-    };
-    let region = graph.nodes[graph.outputs[sensor].producer].inputs[0];
-    cache.put(&graph.outputs[region].cache_name(), &native);
-    cache.put(&graph.outputs[sensor].cache_name(), &value);
-    assert!(cache.finish_sensor_data());
+    assert!(cache
+        .prepare_sensor_data(|cache| {
+            let mut execution = Execution {
+                cache: Some(cache),
+                ..Default::default()
+            };
+            execution.plan_sensor_data(&graph, &[sensor])?;
+            cache.put(&graph.outputs[sensor].cache_name(), value.clone());
+            Ok(())
+        })
+        .unwrap());
     assert_eq!(cache.bytes(), value.buffer.size());
     assert!(cache
         .entries
@@ -433,41 +448,30 @@ fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters()
         .all(|entry| cache.sensor_data.contains(&entry.version.generation)));
     let (auxiliary, auxiliary_source, auxiliary_cut, auxiliary_target) =
         source_graph("appended-analysis", 16);
-    cache.plan(&auxiliary, &[auxiliary_target]).unwrap();
-    let cached: Vec<_> = auxiliary
-        .outputs
-        .iter()
-        .map(|output| cache.get(&output.cache_name()).is_some())
-        .collect();
-    let needed = auxiliary
-        .required_until(&[auxiliary_target], &cached)
-        .unwrap();
-    assert!(!needed[auxiliary_source]);
+    assert!(
+        !cache
+            .plan_inputs(&auxiliary, &[auxiliary_target])
+            .unwrap()
+            .needed[auxiliary_source]
+    );
     assert!(cache
         .get(&auxiliary.outputs[auxiliary_cut].cache_name())
         .unwrap()
         .buffer
         .shares_storage(&value.buffer));
     let (changed, changed_source, _, changed_target) = source_graph("appended-analysis", 15);
-    cache.plan(&changed, &[changed_target]).unwrap();
-    let cached: Vec<_> = changed
-        .outputs
-        .iter()
-        .map(|output| cache.get(&output.cache_name()).is_some())
-        .collect();
-    assert!(changed.required_until(&[changed_target], &cached).unwrap()[changed_source]);
+    assert!(
+        cache
+            .plan_inputs(&changed, &[changed_target])
+            .unwrap()
+            .needed[changed_source]
+    );
     assert_eq!(
         cache.bytes(),
         value.buffer.size(),
         "unrelated graphs must not drop the pinned bank"
     );
-    cache.plan(&graph, &[target]).unwrap();
-    let cached: Vec<_> = graph
-        .outputs
-        .iter()
-        .map(|output| cache.get(&output.cache_name()).is_some())
-        .collect();
-    assert!(!graph.required_until(&[target], &cached).unwrap()[source]);
+    assert!(!cache.plan_inputs(&graph, &[target]).unwrap().needed[source]);
 }
 
 #[test]
@@ -536,8 +540,8 @@ fn optional_frontier_history_recovers_an_older_geometry_without_a_quality_label(
             working_scale: crate::render::Scale::NATIVE,
             view: None,
         };
-        cache.put(&graph.outputs[sensor].cache_name(), &value);
-        cache.finish();
+        cache.put(&graph.outputs[sensor].cache_name(), value.clone());
+        cache.prune_identities();
         held.push(value);
     }
     let (graph, _, sensor, target) = source_graph("another-scope", 16);
@@ -545,4 +549,42 @@ fn optional_frontier_history_recovers_an_older_geometry_without_a_quality_label(
     let recovered = cache.get(&graph.outputs[sensor].cache_name()).unwrap();
     assert!(recovered.buffer.shares_storage(&held[0].buffer));
     assert!(!recovered.buffer.shares_storage(&held[1].buffer));
+}
+
+#[test]
+fn rebuilt_tone_reuses_equal_values_and_invalidates_each_parameter() {
+    use crate::{color_space::ColorSpace, nodes::finish::tone::Tone};
+    let mut cache = Cache::default();
+    let mut generation = |space, exposure, midpoint| {
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::LinearRgb(space),
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let tone = graph
+            .add(
+                Operation::Tone(Tone {
+                    space,
+                    exposure,
+                    curve: vec![0., midpoint, 1.].into(),
+                }),
+                &[input],
+            )
+            .unwrap();
+        cache.plan(&graph, &[tone]).unwrap();
+        cache.planned.versions["tone.rgb"].generation
+    };
+    let space = ColorSpace::Srgb;
+    let initial = generation(space, 1., 0.5);
+    assert_eq!(initial, generation(space, 1., 0.5));
+    let exposed = generation(space, 1.5, 0.5);
+    assert_ne!(initial, exposed);
+    let curved = generation(space, 1.5, 0.6);
+    assert_ne!(exposed, curved);
+    assert_ne!(curved, generation(ColorSpace::AdobeRgb, 1.5, 0.6));
 }

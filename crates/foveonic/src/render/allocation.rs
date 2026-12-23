@@ -1,14 +1,8 @@
-//! Estimates GPU allocations for resolved operations from what each node kind took on this device, seeded before its first run by audited contracts and a generic factor.
+//! Estimates GPU allocations from resolved node declarations and a generic fallback.
 
-use crate::{
-    graph::Operation,
-    nodes::{color::reconstruction, color::texture, finish::resize},
-};
+use crate::graph::Operation;
 
-/// Operations without an audited contract reserve temporaries at three times
-/// their output size. Measured Quattro noise, repair and blending operations
-/// allocate up to about that much. Overestimating only narrows how many jobs
-/// run together.
+/// Allowance for operations that still lack a scratch declaration.
 const GENERIC_TEMPORARY_PER_OUTPUT_BYTE: u64 = 3;
 
 /// Fresh output storage and operation-local buffers that can remain submitted.
@@ -33,11 +27,9 @@ impl GpuAllocation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Basis {
-    /// What the node's kind took at most on this device.
-    Learned,
-    /// The seed for a kind not yet run, from an audited contract.
+    /// A node declaration.
     Audited,
-    /// The seed for a kind not yet run without an audited contract.
+    /// The fallback for operations without a contract.
     #[default]
     Generic,
 }
@@ -158,32 +150,26 @@ pub(crate) fn image_bytes(extent: [u32; 2], components: u32) -> Option<u64> {
         .checked_mul(size_of::<f32>() as u64)
 }
 
-/// A node's estimate. Once its kind has run on this device, it is the most
-/// that kind took, with no margin, since a node takes the same memory at the
-/// same size: its outputs per byte of the outputs the plan sizes, which here
-/// total `output_bytes`, and its scratch per pixel of its input. Before
-/// that the seed stands in: the audited contract where one exists and the
-/// generic factor otherwise. The learned figure replaces the seed whichever
-/// it was, so there is one rule.
+/// Size the outputs still required after cache hits and the scratch used to produce them.
 pub(super) fn node_allocation(
-    learned: Option<crate::gpu::NodeMemory>,
     operation: &Operation,
     required_outputs: &[bool],
     input_extent: [u32; 2],
     output_bytes: u64,
+    outputs: &[crate::gpu::DeclaredOutput],
 ) -> Option<(GpuAllocation, Basis)> {
-    if let Some(learned) = learned {
-        let pixels = u64::from(input_extent[0]) * u64::from(input_extent[1]);
-        let allocation = GpuAllocation::new(
-            learned.output.at(output_bytes)?,
-            learned.scratch.at(pixels)?,
-        )?;
-        return Some((allocation, Basis::Learned));
+    use crate::graph::contract::PreparedNode;
+    fn declares_scratch<N: PreparedNode>(_: &N) -> bool {
+        N::DECLARES_SCRATCH
     }
-    match estimate(operation, required_outputs, Some(input_extent)) {
-        Some(audited) => Some((audited, Basis::Audited)),
-        None => Some((generic(output_bytes)?, Basis::Generic)),
-    }
+
+    crate::graph::on_nodes!(operation, |node, _kind| {
+        if declares_scratch(node) {
+            let scratch = node.declared_scratch_bytes(input_extent, required_outputs, outputs)?;
+            return Some((GpuAllocation::new(output_bytes, scratch)?, Basis::Audited));
+        }
+    });
+    Some((generic(output_bytes)?, Basis::Generic))
 }
 
 /// The fallback for operations without an audited contract.
@@ -192,51 +178,6 @@ pub(super) fn generic(output_bytes: u64) -> Option<GpuAllocation> {
         output_bytes,
         output_bytes.checked_mul(GENERIC_TEMPORARY_PER_OUTPUT_BYTE)?,
     )
-}
-
-/// Audited contracts for specific operations. `required_outputs` follows this
-/// node's output order, after cache cuts and region resolution. The caller
-/// supplies the first input's resolved extent. None means no audited contract.
-pub(super) fn estimate(
-    operation: &Operation,
-    required_outputs: &[bool],
-    input_extent: Option<[u32; 2]>,
-) -> Option<GpuAllocation> {
-    match (operation, required_outputs) {
-        (
-            Operation::ImageAlias { .. }
-            | Operation::LinearCodeBase
-            | Operation::LinearCodeRgb { .. },
-            [true],
-        ) => Some(GpuAllocation::default()),
-        (Operation::Texture { params, prepared }, [true, false]) => prepared.allocation(
-            *params,
-            texture::Requested {
-                layers: true,
-                change: false,
-            },
-        ),
-        (Operation::Color { .. }, [true]) => GpuAllocation::new(
-            image_bytes(operation.extent(input_extent?), 3)?,
-            uploaded_bytes::<crate::nodes::sensor::calibration::ColorUniform>(1)?,
-        ),
-        (Operation::ColorDq { table, .. }, [true]) => GpuAllocation::new(
-            image_bytes(input_extent?, 3)?,
-            uploaded_bytes::<[u32; 4]>(1)?
-                .checked_add(uploaded_bytes::<i32>(table.values.len())?)?,
-        ),
-        (Operation::StitchLayers { params }, [true]) => reconstruction::stitch_allocation(*params),
-        (Operation::ResampleRgb { params, .. }, [true]) => resize::allocation(params),
-        (Operation::AdaptiveToneFit { curve, .. }, [true]) => {
-            crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())
-        }
-        (Operation::Tone { curve, .. }, [true]) => {
-            super::execute::tone_allocation(input_extent?, curve.len())
-        }
-        // It allocates every output whichever are required.
-        (Operation::HighlightRestoration(prepared), _) => prepared.allocation(),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

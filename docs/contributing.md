@@ -20,6 +20,7 @@ Create additional document categories when work needs them. Give each fact one h
 ### Where planning lives
 
 - Local notes under `.local/`, which are untracked, hold everything leading up to a change: exploration, release sequencing and version targets, conversation scratch, and handoffs between sessions and agents.
+- The [roadmap](../plans/roadmap.md) sets priorities. The [backlog](../plans/backlog.md) records when to revisit deferred work. Keep the steps in the plan that owns the work. At tock follow the [plan lifecycle](../plans/AGENTS.md).
 - The repository holds what has landed or been decided, recorded in the same change. Requirements go in `docs/specs/`. A plan in `plans/` holds its decisions, progress, discoveries and remaining steps. Plans are named by topic, never by version.
 - Release information lives with the release: its changelog section and the GitHub release description. The repository keeps no per-release plans.
 
@@ -37,13 +38,13 @@ Set `implementation: incomplete` until code and evidence satisfy all stated requ
 
 Link plans to the requirements they implement. Use small action-oriented checklists and update them during work. Move lasting requirements into specifications and keep temporary techniques and findings in the plan. Creating a plan does not authorize implementation.
 
-Keep open-ended research and candidate workflows outside specifications. Use a separate exploration plan for what we might build next. When starting a concrete implementation slice, record its agreed behavior in the relevant specification without turning the wider research catalog into requirements.
+Keep open-ended research and candidate workflows outside specifications. Keep exploratory plans in local notes until a direction is agreed. When starting a concrete implementation slice, record its agreed behavior in the relevant specification without turning the wider research catalog into requirements.
 
 ## Format documents
 
 Every Markdown file except `README.md` starts with frontmatter containing a one-sentence `summary`. Ordinary documentation also has `kind: reference`, `explanation`, `how-to`, or `tutorial`. Plans and `AGENTS.md` omit `kind`.
 
-Specifications include `status` and `implementation`. Open plans omit `status`. An open plan has a next step someone is working on. A plan moves to `plans/archived/` with `status: archived` once its main work lands or no one is working on it. Preserve its findings, update links, and remove obsolete continuation instructions. Move follow-ups still wanted into the open plan that will do them, and record the rest as left undone in the archived plan. Add `read_when` only when the summary does not make the reading trigger clear. Put each field on one line and quote prose values.
+Specifications include `status` and `implementation`. Open plans omit `status`. An open plan has a next step someone is working on. A plan moves to `plans/archived/` with `status: archived` once its main work lands or no one is working on it. Preserve its findings, update links, and remove obsolete continuation instructions. Transfer active and deferred work as described in [the plans index](../plans/AGENTS.md). Add `read_when` only when the summary does not make the reading trigger clear. Put each field on one line and quote prose values.
 
 Use one top-level title, sentence-case headings, relative repository links, and prose without hard wrapping. README layout is flexible. Avoid unnecessary negative framing and inventories readers can derive from code.
 
@@ -75,6 +76,7 @@ Use one test harness thread for workspace and required ignored checks. Selected 
 RUST_MIN_STACK=8388608 cargo test --offline --workspace -- --test-threads=1
 RUST_MIN_STACK=8388608 cargo test --offline --release -p foveonic --example profile_pipeline -- --test-threads=1
 cargo clippy --offline --workspace --all-targets -- -D warnings
+CLIPPY_CONF_DIR=crates/foveonic/src/nodes cargo clippy --offline --locked -p foveonic --lib -- -A clippy::disallowed_methods
 CLIPPY_CONF_DIR=crates/foveonic/src/platform cargo clippy --offline -p foveonic -p foveonic-gui --lib --bin foveonic-gui --target wasm32-unknown-unknown -- -D warnings
 cargo fmt --all -- --check
 cargo run --offline -p docs-index -- --root "$PWD"

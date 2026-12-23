@@ -1,6 +1,7 @@
 //! Checks control validation, pass-through samples and pulls toward the calibrated color curves.
 
 use super::*;
+use crate::gpu::Context;
 
 const EXTENT: [u32; 2] = [12, 12];
 
@@ -8,12 +9,27 @@ fn run(input: &[f32], model: [f64; 9]) -> Vec<f32> {
     let gpu = Context::test();
     let prepared = Prepared::new(EXTENT, [1.; 3], model).unwrap();
     let source = gpu.upload("Chromatic ratio input", input).unwrap();
-    let output = apply(&gpu, &source, &prepared, &mut Profile::default()).unwrap();
+    let mut copies = Vec::new();
+    let ctx = &mut Run::kernel(&gpu, EXTENT, &mut copies);
+    let mut output = ctx
+        .upload_scratch(
+            Builder::kernel(EXTENT).table_slot("Chromatic ratio output", input.len()),
+            &vec![f32::NAN; input.len()],
+        )
+        .unwrap();
+    prepared
+        .apply(
+            ctx,
+            prepared.declare(&mut Builder::kernel(EXTENT)),
+            ReadBinding::new(&source),
+            output.write(),
+        )
+        .unwrap();
     assert_eq!(
         gpu.readback(&source).unwrap(),
         bytemuck::cast_slice::<f32, u8>(input)
     );
-    bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+    bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 
 /// Varied positive camera codes, with one pixel per non-positive case.

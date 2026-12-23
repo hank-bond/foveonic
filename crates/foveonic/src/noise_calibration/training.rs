@@ -5,10 +5,12 @@ use super::{
     groups, Calibration, Capture, Condition, Defect, SensorDefects, TrainingProgress,
     FORMAT_VERSION, MINIMUM_CAPTURES,
 };
+use crate::gpu::shader;
+use crate::graph::contract::{InitialContents::Zeroed, Scratch, Uniform};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Gpu, Kernel, Owner, ReadGuard,
+        Context, Gpu, Owner, ReadGuard,
     },
     nodes::sensor::{calibration, noise_model, shield_noise},
     source::{Result, Source},
@@ -47,45 +49,35 @@ fn floats(bytes: Vec<u8>) -> Vec<f32> {
         .map(|v| f32::from_le_bytes(*v))
         .collect()
 }
-fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<ReadGuard> {
+fn black_levels(gpu: &Context, original: &Scratch<f32>, source: &Source) -> Result<ReadGuard> {
     let params = calibration::black(&source.metadata)?;
-    let uniform = gpu.uniform(&params)?;
-    let mut histogram = gpu.storage("Cap black histogram", 3 * 4096 * 4)?;
-    let mut black = gpu.storage("Cap black levels", 12)?;
-    let mut trace = gpu.trace(false, 2);
-    gpu.dispatch(
-        Kernel::Histogram,
-        &mut [
-            (0, Read(original)),
-            (1, Write(histogram.write())),
-            (2, Read(&uniform)),
-        ],
-        [params.source[2].div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::BlackMean,
-        &mut [
-            (1, Read(&histogram)),
-            (2, Read(&uniform)),
-            (3, Write(black.write())),
-        ],
-        [3, 1],
-        &mut trace,
-    );
-    gpu.finish_capture_trace(&trace)?;
-    Ok(black)
+    let uniform = Uniform::new(gpu, &params)?;
+    let mut histogram = Scratch::plane(
+        gpu,
+        "Cap black histogram",
+        Zeroed,
+        [calibration::HISTOGRAM_BINS, calibration::BLACK_CHANNELS],
+    )?;
+    let mut black = Scratch::plane(
+        gpu,
+        "Cap black levels",
+        Zeroed,
+        [1, calibration::BLACK_CHANNELS],
+    )?;
+    params.histogram(gpu, &uniform, original.read(), histogram.write());
+    calibration::black_mean(gpu, &uniform, histogram.read(), black.write());
+    Ok(black.into_buffer())
 }
 fn measure_profiles(
     gpu: &Context,
-    original: &ReadGuard,
+    original: &Scratch<f32>,
     black: &ReadGuard,
     params: Params,
     regions: shield_noise::Regions,
 ) -> Result<FrameProfiles> {
     let [right, bottom] = shield_noise::training_profiles(
         gpu,
-        original,
+        original.read(),
         params.source[..2].try_into().unwrap(),
         regions,
     )?;
@@ -94,19 +86,16 @@ fn measure_profiles(
         "Active cap profiles",
         2 * u64::from(params.source[3]) * 3 * 4,
     )?;
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::CapProfiles,
+        shader::noise_calibration::training::CAP_PROFILES,
         &mut [
             (0, Read(&uniform)),
-            (1, Read(original)),
+            (1, Read(original.buffer())),
             (4, Read(black)),
             (5, Write(profiles.write())),
         ],
         [params.source[3], 2],
-        &mut trace,
     );
-    gpu.finish_capture_trace(&trace)?;
     let values = floats(gpu.readback(&profiles)?);
     let profiles: [Vec<[f64; 3]>; 2] = std::array::from_fn(|axis| {
         let n = if axis == 0 {
@@ -197,7 +186,7 @@ fn measure_group(
             return Err("Cap group has inconsistent sensor geometry".into());
         }
         params.source[2] = index as u32 + 1;
-        let original = gpu.upload_sensor("Original cap layers", &source.pixels)?;
+        let original = Scratch::upload_sensor(gpu, "Original cap layers", &source.pixels)?;
         let black = black_levels(gpu, &original, &source)?;
         frames.push(
             measure_profiles(gpu, &original, &black, *params, regions).map_err(|e| {
@@ -208,20 +197,17 @@ fn measure_group(
             })?,
         );
         let uniform = gpu.uniform(params)?;
-        let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
-            Kernel::CapAccumulate,
+            shader::noise_calibration::training::CAP_ACCUMULATE,
             &mut [
                 (0, Read(&uniform)),
-                (1, Read(&original)),
+                (1, Read(original.buffer())),
                 (2, Write(mean.write())),
                 (3, Write(m2.write())),
                 (4, Read(&black)),
             ],
             [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-            &mut trace,
         );
-        gpu.finish_capture_trace(&trace)?;
         executor.wait_for_submitted_work()?;
     }
     if cancelled() {
@@ -250,9 +236,8 @@ fn detect_defects(
         "Persistent cap defects",
         u64::from(MAXIMUM_GROUP_DEFECTS) * 16,
     )?;
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::CapDefects,
+        shader::noise_calibration::training::CAP_DEFECTS,
         &mut [
             (0, Read(&uniform)),
             (2, Read(&measurements.mean)),
@@ -261,9 +246,7 @@ fn detect_defects(
             (7, Write(records.write())),
         ],
         [params.source[0].div_ceil(8), params.source[1].div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_capture_trace(&trace)?;
     let n = u32::from_le_bytes(gpu.readback(&count)?[..4].try_into().unwrap());
     if n > MAXIMUM_GROUP_DEFECTS {
         return Err(format!("Too many persistent defect candidates ({n}) for {} ISO {}. Check that all inputs are lens-cap captures.",condition.camera_model,condition.iso).into());
@@ -327,7 +310,10 @@ pub(crate) fn train(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{nodes::sensor::calibrated_defects, noise_calibration::SensorDefects};
+    use crate::{
+        graph::contract::check_allocation, nodes::sensor::calibrated_defects,
+        noise_calibration::SensorDefects,
+    };
 
     #[test]
     fn capture_error_keeps_path_and_original_io_cause() {
@@ -385,7 +371,7 @@ mod tests {
             let original = gpu.upload("Test cap", &samples).unwrap();
             let uniform = gpu.uniform(&params).unwrap();
             gpu.dispatch(
-                Kernel::CapAccumulate,
+                shader::noise_calibration::training::CAP_ACCUMULATE,
                 &mut [
                     (0, Read(&uniform)),
                     (1, Read(&original)),
@@ -394,7 +380,6 @@ mod tests {
                     (4, Read(&black)),
                 ],
                 [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-                &mut gpu.trace(false, 1),
             );
             last = samples;
         }
@@ -409,7 +394,7 @@ mod tests {
             .storage("Test line profiles", u64::from(extent[0]) * 2 * 12)
             .unwrap();
         gpu.dispatch(
-            Kernel::CapProfiles,
+            shader::noise_calibration::training::CAP_PROFILES,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(&original)),
@@ -417,7 +402,6 @@ mod tests {
                 (5, Write(profiles.write())),
             ],
             [extent[0], 2],
-            &mut gpu.trace(false, 1),
         );
         let lines = floats(gpu.readback(&profiles).unwrap());
         assert!((lines[13 * 3 + 1] - (3. + 100. / 40.)).abs() < 1e-5);
@@ -427,7 +411,7 @@ mod tests {
             .storage("Test records", u64::from(MAXIMUM_GROUP_DEFECTS) * 16)
             .unwrap();
         gpu.dispatch(
-            Kernel::CapDefects,
+            shader::noise_calibration::training::CAP_DEFECTS,
             &mut [
                 (0, Read(&uniform)),
                 (2, Read(&mean)),
@@ -436,7 +420,6 @@ mod tests {
                 (7, Write(records.write())),
             ],
             [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-            &mut gpu.trace(false, 1),
         );
         let n = u32::from_le_bytes(gpu.readback(&count).unwrap()[..4].try_into().unwrap());
         assert_eq!(n, 3);
@@ -463,13 +446,18 @@ mod tests {
             points,
         };
         let defects = calibrated_defects::defects(&map).unwrap();
-        let fixed = calibrated_defects::apply(
-            &gpu,
-            &original,
-            &calibrated_defects::Prepared::new(defects.clone(), false),
-        )
-        .unwrap();
-        let result = floats(gpu.readback(&fixed).unwrap());
+        let repair = |input: &ReadGuard, clipped_only| {
+            check_allocation(
+                gpu.executor(),
+                "CalibratedDefects",
+                &calibrated_defects::Prepared::new(defects.clone(), clipped_only),
+                extent,
+                &[(input, extent)],
+                &[true],
+            )
+        };
+        let fixed = repair(&original, false);
+        let result = floats(gpu.readback(fixed.buffer()).unwrap());
         for (i, value) in result.iter().enumerate() {
             let pixel = (i / 3) as u32;
             let c = i % 3;
@@ -489,14 +477,9 @@ mod tests {
             })
             .collect();
         let quiet_input = gpu.upload("Quiet learned locations", &quiet).unwrap();
-        let quiet_fixed = calibrated_defects::apply(
-            &gpu,
-            &quiet_input,
-            &calibrated_defects::Prepared::new(defects.clone(), false),
-        )
-        .unwrap();
+        let quiet_fixed = repair(&quiet_input, false);
         assert_eq!(
-            gpu.readback(&quiet_fixed).unwrap(),
+            gpu.readback(quiet_fixed.buffer()).unwrap(),
             bytemuck::cast_slice::<_, u8>(&quiet)
         );
         // The immutable input is retained, and the final clipping pass touches only clipped layers.
@@ -504,13 +487,8 @@ mod tests {
             floats(gpu.readback(&original).unwrap())[persistent as usize * 3 + 1],
             63.
         );
-        let clipped_fixed = calibrated_defects::apply(
-            &gpu,
-            &original,
-            &calibrated_defects::Prepared::new(defects, true),
-        )
-        .unwrap();
-        let result = floats(gpu.readback(&clipped_fixed).unwrap());
+        let clipped_fixed = repair(&original, true);
+        let result = floats(gpu.readback(clipped_fixed.buffer()).unwrap());
         assert_eq!(result[clipped as usize * 3], 13.);
         assert_eq!(result[persistent as usize * 3 + 1], 63.);
     }

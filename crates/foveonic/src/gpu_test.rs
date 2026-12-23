@@ -1,7 +1,7 @@
 //! Checks GPU black estimation, signed calibration, and RGB16 orientation on small images.
 
 use crate::gpu::Binding::{Read, Write};
-use crate::gpu::{device_features, memory_hints, Gpu, Kernel};
+use crate::gpu::{device_features, memory_hints, Gpu};
 use crate::nodes::sensor::calibration::{CalibrationParams, EncodeParams};
 
 #[test]
@@ -114,25 +114,23 @@ fn shader_black_calibration_and_orientation() {
         .unwrap();
     let mut black = gpu.test_context().storage("Test black", 12).unwrap();
     let uniform = gpu.test_context().uniform(&params).unwrap();
-    gpu.dispatch(
-        Kernel::Histogram,
+    gpu.test_context().dispatch(
+        crate::gpu::shader::sensor::black::HISTOGRAM_PASS,
         &mut [
             (0, Read(&input)),
             (1, Write(histogram.write())),
             (2, Read(&uniform)),
         ],
         [2, 1],
-        &mut Default::default(),
     );
-    gpu.dispatch(
-        Kernel::BlackMean,
+    gpu.test_context().dispatch(
+        crate::gpu::shader::sensor::black::MEAN_PASS,
         &mut [
             (1, Read(&histogram)),
             (2, Read(&uniform)),
             (3, Write(black.write())),
         ],
         [3, 1],
-        &mut Default::default(),
     );
     let bytes = gpu.readback(&black).unwrap();
     assert_eq!(bytemuck::cast_slice::<u8, f32>(&bytes), &[100., 200., 300.]);
@@ -153,8 +151,8 @@ fn shader_black_calibration_and_orientation() {
         .unwrap();
     let uniform = gpu.test_context().uniform(&params).unwrap();
     let mut calibrated = gpu.test_context().storage("Test calibrated", 48).unwrap();
-    gpu.dispatch(
-        Kernel::Calibration,
+    gpu.test_context().dispatch(
+        crate::gpu::shader::sensor::calibrate::MAIN,
         &mut [
             (0, Read(&raw)),
             (1, Read(&black)),
@@ -163,7 +161,6 @@ fn shader_black_calibration_and_orientation() {
             (4, Write(calibrated.write())),
         ],
         [1, 1],
-        &mut Default::default(),
     );
     let bytes = gpu.readback(&calibrated).unwrap();
     assert_eq!(
@@ -209,8 +206,8 @@ fn shader_black_calibration_and_orientation() {
         };
         let uniform = gpu.test_context().uniform(&params).unwrap();
         let mut output = gpu.test_context().storage("Test RGB16", 32).unwrap();
-        gpu.dispatch(
-            Kernel::Encode,
+        gpu.test_context().dispatch(
+            crate::gpu::shader::finish::encode::MAIN,
             &mut [
                 (0, Read(&input)),
                 (1, Read(&uniform)),
@@ -218,7 +215,6 @@ fn shader_black_calibration_and_orientation() {
                 (3, Read(&transform)),
             ],
             [1, 1],
-            &mut Default::default(),
         );
         let bytes = gpu.readback(&output).unwrap();
         for (pixel, index) in bytes.as_chunks::<8>().0.iter().zip(order) {

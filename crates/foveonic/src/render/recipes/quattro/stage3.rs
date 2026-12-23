@@ -1,6 +1,7 @@
 //! Prepares local contrast and adaptive sharpening on native or working sensor grids.
 use super::WorkingGrid;
 use crate::{
+    graph::contract::{OutputId, UnsignedCodeRgb},
     nodes::finish::{proportional_sharpen, wavelet_contrast},
     source::{Metadata, Result},
 };
@@ -10,7 +11,7 @@ const LOWEST_UNSHARP_BASE: f32 = 0.15;
 const LOWEST_UNSHARP_MIX: f32 = 0.3;
 // LOW uses a 0.12 wavelet base instead of 0.15 and a sqrt(0.5) sharpening gain.
 const LOW_LOWEST_UNSHARP_SCALE: f32 = 0.8;
-pub(super) const LOW_SHARPEN_SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const LOW_SHARPEN_SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const HIGH_BOX_RADII: [u32; 2] = [7, 3];
 const LOW_BOX_RADII: [u32; 2] = [3, 2];
 const BOX_STRENGTHS: [f32; 2] = [0.2, 0.1];
@@ -116,8 +117,14 @@ fn sharpening_table(level: usize, iso_gain: f32, base: f32) -> Result<Vec<f32>> 
     knots[7] = a;
     knots[8] = b;
     knots[9..14].fill(c);
+    knots[14] = d;
     let logarithm = f64::from(iso_gain.log2());
     let variance = logarithm * logarithm / 36. + 1.;
+    Ok(adaptive_table(knots, variance, base))
+}
+
+pub(super) fn adaptive_table(mut knots: [f64; 15], variance: f64, base: f32) -> Vec<f32> {
+    let tail = knots[14];
     let base = f64::from(base);
     for value in &mut knots[..14] {
         *value = if base < 0. {
@@ -127,9 +134,9 @@ fn sharpening_table(level: usize, iso_gain: f32, base: f32) -> Result<Vec<f32>> 
         };
     }
     knots[14] = if base < 0. {
-        base.mul_add(0.5, 1.) * d * 0.5
+        base.mul_add(0.5, 1.) * tail * 0.5
     } else {
-        variance.mul_add(base, d * 0.5)
+        variance.mul_add(base, tail * 0.5)
     };
     let mut table = vec![0.; ADAPTIVE_TABLE_LENGTH];
     for segment in 0..14 {
@@ -143,35 +150,31 @@ fn sharpening_table(level: usize, iso_gain: f32, base: f32) -> Result<Vec<f32>> 
         }
     }
     table[ADAPTIVE_TABLE_LENGTH - 1] = knots[14] as f32;
-    Ok(table)
+    table
 }
+
 pub(super) fn prepare_sharpen(
     metadata: &Metadata,
-    level: usize,
-    base: f32,
-    preserve_dark: bool,
-    grid: WorkingGrid,
+    extent: [u32; 2],
+    controls: Controls,
 ) -> Result<proportional_sharpen::Prepared> {
     let iso_gain = capture_iso_gain(metadata)?;
     let log_iso = iso_gain.log2();
     let absolute_limit = ((log_iso * log_iso) * 8000.) / 36. + SHARPEN_DETAIL_LIMIT;
     proportional_sharpen::Prepared::new(
-        extent(metadata, grid)?,
+        extent,
         // The ordinary wrapper leaves SharpData's mode string empty. Its
         // standalone initializer supports Portrait, but this caller does not
         // select that branch. Portrait still changes LCE and reconstruction.
-        sharpening_table(level, iso_gain, base)?,
+        sharpening_table(controls.sharpen_level, iso_gain, controls.sharpen_base)?,
         iso_gain,
         absolute_limit,
         SHARPEN_LUMA_LIMIT,
-        (if metadata.is_quattro_low() {
-            LOW_SHARPEN_SCALE
-        } else {
-            1.
-        }) * grid.factor().sqrt(),
-        preserve_dark,
+        sharpen_scale(metadata) * controls.grid.factor().sqrt(),
+        controls.preserve_dark_detail,
     )
 }
+
 /// Ordinary single-input color sharpening follows the same base as the
 /// proportional table. Portrait and high ISO reduce its caller amount.
 pub(super) fn color_sharpen_amount(metadata: &Metadata, mode: &str, base: f32) -> Result<f32> {
@@ -182,15 +185,21 @@ pub(super) fn color_sharpen_amount(metadata: &Metadata, mode: &str, base: f32) -
         1.
     };
     let base = f64::from(base);
-    let scale = if metadata.is_quattro_low() {
+    Ok(
+        ((base + base * 0.5 * f64::from(caller_amount)) as f32 / iso_gain.sqrt())
+            * sharpen_scale(metadata),
+    )
+}
+
+pub(super) fn sharpen_scale(metadata: &Metadata) -> f32 {
+    if metadata.is_quattro_low() {
         LOW_SHARPEN_SCALE
     } else {
         1.
-    };
-    Ok(((base + base * 0.5 * f64::from(caller_amount)) as f32 / iso_gain.sqrt()) * scale)
+    }
 }
 
-fn capture_iso_gain(metadata: &Metadata) -> Result<f32> {
+pub(super) fn capture_iso_gain(metadata: &Metadata) -> Result<f32> {
     let gain = (metadata.scalar("CaptureISO")? / 100.) as f32;
     if !gain.is_finite() || gain <= 0. {
         return Err("invalid spatial-appearance ISO gain".into());
@@ -202,11 +211,12 @@ pub(super) fn uses_box_contrast(metadata: &Metadata) -> Result<bool> {
     Ok(capture_iso_gain(metadata)? >= 8.)
 }
 
-pub(super) fn prepare_box_contrast(
+fn prepare_box_contrast(
     metadata: &Metadata,
-    level: usize,
-    grid: WorkingGrid,
+    controls: Controls,
+    extent: [u32; 2],
 ) -> Result<crate::nodes::finish::box_contrast::Prepared> {
+    let level = controls.contrast_level;
     if level > 6 {
         return Err("unsupported local contrast level".into());
     }
@@ -216,9 +226,9 @@ pub(super) fn prepare_box_contrast(
     } else {
         HIGH_BOX_RADII
     };
-    let radii = native.map(|radius| radius.div_ceil(grid.divisor()).max(1));
+    let radii = native.map(|radius| radius.div_ceil(controls.grid.divisor()).max(1));
     crate::nodes::finish::box_contrast::Prepared::new(
-        extent(metadata, grid)?,
+        extent,
         std::array::from_fn(|i| (radii[i], control * BOX_STRENGTHS[i])),
         capture_iso_gain(metadata)?,
     )
@@ -252,69 +262,31 @@ pub(super) struct Controls {
     pub region: Option<[u32; 4]>,
 }
 
-/// Retain full physical planes here. Generic finishing owns the active crop.
-/// Local contrast and sharpening have independently selected reference levels.
-pub(super) fn build(
-    graph: &mut crate::graph::Graph,
-    metadata: &Metadata,
-    rgb: usize,
-    detail: usize,
-    mode: &str,
-    controls: Controls,
-) -> Result<usize> {
-    use crate::graph::Operation;
-    let converted = build_contrast(graph, metadata, rgb, mode, controls)?;
-    let prepared = prepare_sharpen(
-        metadata,
-        controls.sharpen_level,
-        controls.sharpen_base,
-        controls.preserve_dark_detail,
-        controls.grid,
-    )?;
-    let prepared = if let Some(rect) = controls.region {
-        prepared.with_extent([rect[2] - rect[0], rect[3] - rect[1]])?
-    } else {
-        prepared
-    };
-    graph.add(
-        Operation::ProportionalSharpen(std::sync::Arc::new(prepared)),
-        &[converted, detail],
-    )
-}
-
 /// Composes the shared local-contrast operations before a supplied sharpening response.
 pub(super) fn build_contrast(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
-    rgb: usize,
+    rgb: OutputId<UnsignedCodeRgb>,
     mode: &str,
     controls: Controls,
-) -> Result<usize> {
-    use crate::{
-        graph::Operation,
-        nodes::color::packed_lab::{Direction, Prepared},
-    };
+) -> Result<OutputId<UnsignedCodeRgb>> {
+    use crate::nodes::color::packed_lab::{Codes, Prepared};
+    use std::sync::Arc;
+    let full = extent(metadata, controls.grid)?;
     let extent = if let Some(rect) = controls.region {
         [rect[2] - rect[0], rect[3] - rect[1]]
     } else {
-        extent(metadata, controls.grid)?
+        full
     };
     let converted = if uses_box_contrast(metadata)? {
-        let prepared = prepare_box_contrast(metadata, controls.contrast_level, controls.grid)?;
-        let prepared = if controls.region.is_some() {
-            prepared.with_extent(extent)?
-        } else {
-            prepared
-        };
-        graph.add(
-            Operation::BoxContrast(std::sync::Arc::new(prepared)),
-            &[rgb],
-        )?
+        let prepared = prepare_box_contrast(metadata, controls, extent)?;
+        let node = graph.connect(prepared, "", |p| Ok([p.input.bind(rgb)]))?;
+        node.id(&node.ports.output)?
     } else {
-        let lab = graph.add(
-            Operation::PackedLab(Prepared::new(extent, Direction::Forward, RGB_TO_XYZ)?),
-            &[rgb],
-        )?;
+        let node = graph.connect(Prepared::new(extent, Codes::Lab, RGB_TO_XYZ)?, "", |p| {
+            Ok([p.codes.input().from(rgb.index())])
+        })?;
+        let lab = node.id(node.ports.codes.output())?;
         let prepared = prepare_lce(
             metadata,
             controls.contrast_level,
@@ -327,14 +299,13 @@ pub(super) fn build_contrast(
         } else {
             prepared
         };
-        let adjusted = graph.add(
-            Operation::WaveletContrast(std::sync::Arc::new(prepared)),
-            &[lab],
-        )?;
-        graph.add(
-            Operation::PackedLab(Prepared::new(extent, Direction::Inverse, XYZ_TO_RGB)?),
-            &[adjusted],
-        )?
+        let node = graph.connect(Arc::new(prepared), "", |p| Ok([p.input.bind(lab)]))?;
+        let adjusted = node.id(&node.ports.output)?;
+        let node = graph.connect(Prepared::new(extent, Codes::Rgb, XYZ_TO_RGB)?, "", |p| {
+            Ok([p.codes.input().bind(adjusted)])
+        })?;
+        let output = node.id(node.ports.codes.output())?;
+        graph.output_id(output.index(), UnsignedCodeRgb)?
     };
     Ok(converted)
 }
@@ -347,39 +318,34 @@ mod tests {
     fn packed_lab_ports_require_explicit_conversion() {
         use crate::{
             graph::{DataType, Graph, Operation},
-            nodes::color::packed_lab::{Direction, Prepared},
+            nodes::color::packed_lab::{Codes, Prepared},
         };
         let mut graph = Graph::default();
         let rgb = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::UnsignedCodeRgb,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         assert!(graph
             .add(
-                Operation::PackedLab(
-                    Prepared::new([128, 128], Direction::Inverse, XYZ_TO_RGB).unwrap()
-                ),
+                Operation::PackedLab(Prepared::new([128, 128], Codes::Rgb, XYZ_TO_RGB).unwrap()),
                 &[rgb]
             )
             .is_err());
         let lab = graph
             .add(
-                Operation::PackedLab(
-                    Prepared::new([128, 128], Direction::Forward, RGB_TO_XYZ).unwrap(),
-                ),
+                Operation::PackedLab(Prepared::new([128, 128], Codes::Lab, RGB_TO_XYZ).unwrap()),
                 &[rgb],
             )
             .unwrap();
         assert_eq!(graph.outputs[lab].data, DataType::PackedLabCodes);
         assert!(graph
             .add(
-                Operation::PackedLab(
-                    Prepared::new([128, 128], Direction::Forward, RGB_TO_XYZ).unwrap()
-                ),
+                Operation::PackedLab(Prepared::new([128, 128], Codes::Lab, RGB_TO_XYZ).unwrap()),
                 &[lab]
             )
             .is_err());

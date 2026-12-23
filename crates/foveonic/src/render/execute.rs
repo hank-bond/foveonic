@@ -1,25 +1,31 @@
 //! Executes typed graph operations with selective outputs and guarded GPU storage.
 
 use super::Engine;
-use crate::nodes::{
-    color::{pattern, reconstruction},
-    sensor::{banding, camera_repair, color_field, despeckle, highlight},
-};
+use crate::graph::contract::{InputGrid, Invocation, Returned};
+use crate::source::Metadata;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    },
-    source::Metadata,
-};
-use crate::{
-    graph::{DataType, Graph, Operation},
+    graph::{Graph, Operation},
     image::{Description, RenderedImage},
-    interactive::Execution,
+    interactive::{Cache, Execution, GraphInputs},
     profile::Profile,
     source::{Result, Source},
 };
 use web_time::Instant;
+
+/// Describe hits without making the profiler a reader of unused buffers.
+fn observed_value<'a>(
+    graph: &Graph,
+    id: usize,
+    values: &'a [Option<Value>],
+    cached: &[bool],
+    execution: &'a Execution<'_>,
+) -> Option<&'a Value> {
+    if cached[id] && values[id].is_none() {
+        execution.cached(&graph.outputs[id].cache_name())
+    } else {
+        values[id].as_ref()
+    }
+}
 
 fn resource_observation(value: &Value) -> crate::profile::ResourceObservation {
     let (allocation_id, generation) = value.buffer.identity();
@@ -75,6 +81,7 @@ fn trace_graph_outputs(
     graph_id: Option<u64>,
     graph: &Graph,
     ids: &[usize],
+    extents: &[[u32; 2]],
     values: &[Option<Value>],
     cached: &[bool],
     reachable: Option<&[bool]>,
@@ -93,6 +100,8 @@ fn trace_graph_outputs(
                 }
                 fields
                     .u64("output_id", id as u64)
+                    .u64("width", extents[id][0] as u64)
+                    .u64("height", extents[id][1] as u64)
                     .str("name", &graph.outputs[id].cache_name())
                     .str("data_type", &format!("{:?}", graph.outputs[id].data))
                     .bool("seeded", cached[id])
@@ -101,7 +110,7 @@ fn trace_graph_outputs(
                     .u64("producer", graph.outputs[id].producer as u64)
                     .str(
                         "dependencies",
-                        &serde_json::to_string(&graph.outputs[id].dependencies)
+                        &serde_json::to_string(graph.dependencies(id))
                             .expect("graph output dependencies"),
                     );
                 if let Some(reachable) = reachable {
@@ -117,7 +126,7 @@ fn trace_graph_outputs(
                         fields.u64("cache_version", version);
                     }
                 }
-                if let Some(value) = &values[id] {
+                if let Some(value) = observed_value(graph, id, values, cached, execution) {
                     let (allocation_id, generation) = value.buffer.identity();
                     fields
                         .u64("allocation_id", allocation_id)
@@ -130,58 +139,16 @@ fn trace_graph_outputs(
     }
 }
 
-/// Image outputs the executor allocates for single-pass nodes.
-const IMAGE_LABEL: &str = "Image output";
 pub(crate) const TICK_WAIT_STAGE: &str = "complete graph tick";
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ScalarParams {
-    source: [u32; 4],
-    value: [f32; 4],
-}
-
-/// Tone may get recycled storage, but admission reserves a fresh RGB output.
-pub(super) fn tone_allocation(
-    extent: [u32; 2],
-    curve_len: usize,
-) -> Option<super::allocation::GpuAllocation> {
-    use super::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-    GpuAllocation::new(
-        image_bytes(extent, 3)?,
-        uploaded_bytes::<f32>(curve_len)?.checked_add(uploaded_bytes::<ScalarParams>(1)?)?,
-    )
-}
-
-/// A node's input extent: its first read input with an image extent, or
-/// the graph's root input. The plan and the run both size a node by it, so
-/// what a run teaches scales the plan's estimate.
-fn input_extent(
-    reads: &[usize],
-    extent: impl Fn(usize) -> Option<[u32; 2]>,
-    context: Input<'_>,
-) -> [u32; 2] {
-    reads
-        .iter()
-        .find_map(|id| extent(*id))
-        .unwrap_or_else(|| context.extent())
-}
-
-/// The byte length the plan gives a node's output in `slot`, as its data type
-/// sizes it, and the extent it passes on. Like a run's values, only a
-/// described output passes one on.
 fn planned_output(
-    graph: &Graph,
-    node: &crate::graph::Node,
-    slot: usize,
-    input_extent: [u32; 2],
-) -> Option<(Option<[u32; 2]>, u64)> {
-    let extent = node.operation.output_extent(slot, input_extent);
-    let data = graph.outputs[node.outputs[slot]].data;
-    let described = data
-        .image_description(extent)
-        .map(|description| description.extent);
-    Some((described, data.planned_bytes(extent)?))
+    output: &crate::graph::Output,
+    extent: [u32; 2],
+) -> Option<crate::gpu::DeclaredOutput> {
+    Some(crate::gpu::DeclaredOutput {
+        name: output.name,
+        bytes: output.data.byte_len(extent)?,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +159,44 @@ pub(super) enum Input<'a> {
 }
 
 impl Input<'_> {
+    fn import(
+        self,
+        gpu: &crate::gpu::Context,
+        kind: crate::graph::boundary::Import,
+        extent: [u32; 2],
+    ) -> Result<crate::gpu::ReadGuard> {
+        use crate::graph::boundary::Import;
+        match kind {
+            Import::Original(storage) => {
+                let Input::Source(source) = self else {
+                    return Err("sensor input context required".into());
+                };
+                if source.storage() != storage || extent != self.extent() {
+                    return Err("source storage does not match graph input".into());
+                }
+                gpu.upload_sensor("Original sensor layers", &source.pixels)
+            }
+            Import::Rendered(data) => {
+                let Input::Rendered(image) = self else {
+                    return Err("rendered input context required".into());
+                };
+                if data
+                    .image_description(image.description.extent)
+                    .map(|mut d| {
+                        d.view_baked = image.description.view_baked;
+                        d.linear_white = image.description.linear_white;
+                        d
+                    })
+                    != Some(image.description)
+                    || image.buffer.size() != image.description.byte_len()
+                {
+                    return Err("imported image representation does not match graph input".into());
+                }
+                Ok(image.buffer.clone())
+            }
+        }
+    }
+
     /// Storage extent of the graph's root input.
     pub(super) fn extent(&self) -> [u32; 2] {
         match self {
@@ -221,66 +226,36 @@ impl std::fmt::Display for SourceRequired {
 }
 impl std::error::Error for SourceRequired {}
 
-fn check_residual_extents(
-    params: &crate::nodes::color::residual_finish::Params,
-    inherited: [u32; 2],
-    gain: &Value,
-) -> Result<()> {
-    if inherited != params.extent() || gain.description.map(|d| d.extent) != Some(inherited) {
-        return Err("residual finishing requires matching RGB and gain extents".into());
-    }
-    Ok(())
-}
-
-/// Runs a node that rewrites its input. The last graph reader takes the value,
-/// so the node rewrites the buffer when nothing else holds it. When the node
-/// copied instead, the profile records who held the input.
-#[allow(clippy::too_many_arguments)]
-fn rewrite_input(
-    values: &mut [Option<Value>],
-    consumers: &[usize],
+fn copy_reason(
+    values: &[Option<Value>],
+    readers: usize,
     targets: &[usize],
     execution: &Execution<'_>,
-    profile: &mut Profile,
-    stage: &'static str,
+    checkpoint: bool,
     id: usize,
-    apply: impl FnOnce(crate::gpu::ReadGuard, &mut Profile) -> Result<crate::gpu::ReadGuard>,
-) -> Result<crate::gpu::ReadGuard> {
+    input: &crate::gpu::ReadGuard,
+) -> crate::profile::CopyReason {
     use crate::profile::CopyReason;
-    let input = last_read_or_share(values, consumers, id);
-    let (allocation, bytes) = (input.identity().0, input.size());
-    let reason = profile.mode.enabled().then(|| {
-        let target = targets.contains(&id);
-        let shares = |held: &crate::gpu::ReadGuard| held.shares_storage(&input);
-        if consumers[id] > 1 + usize::from(target) {
-            CopyReason::LaterReader
-        } else if execution.checkpoints.contains(&id) {
-            CopyReason::Checkpoint
-        } else if target {
-            CopyReason::Requested
-        } else if execution
-            .cache
-            .as_deref()
-            .is_some_and(|cache| cache.buffers().any(shares))
-        {
-            CopyReason::Cached
-        } else if values.iter().flatten().any(|value| shares(&value.buffer)) {
-            // Another live value of this graph is an alias of the input.
-            CopyReason::LaterReader
-        } else {
-            CopyReason::Unexplained
-        }
-    });
-    let output = apply(input, profile)?;
-    // A node with nothing to repair returns its input, and a sole owner rewrites it.
-    if let (Some(reason), true) = (reason, output.identity().0 != allocation) {
-        profile.copies.push(crate::profile::ForcedCopy {
-            stage,
-            bytes,
-            reason,
-        });
+    let target = targets.contains(&id);
+    let shares = |held: &crate::gpu::ReadGuard| held.shares_storage(input);
+    if readers > 1 + usize::from(target) {
+        CopyReason::LaterReader
+    } else if checkpoint {
+        CopyReason::Checkpoint
+    } else if target {
+        CopyReason::Requested
+    } else if execution
+        .cache
+        .as_deref()
+        .is_some_and(|cache| cache.buffers().any(shares))
+    {
+        CopyReason::Cached
+    } else if values.iter().flatten().any(|value| shares(&value.buffer)) {
+        // Another live value of this graph is an alias of the input.
+        CopyReason::LaterReader
+    } else {
+        CopyReason::Unexplained
     }
-    Ok(output)
 }
 
 /// The graph's last reader takes the value, so its node can reuse the buffer
@@ -361,22 +336,25 @@ pub(super) fn report_graph_failure(
 /// Walks one graph's uncached nodes and owns live storage between steps. Each step
 /// borrows the same graph, input, execution cache and profile. An error is terminal.
 pub(super) struct Traversal {
+    /// Outputs in port order for each node that runs. Skipped nodes have none.
+    declarations: Vec<Vec<crate::gpu::DeclaredOutput>>,
+    extents: Vec<[u32; 2]>,
     next_node: usize,
     graph_id: Option<u64>,
-    trace: crate::gpu::GpuTrace,
     values: Vec<Option<Value>>,
     cached: Vec<bool>,
     required: Vec<bool>,
     reachable: Option<Vec<bool>>,
-    reads: Vec<Vec<usize>>,
     consumers: Vec<usize>,
     targets: Vec<usize>,
+    checkpoints: Vec<usize>,
     stage_total: usize,
     stage_completed: usize,
     pending_stages: usize,
     /// Profile index of the node observation from the latest step, completed at its tick.
     pending_observation: Option<usize>,
-    shared_ranges: Option<Vec<(usize, usize, usize)>>,
+    uploads: Vec<crate::gpu::TableUpload>,
+    pending_timings: Vec<(usize, Vec<crate::gpu::PendingTimings>)>,
     /// GPU memory by owner while the graph runs, when a profile or the
     /// memory log asks for it.
     memory: Option<(crate::gpu_memory::MemoryWindow, Vec<&'static str>)>,
@@ -461,13 +439,12 @@ impl Engine {
         let preparation =
             (profile.mode.enabled() || crate::diagnostics::enabled()).then(Instant::now);
         let gpu = &self.gpu;
-        let trace = gpu.trace(profile.mode.gpu(), graph.nodes.len() as u32 * 2);
-        let values: Vec<Option<Value>> = graph
-            .outputs
-            .iter()
-            .map(|output| execution.seed(&output.cache_name()))
-            .collect();
-        let cached: Vec<bool> = values.iter().map(Option::is_some).collect();
+        let GraphInputs {
+            values,
+            cached,
+            needed,
+            checkpoints,
+        } = execution.bind(graph, targets, graph_id)?;
         if profile.mode.enabled() {
             profile.graphs.push(crate::profile::GraphObservation {
                 id: graph_id.expect("enabled graph has an identity"),
@@ -481,7 +458,7 @@ impl Engine {
                         id,
                         name: output.cache_name(),
                         producer: output.producer,
-                        dependencies: output.dependencies.clone(),
+                        dependencies: graph.nodes[output.producer].inputs.clone(),
                         data_type: format!("{:?}", output.data),
                         session_hint: graph.session_outputs.contains(&id),
                         sensor_data: graph.sensor_data_outputs.contains(&id),
@@ -489,59 +466,55 @@ impl Engine {
                     .collect(),
             });
         }
-        let required = if cached.iter().any(|cached| *cached) {
-            graph.required_until(targets, &cached)?
-        } else {
-            graph.required(targets)?
-        };
-        if let (Some(graph_id), Some(cache)) = (graph_id, execution.cache.as_deref()) {
-            cache.trace_checkpoints(graph_id);
-        }
         if matches!(context, Input::Metadata(_))
             && graph.outputs.iter().enumerate().any(|(id, output)| {
-                required[id]
+                needed[id]
                     && !cached[id]
                     && matches!(
                         graph.nodes[output.producer].operation,
-                        Operation::Source | Operation::SourcePhaseCells
+                        Operation::Source(_) | Operation::SourcePhaseCells(_)
                     )
             })
         {
             return Err(Box::new(SourceRequired));
         }
-        // A cached main output does not guarantee that a side output is cached.
         // Request only what is missing so a partial run cannot replace retained values.
-        let reachable =
-            (profile.mode.enabled() || crate::diagnostics::enabled()).then(|| required.clone());
-        let required: Vec<bool> = required
+        let required: Vec<bool> = needed
             .iter()
             .zip(&cached)
             .map(|(needed, cached)| *needed && !*cached)
             .collect();
-        let mut reads = vec![Vec::new(); graph.nodes.len()];
-        for (id, output) in graph.outputs.iter().enumerate() {
-            if required[id] && !cached[id] {
-                for &input in &output.dependencies {
-                    if !reads[output.producer].contains(&input) {
-                        reads[output.producer].push(input);
-                    }
+        let reachable = (profile.mode.enabled() || crate::diagnostics::enabled()).then_some(needed);
+        let mut consumers = vec![0; graph.outputs.len()];
+        let extents = graph.extents(context.extent());
+        let mut declarations = Vec::with_capacity(graph.nodes.len());
+        let mut stage_total = 0;
+        for node in &graph.nodes {
+            let mut outputs = Vec::new();
+            if node.outputs.iter().any(|&id| required[id]) {
+                stage_total += 1;
+                for input in node.distinct_inputs() {
+                    consumers[input] += 1;
+                }
+                outputs.reserve_exact(node.outputs.len());
+                for &id in &node.outputs {
+                    outputs.push(
+                        planned_output(&graph.outputs[id], extents[id])
+                            .ok_or("output size overflow")?,
+                    );
                 }
             }
-        }
-        let mut consumers = vec![0; graph.outputs.len()];
-        for inputs in &reads {
-            for &input in inputs {
-                consumers[input] += 1;
-            }
+            declarations.push(outputs);
         }
         for &target in targets {
             consumers[target] += 1;
         }
-        let stage_total = graph
-            .nodes
-            .iter()
-            .filter(|node| node.outputs.iter().any(|id| required[*id] && !cached[*id]))
-            .count();
+        // The cache is the last reader of each newly produced checkpoint.
+        for &id in &checkpoints {
+            if required[id] {
+                consumers[id] += 1;
+            }
+        }
         let stage_completed = 0;
         if stage_total == 0 {
             if let Some(progress) = execution.progress {
@@ -554,27 +527,28 @@ impl Engine {
         if let Some(start) = preparation {
             profile.record("prepare graph execution", start);
         }
-        let shared_ranges = profile.mode.gpu().then(Vec::new);
         let memory = (profile.mode.enabled() || gpu_memory_log().is_some()).then(|| {
             let targets = targets.iter().map(|&id| graph.outputs[id].name).collect();
             (gpu.memory_window(), targets)
         });
         Ok(Traversal {
+            declarations,
+            extents,
             next_node: 0,
             graph_id,
-            trace,
             values,
             cached,
             required,
             reachable,
-            reads,
             consumers,
             targets: targets.to_vec(),
+            checkpoints,
             stage_total,
             stage_completed,
             pending_stages: 0,
             pending_observation: None,
-            shared_ranges,
+            uploads: Vec::new(),
+            pending_timings: Vec::new(),
             memory,
             log: gpu_memory_log().map(|_| MemoryLogEntry {
                 started_unix_ms: unix_ms(),
@@ -588,6 +562,10 @@ impl Engine {
 impl Traversal {
     pub(super) fn graph_id(&self) -> Option<u64> {
         self.graph_id
+    }
+
+    pub(super) fn output_extent(&self, id: usize) -> [u32; 2] {
+        self.extents[id]
     }
 
     pub(super) fn next_node(&self) -> usize {
@@ -604,86 +582,86 @@ impl Traversal {
         }
     }
 
-    /// Estimated GPU allocations for every remaining node, from what its kind
-    /// took on this device once it has run and from its seed before, with the
-    /// bytes each node releases once it has read its inputs for the last time.
-    /// Profiling and diagnostics do not change it.
+    /// Credit each released allocation to the last reader of its storage.
     pub(super) fn allocation_plan(
         &self,
-        gpu: &crate::gpu::Gpu,
         graph: &Graph,
         context: Input<'_>,
     ) -> Option<Vec<super::allocation::NodeCost>> {
-        let mut extents: Vec<_> = self
-            .values
-            .iter()
-            .map(|value| {
-                value
-                    .as_ref()
-                    .and_then(|value| value.description.map(|description| description.extent))
-            })
-            .collect();
-        let mut sizes: Vec<u64> = self
-            .values
-            .iter()
-            .map(|value| value.as_ref().map_or(0, |value| value.buffer.capacity()))
-            .collect();
-        let mut consumers = self.consumers.clone();
         let mut costs = vec![super::allocation::NodeCost::default(); graph.nodes.len()];
-        for (index, node) in graph.nodes.iter().enumerate().skip(self.next_node) {
-            let outputs: Vec<_> = node.outputs.iter().map(|id| self.required[*id]).collect();
-            if !outputs.iter().any(|required| *required) {
+        // Walk backwards so every alias extends its input to the last read of
+        // the shared storage. Only producers that run can grant release credit.
+        let retained = costs.len();
+        let mut last_read = vec![0; graph.outputs.len()];
+        for &id in self.targets.iter().chain(&self.checkpoints) {
+            last_read[id] = retained;
+        }
+        for (index, node) in graph.nodes.iter().enumerate().skip(self.next_node).rev() {
+            let declared = &self.declarations[index];
+            if declared.is_empty() {
                 continue;
             }
-            let input_extent = input_extent(&self.reads[index], |id| extents[id], context);
+            let outputs: Vec<_> = node.outputs.iter().map(|id| self.required[*id]).collect();
+            let alias = node
+                .operation
+                .storage_alias()
+                .map(|pair| (node.inputs[pair.input], node.outputs[pair.output]))
+                .filter(|&(_, id)| self.required[id]);
+            for &id in &node.inputs {
+                let end = alias
+                    .filter(|&(source, _)| id == source)
+                    .map_or(index, |(_, out)| last_read[out].max(index));
+                last_read[id] = last_read[id].max(end);
+            }
+            let input_extent = node.input_extent(&self.extents, context.extent());
             let mut output_bytes = 0_u64;
-            for (slot, (&id, required)) in node.outputs.iter().zip(&outputs).enumerate() {
-                if *required {
-                    let (extent, bytes) = planned_output(graph, node, slot, input_extent)?;
-                    extents[id] = extent;
-                    sizes[id] = bytes;
-                    output_bytes = output_bytes.checked_add(bytes)?;
+            for (&id, output) in node.outputs.iter().zip(declared) {
+                if self.required[id] && alias.is_none_or(|(_, out)| out != id) {
+                    if last_read[id] != retained {
+                        let reader = &mut costs[last_read[id]];
+                        reader.released_bytes = reader.released_bytes.checked_add(output.bytes)?;
+                    }
+                    output_bytes = output_bytes.checked_add(output.bytes)?;
                 }
             }
             let (allocation, basis) = super::allocation::node_allocation(
-                gpu.learned(node.operation.kind()),
                 &node.operation,
                 &outputs,
                 input_extent,
                 output_bytes,
+                declared,
             )?;
-            let mut released_bytes = 0_u64;
-            for &id in &self.reads[index] {
-                consumers[id] -= 1;
-                if consumers[id] == 0 && !graph.session_outputs.contains(&id) {
-                    released_bytes = released_bytes.checked_add(sizes[id])?;
-                }
-            }
             costs[index] = super::allocation::NodeCost {
                 allocation,
-                released_bytes,
                 basis,
                 input_extent: Some(input_extent),
+                ..Default::default()
             };
         }
         Some(costs)
     }
 
     pub(super) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        retained
+            .add_bytes(self.declarations.capacity() * size_of::<Vec<crate::gpu::DeclaredOutput>>());
+        for outputs in &self.declarations {
+            retained.add_bytes(outputs.capacity() * size_of::<crate::gpu::DeclaredOutput>());
+        }
+        retained.add_bytes(self.uploads.capacity() * size_of::<crate::gpu::TableUpload>());
+        retained.add_bytes(self.extents.capacity() * size_of::<[u32; 2]>());
         retained.add_bytes(self.values.capacity() * size_of::<Option<Value>>());
         retained.add_bytes(self.cached.capacity() * size_of::<bool>());
         retained.add_bytes(self.required.capacity() * size_of::<bool>());
         if let Some(reachable) = &self.reachable {
             retained.add_bytes(reachable.capacity() * size_of::<bool>());
         }
-        retained.add_bytes(self.reads.capacity() * size_of::<Vec<usize>>());
-        for reads in &self.reads {
-            retained.add_bytes(reads.capacity() * size_of::<usize>());
-        }
-        retained
-            .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
-        if let Some(ranges) = &self.shared_ranges {
-            retained.add_bytes(ranges.capacity() * size_of::<(usize, usize, usize)>());
+        retained.add_bytes(
+            (self.consumers.capacity() + self.targets.capacity() + self.checkpoints.capacity())
+                * size_of::<usize>(),
+        );
+        // Asynchronous readbacks have no audited retained-size contract.
+        if !self.pending_timings.is_empty() {
+            return None;
         }
         if let Some(log) = &self.log {
             retained.add_bytes(log.runs.capacity() * size_of::<LoggedRun>());
@@ -693,11 +671,15 @@ impl Traversal {
                 );
             }
         }
-        self.trace.account(retained)
+        Some(())
     }
 
     pub(super) fn buffers(&self) -> impl Iterator<Item = &crate::gpu::ReadGuard> {
-        self.values.iter().flatten().map(|value| &value.buffer)
+        self.values
+            .iter()
+            .flatten()
+            .map(|value| &value.buffer)
+            .chain(self.uploads.iter().map(|upload| &upload.buffer))
     }
 
     /// Run skipped nodes and at most one required node in the current GPU tick.
@@ -713,35 +695,37 @@ impl Traversal {
     ) -> Result<bool> {
         let gpu = &engine.gpu;
         let Self {
+            declarations,
+            extents,
             next_node,
             graph_id,
-            trace,
             values,
             cached,
             required,
             reachable,
-            reads,
             consumers,
             targets,
+            checkpoints,
             stage_total,
             stage_completed,
             pending_stages,
             pending_observation,
-            shared_ranges,
+            pending_timings,
+            uploads,
             memory: _,
             log,
         } = self;
         let graph_id = *graph_id;
         while *next_node < graph.nodes.len() {
             let node_index = *next_node;
-            *next_node += 1;
             let node = &graph.nodes[node_index];
             execution.check()?;
             let _node_context = crate::diagnostics::current_context().map(|mut context| {
                 context.node = Some(node_index as u64);
                 crate::diagnostics::enter(context)
             });
-            let run = node.outputs.iter().any(|id| required[*id] && !cached[*id]);
+            let declared = &declarations[node_index];
+            let run = !declared.is_empty();
             let _node_scope = crate::diagnostics::scope_with(
                 crate::diagnostics::Category::Graph,
                 node.operation.label(),
@@ -780,9 +764,10 @@ impl Traversal {
                             name: graph.outputs[id].cache_name(),
                             required: reachable[id],
                             cached_available: cached[id],
-                            requested_for_execution: run && required[id],
+                            requested_for_execution: required[id],
                             published: false,
-                            resource: values[id].as_ref().map(resource_observation),
+                            resource: observed_value(graph, id, values, cached, execution)
+                                .map(resource_observation),
                         })
                         .collect(),
                     executed: run,
@@ -793,10 +778,8 @@ impl Traversal {
                     retirement_ms: None,
                     total_ms: None,
                     activity: None,
-                    nested_gpu_start: profile.gpu.len(),
-                    nested_gpu_end: profile.gpu.len(),
-                    shared_gpu_start: None,
-                    shared_gpu_end: None,
+                    gpu_start: profile.gpu.len(),
+                    gpu_end: profile.gpu.len(),
                     memory_before: boundary_memory(values, execution),
                     memory_after_publication: Default::default(),
                     memory_after_retirement: Default::default(),
@@ -805,12 +788,7 @@ impl Traversal {
                 observation.diagnostic_overhead_ms =
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
                 observation.started_ms = profile.elapsed_ms();
-                Some((
-                    observation,
-                    Instant::now(),
-                    gpu.activity(),
-                    profile.mode.gpu().then(|| trace.len()),
-                ))
+                Some((observation, Instant::now(), gpu.activity()))
             } else {
                 None
             };
@@ -819,16 +797,18 @@ impl Traversal {
                     graph_id,
                     graph,
                     &node.outputs,
+                    extents,
                     values,
                     cached,
                     reachable.as_deref(),
                     execution,
                 );
-                if let Some((mut observation, _, _, _)) = diagnostic {
+                if let Some((mut observation, _, _)) = diagnostic {
                     observation.memory_after_publication = observation.memory_before;
                     observation.memory_after_retirement = observation.memory_before;
                     profile.nodes.push(observation);
                 }
+                *next_node += 1;
                 continue;
             }
             let index = node.outputs[0];
@@ -842,52 +822,28 @@ impl Traversal {
                     )
                 })
             };
-            let inherited = input_extent(
-                &reads[node_index],
-                |id| {
-                    values[id]
-                        .as_ref()
-                        .and_then(|value| value.description)
-                        .map(|d| d.extent)
-                },
-                context,
-            );
-            let inherited_scale = reads[node_index]
+            let inherited = node.input_extent(extents, context.extent());
+            let inherited_scale = node
+                .inputs
                 .iter()
                 .find_map(|id| values[*id].as_ref().map(|value| value.working_scale))
                 .unwrap_or(super::Scale::NATIVE);
-            let coarser = || -> Result<super::Scale> {
-                super::Scale::new(
-                    inherited_scale
-                        .divisor()
-                        .checked_mul(2)
-                        .ok_or("working scale overflow")?,
-                )
-            };
             let working_scale = match &node.operation {
-                Operation::HighlightEvidence(prepared) => {
-                    prepared.grid().working_scale().map_or_else(coarser, Ok)?
-                }
-                Operation::Source | Operation::SourcePhaseCells => super::Scale::NATIVE,
-                Operation::RenderedInput { .. } => match &context {
+                Operation::HighlightEvidence(prepared) => prepared.grid().working_scale(),
+                Operation::Source(_) | Operation::SourcePhaseCells(_) => super::Scale::NATIVE,
+                Operation::RenderedInput(_) => match &context {
                     Input::Rendered(image) => image.settings.parameters.working_scale,
                     _ => super::Scale::NATIVE,
                 },
-                Operation::ReduceLayers { prepared, .. } => {
-                    prepared.working_scale().map_or_else(coarser, Ok)?
-                }
-                Operation::PoolSignal(prepared) => {
-                    prepared.working_scale().map_or_else(coarser, Ok)?
-                }
+                Operation::PoolSignal(pool) => pool.grid().working_scale(),
+                Operation::ReduceLayers(pool) => pool.grid().working_scale(),
                 _ => inherited_scale,
             };
-            let extent = node.operation.extent(inherited);
-            let side_description = |output: usize| {
-                graph.outputs[node.outputs[output]]
-                    .data
-                    .image_description(node.operation.output_extent(output, inherited))
-            };
-            let inherited_view = reads[node_index]
+            let extent = extents[index];
+            let output_description =
+                |id: usize| graph.outputs[id].data.image_description(extents[id]);
+            let inherited_view = node
+                .inputs
                 .iter()
                 .find_map(|id| values[*id].as_ref().and_then(|value| value.view));
             crate::diagnostics::event(
@@ -897,43 +853,37 @@ impl Traversal {
                     fields.u64("node", node_index as u64);
                     fields.str("operation", node.operation.kind());
                     fields.u64("scale", working_scale.divisor() as u64);
-                    fields.u64("width", extent[0] as u64);
-                    fields.u64("height", extent[1] as u64);
+                    // A node has a single output grid only when its requested grids agree.
+                    let mut grids = node
+                        .outputs
+                        .iter()
+                        .filter(|&&id| required[id])
+                        .map(|&id| extents[id]);
+                    if let Some([w, h]) = grids.next() {
+                        if grids.all(|grid| grid == [w, h]) {
+                            fields.u64("width", w as u64);
+                            fields.u64("height", h as u64);
+                        }
+                    }
                     fields.u64("input_scale", inherited_scale.divisor() as u64);
                     fields.u64("input_width", inherited[0] as u64);
                     fields.u64("input_height", inherited[1] as u64);
                 },
             );
             let view = match &node.operation {
-                Operation::Banding(p)
-                    if p.output_bounds() != [0, 0, inherited[0], inherited[1]] =>
-                {
-                    None
-                }
-                Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. } => {
-                    if let Some(prepared) = window.crop(inherited)? {
-                        inherited_view.map(|view| {
-                            crate::nodes::finish::image_region::map_view(
-                                view,
-                                prepared
-                                    .input_bounds(None)
-                                    .expect("validated regional crop"),
-                            )
-                        })
-                    } else {
-                        inherited_view
-                    }
-                }
+                Operation::Banding(p) if p.compact_bounds().is_some() => None,
+                Operation::AdaptiveTone(p) => p.window.map_view(inherited, inherited_view)?,
+                Operation::TonalRanges(p) => p.window.map_view(inherited, inherited_view)?,
                 Operation::HighlightEvidence(prepared) => {
                     inherited_view.map(|view| prepared.grid().map_view(view))
                 }
-                Operation::ReduceLayers { prepared, .. } => {
-                    inherited_view.map(|view| prepared.map_view(view))
+                Operation::PoolSignal(pool) => {
+                    inherited_view.map(|view| pool.grid().map_view(view))
                 }
-                Operation::PoolSignal(prepared) => {
-                    inherited_view.map(|view| prepared.map_view(view))
+                Operation::ReduceLayers(pool) => {
+                    inherited_view.map(|view| pool.grid().map_view(view))
                 }
-                Operation::CodeCrop(_) | Operation::Encode { .. } | Operation::NoiseContext(_) => {
+                Operation::CodeCrop(_) | Operation::Encode(_) | Operation::NoiseContext(_) => {
                     Some(crate::image::View {
                         sampling: None,
                         crop: [0, 0, extent[0], extent[1]],
@@ -941,7 +891,7 @@ impl Traversal {
                         extent,
                     })
                 }
-                Operation::RenderedInput { .. } => match &context {
+                Operation::RenderedInput(_) => match &context {
                     Input::Rendered(image) => Some(image.uncropped_view()),
                     _ => None,
                 },
@@ -949,1752 +899,195 @@ impl Traversal {
             };
             let view_baked = matches!(
                 node.operation,
-                Operation::CodeCrop(_) | Operation::Encode { .. }
-            ) || reads[node_index]
+                Operation::CodeCrop(_) | Operation::Encode(_)
+            ) || node
+                .inputs
                 .iter()
                 .any(|id| values[*id].as_ref().is_some_and(|v| v.view_baked))
-                || matches!((&node.operation, &context), (Operation::RenderedInput { .. }, Input::Rendered(image)) if image.description.view_baked);
-            let desc = graph.outputs[index]
-                .data
-                .image_description(extent)
-                .map(|mut d| {
+                || matches!((&node.operation, &context), (Operation::RenderedInput(_), Input::Rendered(image)) if image.description.view_baked);
+            let inherited_white = node
+                .inputs
+                .first()
+                .and_then(|id| values[*id].as_ref())
+                .and_then(|v| v.description)
+                .map_or(4095, |d| d.linear_white);
+            let describe = |id| {
+                output_description(id).map(|mut d| {
                     d.view_baked = view_baked;
                     if matches!(d.space, crate::image::Space::LinearRgb(_)) {
                         d.linear_white = match node.operation {
-                            Operation::LinearCodeRgb { white, .. } => white,
-                            Operation::RenderedInput { .. } => match &context {
+                            Operation::LinearCodeRgb(crate::graph::boundary::LinearCodeRgb {
+                                white,
+                                ..
+                            }) => white,
+                            Operation::RenderedInput(_) => match &context {
                                 Input::Rendered(image) => image.description.linear_white,
                                 _ => 4095,
                             },
-                            _ => reads[node_index]
-                                .first()
-                                .and_then(|id| values[*id].as_ref())
-                                .and_then(|v| v.description)
-                                .map_or(4095, |d| d.linear_white),
+                            _ => inherited_white,
                         };
                     }
                     d
-                });
-            let groups = [inherited[0].div_ceil(8), inherited[1].div_ceil(8)];
-            let dimensions = [inherited[0], inherited[1], 0, 0];
-            let bytes = u64::from(inherited[0]) * u64::from(inherited[1]) * 12;
-            let declared: Vec<crate::gpu::DeclaredOutput> = (0..node.outputs.len())
-                .map(|slot| crate::gpu::DeclaredOutput {
-                    name: graph.outputs[node.outputs[slot]].name,
-                    bytes: if slot == 0 {
-                        desc
-                    } else {
-                        side_description(slot)
-                    }
-                    .map(|description| description.byte_len()),
                 })
-                .collect();
-            // Sized as the plan sizes them, so what the run teaches scales
-            // the plan's own figures.
-            let mut planned_bytes = 0_u64;
-            for (slot, id) in node.outputs.iter().enumerate() {
-                if required[*id] {
-                    planned_bytes = planned_output(graph, node, slot, inherited)
-                        .and_then(|(_, bytes)| planned_bytes.checked_add(bytes))
-                        .ok_or("output size overflow")?;
+            };
+            let output_value = |id: usize, buffer| Value {
+                working_scale,
+                view_baked,
+                view,
+                buffer,
+                description: describe(id),
+            };
+            // Some kernels always write all planes, even when a cached plane already exists.
+            let publish = |slot: usize, buffer, values: &mut [Option<Value>]| {
+                let id = node.outputs[slot];
+                if required[id] {
+                    values[id] = Some(output_value(id, buffer));
+                }
+            };
+            crate::gpu::trace_buffers!("BEGIN {}", node.operation.kind());
+            #[cfg(test)]
+            for &id in &node.inputs {
+                if let Some(input) = &values[id] {
+                    let b = &input.buffer;
+                    let (alloc, generation) = b.identity();
+                    crate::gpu::trace_buffers!(
+                        "INPUT {alloc}.{generation} {} {} {}",
+                        b.size(),
+                        b.capacity(),
+                        graph.outputs[id].name
+                    );
                 }
             }
-            let node_gpu =
-                engine
-                    .gpu
-                    .node_context(node.operation.kind(), &declared, planned_bytes, inherited);
+            let mut node_gpu = engine
+                .gpu
+                .node_context(node.operation.kind(), declared)
+                .timed(profile.mode);
             let gpu = &node_gpu;
-            let mut dispatch = |kernel, buffers: &mut [(u32, crate::gpu::Binding<'_>)], groups| {
-                gpu.dispatch(kernel, buffers, groups, trace)
-            };
-            let output = match &node.operation {
-                Operation::CodeCrop(prepared) => {
-                    if inherited != prepared.input_extent() {
-                        return Err("code crop input extent mismatch".into());
+            let take_for_rewrite = |input: usize, values: &mut [Option<Value>]| {
+                let id = node.inputs[input];
+                let buffer = last_read_or_share(values, consumers, id);
+                let copy = profile.mode.enabled().then(|| {
+                    let checkpoint = checkpoints.contains(&id);
+                    let readers = consumers[id] - usize::from(checkpoint && required[id]);
+                    let reason =
+                        copy_reason(values, readers, targets, execution, checkpoint, id, &buffer);
+                    crate::profile::ForcedCopy {
+                        stage: node.operation.label(),
+                        bytes: buffer.size(),
+                        reason,
                     }
-                    Some(crate::nodes::finish::code_crop::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ResampleRgb { params, .. } => Some(
-                    crate::nodes::finish::resize::apply(gpu, &input(0).buffer, params, profile)?.0,
-                ),
-                Operation::HighlightEvidence(prepared) => {
-                    Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                }
-                Operation::PoolSignal(prepared) => Some(crate::nodes::sensor::pool::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
-                Operation::ReduceLayers { prepared, .. } => Some(
-                    crate::nodes::sensor::pool::apply(gpu, &input(0).buffer, prepared, profile)?,
-                ),
-                Operation::ImageRegion { prepared, .. } => Some(
-                    crate::nodes::finish::image_region::apply(gpu, &input(0).buffer, prepared)?,
-                ),
-                Operation::Source | Operation::SourcePhaseCells => {
-                    let Input::Source(source) = &context else {
-                        return Err("sensor input context required".into());
-                    };
-                    let expected = if matches!(node.operation, Operation::SourcePhaseCells) {
-                        crate::source::SourceStorage::PackedRgbBluePhases
-                    } else {
-                        crate::source::SourceStorage::InterleavedRgb
-                    };
-                    if source.storage() != expected {
-                        return Err("source storage does not match graph input".into());
-                    }
-                    Some(gpu.upload_sensor("Original sensor layers", &source.pixels)?)
-                }
-                Operation::BlueRefresh(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited.map(|v| v * 2))
-                    {
-                        return Err(
-                            "blue refresh requires RGB cells and a doubled blue plane".into()
-                        );
-                    }
-                    Some(crate::nodes::sensor::blue_refresh::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::DirectionalBlueRepair(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("ordered blue repair extent does not match its input".into());
-                    }
-                    let output = crate::nodes::sensor::ordered_blue_repair::directional(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.map,
-                                description: None,
-                            });
-                        }
-                    }
-                    required[index].then_some(output.blue)
-                }
-                Operation::DarkOffsetBlueRepair(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("ordered blue repair extent does not match its input".into());
-                    }
-                    Some(crate::nodes::sensor::ordered_blue_repair::dark_offsets(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::GeneralBlueRepair(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("ordered blue repair extent does not match its input".into());
-                    }
-                    let map = last_read_or_share(values, consumers, node.inputs[1]);
-                    let blue = &values[node.inputs[0]]
-                        .as_ref()
-                        .expect("validated input is live")
-                        .buffer;
-                    Some(crate::nodes::sensor::ordered_blue_repair::general(
-                        gpu, blue, map, prepared, profile,
-                    )?)
-                }
-                Operation::BlueDespeckle(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue despeckle extent does not match its input".into());
-                    }
-                    Some(crate::nodes::sensor::blue_despeckle::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::PackedLab(prepared) => {
-                    let source = last_read_or_share(values, consumers, node.inputs[0]);
-                    Some(crate::nodes::color::packed_lab::apply(
-                        gpu, source, prepared, profile,
-                    )?)
-                }
-                Operation::WaveletContrast(prepared) => {
-                    Some(crate::nodes::finish::wavelet_contrast::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CodeChannelMap(p) => {
-                    Some(crate::nodes::finish::code_channel_map::apply(
-                        gpu,
-                        &input(0).buffer,
-                        p,
-                        profile,
-                    )?)
-                }
-                Operation::ColorSharpen(params) => {
-                    Some(crate::nodes::finish::color_sharpen::apply(
-                        gpu,
-                        &input(0).buffer,
-                        params,
-                        profile,
-                    )?)
-                }
-                Operation::ProportionalSharpen(prepared) => {
-                    Some(crate::nodes::finish::proportional_sharpen::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::BlueMismatch(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue mismatch extent does not match its input".into());
-                    }
-                    Some(crate::nodes::sensor::blue_mismatch::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CellGain(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase-cell gain extent mismatch".into());
-                    }
-                    Some(crate::nodes::color::cell_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::SpatialColorGain { prepared, .. } => {
-                    if inherited != prepared.extent() {
-                        return Err("spatial color-gain extent mismatch".into());
-                    }
-                    Some(crate::nodes::color::spatial_color_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::BoxContrast(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("box contrast extent mismatch".into());
-                    }
-                    Some(crate::nodes::finish::box_contrast::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ColumnGain(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("column-gain extent mismatch".into());
-                    }
-                    Some(crate::nodes::sensor::column_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::BluePattern(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue-pattern extent mismatch".into());
-                    }
-                    Some(crate::nodes::sensor::blue_pattern::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CalibratedDefects(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("calibrated defect extent mismatch".into());
-                    }
-                    Some(crate::nodes::sensor::calibrated_defects::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                    )?)
-                }
-                Operation::Multiscale(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("multiscale sensor filter extent mismatch".into());
-                    }
-                    use crate::nodes::sensor::multiscale::Evidence;
-                    let flags = prepared
-                        .grid()
-                        .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
-                        .transpose()?;
-                    let clipping = flags
-                        .as_ref()
-                        .map(|flags| gpu.upload("Multiscale clipping evidence", flags))
-                        .transpose()?;
-                    let evidence = if let Some(clipping) = &clipping {
-                        Evidence::Calibrated { clipping }
-                    } else {
-                        if input(1).description.map(|d| d.extent) != Some(inherited) {
-                            return Err("multiscale original extent mismatch".into());
-                        }
-                        Evidence::Native {
-                            original: &input(1).buffer,
-                            black: &input(2).buffer,
-                        }
-                    };
-                    Some(crate::nodes::sensor::multiscale::apply(
-                        gpu,
-                        &input(0).buffer,
-                        evidence,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RowGuard(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited)
-                    {
-                        return Err("guarded row extent mismatch".into());
-                    }
-                    use crate::nodes::sensor::row_guard::Inputs;
-                    let flags = prepared
-                        .grid()
-                        .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
-                        .transpose()?;
-                    let clipping = flags
-                        .as_ref()
-                        .map(|flags| gpu.upload("Row guard clipping evidence", flags))
-                        .transpose()?;
-                    let inputs = if let Some(clipping) = &clipping {
-                        if input(2).description.map(|d| d.extent) != Some(inherited) {
-                            return Err("guarded row shield evidence extent mismatch".into());
-                        }
-                        Inputs::Calibrated {
-                            input: &input(0).buffer,
-                            original: &input(1).buffer,
-                            shield_corrected: &input(2).buffer,
-                            black: &input(3).buffer,
-                            clipping,
-                        }
-                    } else {
-                        Inputs::Native {
-                            original: &input(0).buffer,
-                            shield_corrected: &input(1).buffer,
-                            black: &input(2).buffer,
-                        }
-                    };
-                    Some(crate::nodes::sensor::row_guard::apply(
-                        gpu, inputs, prepared, profile,
-                    )?)
-                }
-                Operation::ShieldNoise(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited)
-                    {
-                        return Err("shield-noise extent mismatch".into());
-                    }
-                    Some(crate::nodes::sensor::shield_noise::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::FppdMono(prepared) | Operation::FppdColor(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase-detection extent mismatch".into());
-                    }
-                    Some(crate::nodes::sensor::fppd::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::PurpleFringe(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("purple-fringe extent mismatch".into());
-                    }
-                    Some(crate::nodes::color::purple_fringe::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::SectorColor(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("chroma-sector extent mismatch".into());
-                    }
-                    Some(crate::nodes::color::sector_color::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RawColorBlend(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("raw-color extent mismatch".into());
-                    }
-                    let output = crate::nodes::color::raw_color_blend::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared.requires_highlight_mask().then(|| &input(1).buffer),
-                        prepared,
-                        profile,
-                    )?;
-                    for (slot, buffer) in [(1, output.neutralized), (2, output.raw_color)] {
-                        if let Some(&side) = node.outputs.get(slot) {
-                            if required[side] {
-                                values[side] = Some(Value {
-                                    working_scale,
-                                    view_baked,
-                                    view,
-                                    buffer,
-                                    description: Some(Description::new(
-                                        inherited,
-                                        crate::image::Space::CorrectedSensorRgb,
-                                    )),
-                                });
-                            }
-                        }
-                    }
-                    Some(output.rgb)
-                }
-                Operation::ChannelNoise(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("channel noise filter extent mismatch".into());
-                    }
-                    let output = crate::nodes::color::channel_noise::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.source_after,
-                                description: Some(Description::new(
-                                    inherited,
-                                    crate::image::Space::CorrectedSensorRgb,
-                                )),
-                            });
-                        }
-                    }
-                    Some(output.rgb)
-                }
-                Operation::TwoScaleNoise(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("two-scale RGB filter extent mismatch".into());
-                    }
-                    let output = crate::nodes::color::two_scale_noise::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.source_after,
-                                description: Some(Description::new(
-                                    inherited,
-                                    crate::image::Space::CorrectedSensorRgb,
-                                )),
-                            });
-                        }
-                    }
-                    Some(output.rgb)
-                }
-                Operation::HighlightRestoration(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("highlight restoration extent does not match its input".into());
-                    }
-                    let output = crate::nodes::sensor::highlight_restoration::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared.requires_evidence().then(|| {
-                            crate::nodes::sensor::highlight_restoration::EvidenceInput {
-                                controls: &input(1).buffer,
-                                unfiltered: &input(2).buffer,
-                            }
-                        }),
-                        prepared,
-                        profile,
-                    )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.mask,
-                                description: None,
-                            });
-                        }
-                    }
-                    if let Some(&side) = node.outputs.get(2) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output
-                                    .recovery_mask
-                                    .ok_or("missing highlight recovery mask")?,
-                                description: None,
-                            });
-                        }
-                    }
-                    Some(output.rgb)
-                }
-                Operation::LumaClusters(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue cluster extent does not match its input".into());
-                    }
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            crate::nodes::sensor::luma_cluster::apply(
-                                gpu, source, prepared, profile,
-                            )
-                        },
-                    )?)
-                }
-                Operation::MaskImage { params, .. } => {
-                    if inherited != params.extent() {
-                        return Err("mask inspection extent mismatch".into());
-                    }
-                    Some(crate::nodes::finish::mask_image::apply(
-                        gpu,
-                        &input(0).buffer,
-                        params,
-                        profile,
-                    )?)
-                }
-                Operation::BlueGuidedReconstruct(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited)
-                        || input(2).description.map(|d| d.extent) != Some(inherited)
-                        || input(3).description.map(|d| d.extent) != Some(prepared.blue_extent())
-                    {
-                        return Err("blue-guided reconstruction input extents do not match its sampling grid".into());
-                    }
-                    let output = crate::nodes::color::blue_guided_reconstruct::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        &input(3).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    let extent = prepared.output_extent();
-                    if required[node.outputs[1]] {
-                        values[node.outputs[1]] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: output.residual,
-                            description: Some(Description::new(
-                                extent,
-                                crate::image::Space::LuminanceRatio,
-                            )),
-                        });
-                    }
-                    required[index].then_some(output.rgb)
-                }
-                Operation::ResidualRgb {
-                    params,
-                    wait_for_reconstruction,
-                } => {
-                    check_residual_extents(params, inherited, input(1))?;
-                    // The native lookahead can leave reconstruction scratch in flight.
-                    if *wait_for_reconstruction && node.inputs.iter().any(|&id| !cached[id]) {
-                        if let Some(last) = engine.gpu.last_submission() {
-                            engine.gpu.wait_until(last, "reconstruction-scratch")?;
-                        }
-                        execution.check()?;
-                    }
-                    let source = last_read_or_share(values, consumers, node.inputs[0]);
-                    let gain = &values[node.inputs[1]].as_ref().unwrap().buffer;
-                    Some(crate::nodes::color::residual_finish::rgb(
-                        gpu, source, gain, params, profile,
-                    )?)
-                }
-                Operation::ResidualDetail(params) => {
-                    check_residual_extents(params, inherited, input(1))?;
-                    Some(crate::nodes::color::residual_finish::detail(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        params,
-                        profile,
-                    )?)
-                }
-                Operation::RgbDespeckle(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("RGB despeckle extent does not match its input".into());
-                    }
-                    Some(crate::nodes::sensor::rgb_despeckle::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ChromaClusters(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("RGB cluster extent does not match its input".into());
-                    }
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            crate::nodes::sensor::chroma_clusters::apply(
-                                gpu, source, prepared, profile,
-                            )
-                        },
-                    )?)
-                }
-                Operation::ChromaRepair { prepared, stage } => {
-                    if inherited != prepared.extent() {
-                        return Err("chroma repair extent does not match its input".into());
-                    }
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            crate::nodes::sensor::chroma_repair::apply(
-                                gpu, source, prepared, *stage, profile,
-                            )
-                        },
-                    )?)
-                }
-                Operation::SparseRepair(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(prepared.blue_extent())
-                    {
-                        return Err(
-                            "sparse repair input extents do not match its sampling grid".into()
-                        );
-                    }
-                    let side = node.outputs[1];
-                    let output = crate::nodes::sensor::sparse_repair::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        required[side],
-                        profile,
-                    )?;
-                    if let Some(blue) = output.blue {
-                        values[side] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: blue,
-                            description: side_description(1),
-                        });
-                    }
-                    required[index].then_some(output.rgb)
-                }
-                Operation::HlpCalibration(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(prepared.blue_extent())
-                    {
-                        return Err(
-                            "sparse calibration input extents do not match its sampling grid"
-                                .into(),
-                        );
-                    }
-                    let output = crate::nodes::sensor::hlp_calibration::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    for (slot, buffer) in [(1, output.blue), (2, output.scratch)] {
-                        let side = node.outputs[slot];
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer,
-                                description: side_description(slot),
-                            });
-                        }
-                    }
-                    required[index].then_some(output.rgb)
-                }
-                Operation::PhaseGain(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase gain extent does not match its input".into());
-                    }
-                    Some(crate::nodes::sensor::phase_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::PhaseExtraction(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase extraction extent does not match source cells".into());
-                    }
-                    let (rgb, blue) = crate::nodes::sensor::phase_extraction::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    let side = node.outputs[1];
-                    if required[side] {
-                        values[side] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: blue,
-                            description: side_description(1),
-                        });
-                    }
-                    required[index].then_some(rgb)
-                }
-                Operation::ExtractBlue(extent) => {
-                    if inherited != *extent {
-                        return Err("blue-channel extraction extent mismatch".into());
-                    }
-                    Some(crate::nodes::color::extract_blue::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *extent,
-                        profile,
-                    )?)
-                }
-                Operation::RenderedInput { data } => {
-                    let Input::Rendered(image) = &context else {
-                        return Err("rendered input context required".into());
-                    };
-                    if data
-                        .image_description(image.description.extent)
-                        .map(|mut d| {
-                            d.view_baked = image.description.view_baked;
-                            d.linear_white = image.description.linear_white;
-                            d
-                        })
-                        != Some(image.description)
-                        || image.buffer.size() < image.description.byte_len()
-                    {
-                        return Err(
-                            "imported image representation does not match graph input".into()
-                        );
-                    }
-                    Some(image.buffer.clone())
-                }
-                Operation::FixedPointCalibration(prepared) => {
-                    Some(crate::nodes::sensor::fixed_point::apply_correction(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::FixedPointColor(prepared) => {
-                    let (rgb, layers) = crate::nodes::sensor::fixed_point::apply_transform(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    let layer_id = node.outputs[1];
-                    if required[layer_id] {
-                        values[layer_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: layers,
-                            description: DataType::CalibratedLayers.image_description(inherited),
-                        });
-                    }
-                    required[index].then_some(rgb)
-                }
-                Operation::ChromaSmooth(prepared) | Operation::CodeChromaSmooth(prepared) => Some(
-                    crate::nodes::color::chroma::apply(gpu, &input(0).buffer, prepared, profile)?,
-                ),
-                Operation::SignedRepair(prepared) => {
-                    Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                }
-                Operation::SignedDespeckle(prepared) => {
-                    Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                }
-                Operation::RedDetail(prepared) => Some(crate::nodes::sensor::red_detail::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
-                Operation::HighlightStream(prepared) => {
-                    Some(crate::nodes::color::highlight_stream::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CodeGain(prepared) => Some(crate::nodes::color::code_gain::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
-                Operation::LogReconstruct(prepared) => {
-                    Some(crate::nodes::color::log_reconstruction::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RangeReconstruct(prepared) => {
-                    Some(crate::nodes::color::range_reconstruction::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RootDetail(prepared) => {
-                    let result = crate::nodes::finish::root_detail::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    let detail_id = node.outputs[1];
-                    if required[detail_id] {
-                        values[detail_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: result.detail,
-                            description: DataType::SignedDetail.image_description(inherited),
-                        });
-                    }
-                    required[index].then_some(result.rgb)
-                }
-                Operation::SignedLinearDetail(prepared) => {
-                    Some(crate::nodes::finish::signed_response::apply_linear_detail(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::LinearCodeBase | Operation::LinearCodeRgb { .. } => {
-                    Some(input(0).buffer.clone())
-                }
-                Operation::LinearSignedResponse(prepared) => {
-                    Some(crate::nodes::finish::signed_response::apply_linear(
-                        gpu,
-                        &input(0).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CodeResponse { prepared, .. }
-                | Operation::LinearCodeResponse { prepared, .. } => {
-                    Some(crate::nodes::finish::code_response::apply(
-                        gpu,
-                        &input(0).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::SignedPhotographic(prepared) => {
-                    Some(crate::nodes::finish::signed_response::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::Black(params) => {
-                    let mut histogram = gpu.storage("Dark-shield histogram", 3 * 4096 * 4)?;
-                    let uniform = gpu.uniform(params)?;
-                    dispatch(
-                        Kernel::Histogram,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Write(histogram.write())),
-                            (2, Read(&uniform)),
-                        ],
-                        [params.source[2].div_ceil(64), 1],
-                    );
-                    let black = if required[index] {
-                        let mut black = gpu.storage("Black levels", 12)?;
-                        dispatch(
-                            Kernel::BlackMean,
-                            &mut [
-                                (1, Read(&histogram)),
-                                (2, Read(&uniform)),
-                                (3, Write(black.write())),
-                            ],
-                            [3, 1],
-                        );
-                        Some(black)
-                    } else {
-                        None
-                    };
-                    let side = node.outputs[1];
-                    if required[side] {
-                        values[side] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: histogram,
-                            description: None,
-                        });
-                    }
-                    black
-                }
-                Operation::Calibrate(calibration) => {
-                    let metadata = context.metadata();
-                    if inherited != metadata.record.extent.stored {
-                        return Err("calibration requires original sensor coordinates".into());
-                    }
-                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
-                    let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
-                    let uniform = gpu.uniform(&calibration.params)?;
-                    dispatch(
-                        Kernel::Calibration,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&input(1).buffer)),
-                            (2, Read(&grid)),
-                            (3, Read(&uniform)),
-                            (4, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::Monochrome {
-                    stage, prepared, ..
-                } => {
-                    let inputs: Vec<_> = (0..node.inputs.len()).map(|i| &input(i).buffer).collect();
-                    Some(crate::nodes::monochrome::apply(
-                        gpu, *stage, &inputs, prepared, profile,
-                    )?)
-                }
-                Operation::NoiseContext(params) => {
-                    let context =
-                        reconstruction::global_context(gpu, &input(0).buffer, *params, profile)?;
-                    let edge_id = node.outputs[1];
-                    if required[edge_id] {
-                        values[edge_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: context.edges,
-                            description: DataType::ScalarField.image_description(extent),
-                        });
-                    }
-                    Some(context.layers)
-                }
-                Operation::NoiseBase(params) => {
-                    let projected = node.outputs[1];
-                    let edge_id = node.outputs[2];
-                    let base = if params.uses_global_context() {
-                        reconstruction::base_from_context(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            *params,
-                            required[edge_id],
-                            required[index] || required[projected],
-                            required[node.outputs[3]],
-                            profile,
-                        )?
-                    } else {
-                        reconstruction::base(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            required[edge_id],
-                            required[index] || required[projected],
-                            required[node.outputs[3]],
-                            profile,
-                        )?
-                    };
-                    if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
-                                gpu,
-                                base.tiles.as_ref().unwrap(),
-                                *params,
-                                3,
-                                profile,
-                            )?,
-                            description: side_description(1),
-                        });
-                    }
-                    if required[edge_id] {
-                        values[edge_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
-                                gpu,
-                                base.edges.as_ref().unwrap(),
-                                *params,
-                                1,
-                                profile,
-                            )?,
-                            description: side_description(2),
-                        });
-                    }
-                    if required[node.outputs[3]] {
-                        values[node.outputs[3]] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: base.seed.unwrap(),
-                            description: None,
-                        });
-                    }
-                    if required[index] {
-                        base.tiles
-                    } else {
-                        None
-                    }
-                }
-                Operation::DirectionalBanding { stage, prepared } => {
-                    let params = prepared.params();
-                    let estimates = node.inputs.get(1).map(|_| &input(1).buffer);
-                    let tiles = crate::nodes::color::directional_banding::apply_stage(
-                        gpu,
-                        &input(0).buffer,
-                        estimates,
-                        prepared,
-                        *stage,
-                        profile,
-                    )?;
-                    if let Some(&projected) = node.outputs.get(1).filter(|id| required[**id]) {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &tiles, params, 3, profile)?,
-                            description: side_description(1),
-                        });
-                    }
-                    required[index].then_some(tiles)
-                }
-                Operation::Column { params, enabled } => {
-                    let tiles = if *enabled {
-                        reconstruction::column(gpu, &input(0).buffer, *params, profile)?
-                    } else {
-                        reconstruction::raw_tiles(gpu, &input(0).buffer, *params, profile)?
-                    };
-                    let projected = node.outputs[1];
-                    if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                            description: side_description(1),
-                        });
-                    }
-                    required[index].then_some(tiles)
-                }
-                Operation::Ratio(params) => {
-                    let ratio = reconstruction::ratio(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        *params,
-                        profile,
-                    )?;
-                    let projected = node.outputs[1];
-                    if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &ratio, *params, 1, profile)?,
-                            description: side_description(1),
-                        });
-                    }
-                    required[index].then_some(ratio)
-                }
-                Operation::Pattern { params, prepared } => {
-                    let projected = node.outputs[1];
-                    let mask = node.outputs[2];
-                    let result = pattern::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        required[index] || required[projected],
-                        required[mask],
-                        profile,
-                    )?;
-                    if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
-                                gpu,
-                                result.ratio.as_ref().unwrap(),
-                                *params,
-                                1,
-                                profile,
-                            )?,
-                            description: side_description(1),
-                        });
-                    }
-                    if required[mask] {
-                        values[mask] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
-                                gpu,
-                                result.mask.as_ref().unwrap(),
-                                *params,
-                                1,
-                                profile,
-                            )?,
-                            description: side_description(2),
-                        });
-                    }
-                    if required[index] {
-                        result.ratio
-                    } else {
-                        None
-                    }
-                }
-                Operation::StitchLayers { params } => Some(reconstruction::project(
-                    gpu,
-                    &input(0).buffer,
-                    *params,
-                    3,
-                    profile,
-                )?),
-                Operation::Texture { params, prepared } => {
-                    use crate::nodes::color::texture;
-                    let result = texture::apply(
-                        gpu,
-                        texture::Inputs {
-                            raw: &input(0).buffer,
-                            base: (node.inputs.len() > 1).then(|| &input(1).buffer),
-                            ratio: (node.inputs.len() > 2).then(|| &input(2).buffer),
-                        },
-                        *params,
-                        *prepared,
-                        texture::Requested {
-                            layers: required[index],
-                            change: required[node.outputs[1]],
-                        },
-                        profile,
-                    )?;
-                    if let Some(buffer) = result.change {
-                        values[node.outputs[1]] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer,
-                            description: side_description(1),
-                        });
-                    }
-                    result.layers
-                }
-                Operation::Banding(description) => {
-                    let prepared = profile
-                        .measure("materialize row correction", || description.materialize())?;
-                    let result =
-                        banding::apply(gpu, &input(0).buffer, &prepared, required[index], profile)?;
-                    let rows = node.outputs[1];
-                    if required[rows] {
-                        values[rows] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: result.rows,
-                            description: None,
-                        });
-                    }
-                    result.image
-                }
-                Operation::Highlights(prepared) => {
-                    let materialized;
-                    let prepared = if prepared.flags.is_none() {
-                        materialized =
-                            engine.materialize_highlights(context.metadata(), prepared)?;
-                        &materialized
-                    } else {
-                        prepared
-                    };
-                    highlight::apply(gpu, Some(&input(0).buffer), prepared, false, profile)?.pixels
-                }
-                Operation::ColorField(prepared) => {
-                    let clipping = prepared
-                        .grid
-                        .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
-                        .transpose()?;
-                    Some(color_field::apply(
-                        gpu,
-                        color_field::Inputs {
-                            input: &input(0).buffer,
-                            original: &input(1).buffer,
-                            black: &input(2).buffer,
-                            unrepaired: &input(3).buffer,
-                            repaired: &input(4).buffer,
-                            clipping: clipping.as_ref(),
-                        },
-                        prepared,
-                        profile,
-                        execution,
-                    )?)
-                }
-                Operation::HighlightDensity(prepared) => {
-                    let materialized;
-                    let prepared = if prepared.flags.is_none() {
-                        materialized =
-                            engine.materialize_highlights(context.metadata(), prepared)?;
-                        &materialized
-                    } else {
-                        prepared
-                    };
-                    highlight::apply(gpu, None, prepared, true, profile)?.density
-                }
-                Operation::Despeckle(prepared) => Some(despeckle::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared.needs_sensor_codes().then(|| &input(1).buffer),
-                    prepared,
-                    profile,
-                )?),
-                Operation::Repair(prepared) => {
-                    let original = input(1).buffer.clone();
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            camera_repair::apply(gpu, &original, source, prepared, profile)
-                        },
-                    )?)
-                }
-                Operation::Color {
-                    params, rectangle, ..
-                } => {
-                    let [left, top, right, bottom] =
-                        rectangle.unwrap_or([0, 0, inherited[0], inherited[1]]);
-                    if left >= right
-                        || top >= bottom
-                        || right > inherited[0]
-                        || bottom > inherited[1]
-                    {
-                        return Err("color conversion rectangle lies outside its input".into());
-                    }
-                    let extent = [right - left, bottom - top];
-                    let mut output = gpu.output_storage(
-                        IMAGE_LABEL,
-                        u64::from(extent[0]) * u64::from(extent[1]) * 12,
-                    )?;
-                    let uniform =
-                        gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
-                            source: [extent[0], extent[1], inherited[0], 0],
-                            origin: [left, top, 0, 0],
-                            matrix: params.matrix,
-                        })?;
-                    dispatch(
-                        Kernel::Color,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&uniform)),
-                            (2, Write(output.write())),
-                        ],
-                        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-                    );
-                    Some(output)
-                }
-                Operation::Saturation { params, .. } => {
-                    let mut output = gpu.output(0)?;
-                    let mut params = *params;
-                    params.source[..2].copy_from_slice(&inherited);
-                    let uniform = gpu.uniform(&params)?;
-                    dispatch(
-                        Kernel::ReferenceSaturation,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&uniform)),
-                            (2, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::ColorDq { table, .. } => {
-                    let mut output = gpu.output(0)?;
-                    let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
-                    let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0])?;
-                    dispatch(
-                        Kernel::ColorDq,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&lookup)),
-                            (2, Read(&uniform)),
-                            (3, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::ShadowNeutralGuide { params, .. } => {
-                    Some(crate::nodes::finish::shadow_neutralize::prepare_guide(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::ShadowNeutralize { params, .. } => {
-                    Some(crate::nodes::finish::shadow_neutralize::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearColorEditor { params, .. } => {
-                    Some(crate::nodes::finish::color_editor::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::PerceptualGrade { params, .. } => {
-                    Some(crate::nodes::finish::perceptual_grade::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::AdvancedColor { params, .. } => {
-                    Some(crate::nodes::finish::advanced_color::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        **params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::DehazeEstimate { params, .. } => {
-                    Some(crate::nodes::finish::dehaze::estimate(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        profile,
-                    )?)
-                }
-                Operation::Dehaze { params, .. } => Some(crate::nodes::finish::dehaze::apply(
-                    gpu,
-                    &input(0).buffer,
-                    &input(1).buffer,
-                    *params,
-                    inherited,
-                    profile,
-                )?),
-                Operation::MonoTexture { controls, scale } => {
-                    Some(crate::nodes::monochrome::texture::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *controls,
-                        *scale,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearBasis { rows, .. } => {
-                    Some(crate::nodes::finish::linear_basis::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *rows,
-                        inherited,
-                        input(0).description.unwrap().linear_white,
-                        profile,
-                    )?)
-                }
-                Operation::LinearWhiteBalance { rows, .. } => {
-                    Some(crate::nodes::finish::linear_basis::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *rows,
-                        inherited,
-                        1,
-                        profile,
-                    )?)
-                }
-                Operation::TransferLinearGain { .. } => {
-                    Some(crate::nodes::finish::linear_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::ImageAlias { .. } => Some(input(0).buffer.clone()),
-                Operation::PhotographicTone { params, .. } => {
-                    Some(crate::nodes::finish::photographic::tone::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearUniversalSharpen { params, .. } => {
-                    Some(crate::nodes::finish::photographic::sharpen::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearBrightness { params, .. } => {
-                    Some(crate::nodes::finish::photographic::tone::brightness(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearLocalContrast { params, .. } => {
-                    Some(crate::nodes::finish::photographic::local_contrast::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::ToneMask { guide, .. } | Operation::AdaptiveToneGuide { guide, .. } => {
-                    Some(crate::nodes::finish::tone_equalizer::build_guide(
-                        gpu,
-                        &input(0).buffer,
-                        *guide,
-                        profile,
-                    )?)
-                }
-                Operation::ExpandBrightnessGuide { guide, .. } => {
-                    Some(crate::nodes::finish::tone_equalizer::expand_mask(
-                        gpu,
-                        &input(0).buffer,
-                        *guide,
-                        profile,
-                    )?)
-                }
-                Operation::AdaptiveToneFit {
-                    analysis, curve, ..
-                } => {
-                    use crate::nodes::finish::adaptive_tone::{fit_scene, Samples};
-                    Some(fit_scene(
-                        gpu,
-                        Samples {
-                            rgb: &input(0).buffer,
-                            mask: &input(1).buffer,
-                        },
-                        curve,
-                        *analysis,
-                        profile,
-                    )?)
-                }
-                Operation::AdaptiveTone {
-                    window,
-                    params,
-                    curve,
-                    ..
-                } => {
-                    use crate::nodes::finish::adaptive_tone::{apply_response, Samples};
-                    let result = apply_response(
-                        gpu,
-                        Samples {
-                            rgb: &input(0).buffer,
-                            mask: &input(1).buffer,
-                        },
-                        &input(2).buffer,
-                        curve,
-                        *params,
-                        profile,
-                    )?;
-                    Some(if let Some(prepared) = window.crop(inherited)? {
-                        crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
-                    } else {
-                        result
-                    })
-                }
-                Operation::TonalRanges {
-                    sampling,
-                    window,
-                    white,
-                    controls,
-                    pivot,
-                    space,
-                } => {
-                    let result = crate::nodes::finish::tone_equalizer::apply_with_white(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        inherited,
-                        crate::nodes::finish::tone_equalizer::Response {
-                            sampling: *sampling,
-                            controls: *controls,
-                            pivot: *pivot,
-                            space: *space,
-                        },
-                        *white,
-                        profile,
-                    )?;
-                    Some(if let Some(prepared) = window.crop(inherited)? {
-                        crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
-                    } else {
-                        result
-                    })
-                }
-                Operation::Tone {
-                    curve, exposure, ..
-                } => {
-                    let mut output = gpu.output(0)?;
-                    let curve = gpu.upload_shared("Color-mode tone curve", curve)?;
-                    let uniform = gpu.uniform(&ScalarParams {
-                        source: dimensions,
-                        value: [*exposure, 0., 0., 0.],
-                    })?;
-                    dispatch(
-                        Kernel::Tone,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&curve)),
-                            (2, Read(&uniform)),
-                            (3, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::SharpSignal { scale, .. } => {
-                    if !scale.is_finite() || *scale <= 0. || *scale > 1. {
-                        return Err("invalid high-pass working scale".into());
-                    }
-                    let mut output = gpu.output_storage(
-                        "Native signed mono high-pass",
-                        u64::from(inherited[0]) * u64::from(inherited[1]) * 4,
-                    )?;
-                    let margin = crate::nodes::finish::sharpen::signal_margin(*scale);
-                    let uniform = gpu.uniform(&ScalarParams {
-                        source: dimensions,
-                        value: [*scale, margin as f32, 0., 0.],
-                    })?;
-                    dispatch(
-                        Kernel::SharpSignal,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (2, Read(&uniform)),
-                            (3, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::Sharpen { amount, .. } | Operation::MonoSharpen { amount, .. } => {
-                    if input(0).description.unwrap().extent != input(1).description.unwrap().extent
-                    {
-                        return Err("sharpen inputs have different image extents".into());
-                    }
-                    // A camera base of zero means Off too. Running the
-                    // native kernel at zero would still clamp signed RGB.
-                    if *amount == 0. {
-                        Some(input(0).buffer.clone())
-                    } else {
-                        let mut output = gpu.output(0)?;
-                        let uniform = gpu.uniform(&ScalarParams {
-                            source: dimensions,
-                            value: [*amount, 0., 0., 0.],
-                        })?;
-                        dispatch(
-                            if matches!(node.operation, Operation::MonoSharpen { .. }) {
-                                Kernel::MonoSharpen
-                            } else {
-                                Kernel::Sharpen
-                            },
-                            &mut [
-                                (0, Read(&input(0).buffer)),
-                                (1, Read(&input(1).buffer)),
-                                (2, Read(&uniform)),
-                                (3, Write(output.write())),
-                            ],
-                            groups,
-                        );
-                        Some(output)
-                    }
-                }
-                Operation::Encode {
-                    params,
-                    space,
-                    destination,
-                } => {
-                    let (resized, encoded_params) = crate::nodes::finish::resize::apply(
-                        gpu,
-                        &input(0).buffer,
-                        params,
-                        profile,
-                    )?;
-                    let transform = gpu.uniform(&destination.transform(*space))?;
-                    let mut output = gpu.storage(
-                        "Encoded packed RGB16",
-                        desc.expect("encoded description").byte_len(),
-                    )?;
-                    let uniform = gpu.uniform(&encoded_params)?;
-                    dispatch(
-                        Kernel::Encode,
-                        &mut [
-                            (0, Read(&resized)),
-                            (1, Read(&uniform)),
-                            (2, Write(output.write())),
-                            (3, Read(&transform)),
-                        ],
-                        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-                    );
-                    Some(output)
-                }
-            };
-            let mut diagnostic =
-                diagnostic.map(|(mut observation, started, before, shared_start)| {
-                    observation.host_milliseconds = Some(started.elapsed().as_secs_f64() * 1000.);
-                    observation.activity = Some(engine.gpu.activity().since(before));
-                    observation.nested_gpu_end = profile.gpu.len();
-                    let shared_end = profile.mode.gpu().then(|| trace.len());
-                    (observation, started, shared_start.zip(shared_end))
                 });
+                crate::graph::contract::Transfer { buffer, copy }
+            };
+            macro_rules! run_node {
+                ($prepared:expr) => {{
+                    use crate::graph::contract::PreparedNode as _;
+                    let prepared = $prepared;
+                    let needed = &|slot: usize| required[node.outputs[slot]];
+                    let bound = prepared.bind(inherited, needed, &|slot| {
+                        let value = input(slot);
+                        let planned = extents[node.inputs[slot]];
+                        InputGrid {
+                            planned,
+                            stored: value.description.map_or(planned, |d| d.extent),
+                            bytes: value.buffer.size(),
+                        }
+                    })?;
+                    let rewrite = if let Some(pair) = &bound.rewrite {
+                        if extents[node.inputs[pair.input]] != extents[node.outputs[pair.output]] {
+                            return Err("rewrite input and output extents differ".into());
+                        }
+                        Some(take_for_rewrite(pair.input, values))
+                    } else {
+                        None
+                    };
+                    let scratch_input = bound
+                        .scratch_input
+                        .map(|slot| take_for_rewrite(slot, values));
+                    let invocation = Invocation {
+                        import: &|kind| context.import(gpu, kind, extent),
+                        clipping: &|grid| engine.clipping_flags(context.metadata(), grid),
+                        check: &|| execution.check(),
+                        gpu,
+                        extent: inherited,
+                        input: &|slot| {
+                            let id = node.inputs[slot];
+                            let value = values[id].as_ref().expect("validated input is live");
+                            (&value.buffer, value.description.as_ref())
+                        },
+                        required: needed,
+                        rewrite,
+                        scratch_input,
+                        copies: &mut profile.copies,
+                    };
+                    invocation.run(prepared, bound)?.visit(|image| {
+                        let (slot, buffer) = image.parts();
+                        publish(slot, buffer, values);
+                    });
+                }};
+            }
+            // The native lookahead can leave reconstruction scratch in flight.
+            if matches!(&node.operation, Operation::ResidualRgb(p) if p.wait_for_reconstruction)
+                && node.inputs.iter().any(|&id| !cached[id])
+            {
+                if let Some(last) = engine.gpu.last_submission() {
+                    engine.gpu.wait_until(last, "reconstruction-scratch")?;
+                }
+                execution.check()?;
+            }
+            crate::graph::on_nodes!(&node.operation, |p, _k| run_node!(p));
+            let timings = node_gpu.finish_timings();
+            if !timings.is_empty() {
+                pending_timings.push((profile.nodes.len(), timings));
+            }
+            let mut diagnostic = diagnostic.map(|(mut observation, started, before)| {
+                observation.host_milliseconds = Some(started.elapsed().as_secs_f64() * 1000.);
+                observation.activity = Some(engine.gpu.activity().since(before));
+                (observation, started)
+            });
             profile.record(node.operation.label(), start);
             let publication = profile.mode.enabled().then(Instant::now);
-            if !cached[index] {
-                values[index] = output.map(|buffer| Value {
-                    working_scale,
-                    view_baked,
-                    view,
-                    buffer,
-                    description: desc,
-                });
-            }
             for (slot, &id) in node.outputs.iter().enumerate() {
+                if required[id] && values[id].is_none() {
+                    return Err(
+                        format!("missing requested output {}", graph.outputs[id].name).into(),
+                    );
+                }
                 if let (Some(view), Some(value)) = (graph.outputs[id].view, values[id].as_mut()) {
                     value.view = Some(view);
                 }
                 if let Some(value) = values[id].as_ref() {
                     if !cached[id] {
+                        crate::gpu::trace_buffers!(
+                            "RETURN {}.{} {}",
+                            value.buffer.identity().0,
+                            value.buffer.identity().1,
+                            graph.outputs[id].name
+                        );
                         node_gpu.returned(slot, &value.buffer);
                     }
-                    execution.store(&graph.outputs[id].cache_name(), value);
                 }
             }
-            let learned = node_gpu.learn();
-            if let (Some(bytes), Some(log)) = (learned, log.as_mut()) {
-                log.runs.push(LoggedRun {
-                    node: node_index,
-                    kind: node.operation.kind(),
-                    bytes,
-                });
+            node_gpu.take_uploads(uploads);
+            *next_node += 1;
+            crate::gpu::trace_buffers!("END {}", node.operation.kind());
+            if let Some(log) = log {
+                if let Some(bytes) = node_gpu.run_bytes() {
+                    log.runs.push(LoggedRun {
+                        node: node_index,
+                        kind: node.operation.kind(),
+                        bytes,
+                    });
+                }
             }
-            if let Some((observation, _, _)) = &mut diagnostic {
+            if let Some((observation, _)) = &mut diagnostic {
                 observation.publication_ms =
                     publication.map(|start| start.elapsed().as_secs_f64() * 1000.);
                 let diagnostic_started = Instant::now();
                 for (output, &id) in observation.outputs.iter_mut().zip(&node.outputs) {
                     output.published = !cached[id] && values[id].is_some();
-                    output.resource = values[id].as_ref().map(resource_observation);
+                    output.resource = observed_value(graph, id, values, cached, execution)
+                        .map(resource_observation);
                 }
                 observation.memory_after_publication = boundary_memory(values, execution);
                 observation.diagnostic_overhead_ms +=
@@ -2704,6 +1097,7 @@ impl Traversal {
                 graph_id,
                 graph,
                 &node.outputs,
+                extents,
                 values,
                 cached,
                 reachable.as_deref(),
@@ -2715,13 +1109,13 @@ impl Traversal {
             *stage_completed += 1;
             *pending_stages += 1;
             let retirement = profile.mode.enabled().then(Instant::now);
-            for &id in &reads[node_index] {
+            for id in node.distinct_inputs() {
                 consumers[id] -= 1;
                 if consumers[id] == 0 {
                     values[id] = None;
                 }
             }
-            if let Some((mut observation, started, shared_range)) = diagnostic {
+            if let Some((mut observation, started)) = diagnostic {
                 observation.retirement_ms =
                     retirement.map(|start| start.elapsed().as_secs_f64() * 1000.);
                 let diagnostic_started = Instant::now();
@@ -2729,9 +1123,6 @@ impl Traversal {
                 observation.diagnostic_overhead_ms +=
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
                 observation.total_ms = Some(started.elapsed().as_secs_f64() * 1000.);
-                if let (Some(ranges), Some((start, end))) = (shared_ranges.as_mut(), shared_range) {
-                    ranges.push((profile.nodes.len(), start, end));
-                }
                 *pending_observation = Some(profile.nodes.len());
                 profile.nodes.push(observation);
             }
@@ -2768,23 +1159,54 @@ impl Traversal {
         }
     }
 
-    pub(super) fn finish(self, engine: &Engine, profile: &mut Profile) -> Result<Vec<Value>> {
+    /// Cancellation can leave complete nodes whose outputs are safe to reuse.
+    pub(super) fn retire(
+        mut self,
+        work: &mut crate::gpu::OwnWork,
+        graph: &Graph,
+        cache: Option<&mut Cache>,
+    ) -> Result<()> {
+        work.retire_with_uploads(self.uploads)?;
+        let Some(cache) = cache else {
+            return Ok(());
+        };
+        self.checkpoints
+            .retain(|&id| self.required[id] && graph.outputs[id].producer < self.next_node);
+        for siblings in self
+            .checkpoints
+            .chunk_by(|&a, &b| graph.outputs[a].producer == graph.outputs[b].producer)
+        {
+            cache.retain_outputs(siblings.iter().map(|&id| {
+                let value = self.values[id].take().expect("checkpoint output is live");
+                (graph.outputs[id].cache_name(), value)
+            }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, engine: &Engine, profile: &mut Profile) -> Result<Vec<Value>> {
         let Self {
             graph_id,
-            trace,
-            mut values,
-            shared_ranges,
+            values,
+            pending_timings,
             targets,
             memory,
             log,
             ..
         } = self;
         let gpu = &engine.gpu;
-        let shared_gpu_base = profile.mode.gpu().then_some(profile.gpu.len());
-        gpu.finish_trace(&trace, profile)?;
-        if let Some((window, names)) = memory {
+        let graph_id = *graph_id;
+        for (index, groups) in pending_timings.drain(..) {
+            let start = profile.gpu.len();
+            for group in groups {
+                group.collect(gpu, profile)?;
+            }
+            profile.nodes[index].gpu_start = start;
+            profile.nodes[index].gpu_end = profile.gpu.len();
+        }
+        if let Some((window, names)) = memory.take() {
             let report = window.report();
-            if let (Some(path), Some(entry)) = (gpu_memory_log(), &log) {
+            if let (Some(path), Some(entry)) = (gpu_memory_log(), log.as_ref()) {
                 // The log is measurement only, so a failed write must not fail the render.
                 if let Err(error) = log_gpu_memory(path, graph_id, &names, &report, entry) {
                     eprintln!("Could not append to {GPU_MEMORY_LOG}: {error}");
@@ -2796,12 +1218,6 @@ impl Traversal {
                     .push(crate::profile::GraphMemory { graph_id, report });
             }
         }
-        if let (Some(base), Some(ranges)) = (shared_gpu_base, shared_ranges) {
-            for (index, start, end) in ranges {
-                profile.nodes[index].shared_gpu_start = Some(base + start);
-                profile.nodes[index].shared_gpu_end = Some(base + end);
-            }
-        }
         crate::diagnostics::event(
             crate::diagnostics::Category::Graph,
             "graph.complete",
@@ -2811,7 +1227,10 @@ impl Traversal {
                 }
             },
         );
-        Ok(targets.iter().filter_map(|id| values[*id].take()).collect())
+        Ok(targets
+            .iter()
+            .map(|&id| values[id].clone().expect("requested output is live"))
+            .collect())
     }
 }
 
@@ -2865,13 +1284,131 @@ mod support_failure_tests {
 mod observation_tests {
     use super::*;
     use crate::{
+        graph::DataType,
         image::{Description, Space, View},
-        interactive::Cache,
         nodes::finish::root_detail,
         profile::Mode,
-        render::Settings,
+        render::{Scale, Settings},
     };
     use std::sync::Arc;
+
+    #[test]
+    #[ignore = "gpu"]
+    fn region_copy_rejects_a_transposed_source_with_the_same_byte_count() {
+        let engine = Engine::test_executor();
+        let image = rendered(&engine, [8, 12], Space::UnsignedCodeRgb, &[1., 2., 3.]);
+        let mut graph = Graph::default();
+        let data = DataType::UnsignedCodeRgb;
+        let input = graph
+            .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+            .unwrap();
+        let region = crate::nodes::finish::image_region::Region::new(
+            data,
+            [12, 8],
+            [0, 0, 4, 4],
+            "test.rgb",
+        )
+        .unwrap();
+        let target = graph.add(region.into(), &[input]).unwrap();
+        let result = engine.run_graph(
+            Input::Rendered(&image),
+            &graph,
+            &[target],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        );
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("prepared for [12, 8], received [8, 12]"));
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn residual_checks_cached_grids_before_rewriting() {
+        use crate::nodes::color::residual_finish::{Params, Rgb};
+        let engine = Engine::test_executor();
+        let size = [8, 12];
+        let image = rendered(&engine, size, Space::UnsignedCodeRgb, &[100., 200., 300.]);
+        let gain = rendered(&engine, size, Space::LuminanceRatio, &[0.9]);
+        let mut graph = Graph::default();
+        let a = graph
+            .add_scoped(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::UnsignedCodeRgb,
+                }
+                .into(),
+                &[],
+                "source",
+            )
+            .unwrap();
+        let b = graph
+            .add_scoped(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::LuminanceRatio,
+                }
+                .into(),
+                &[],
+                "guide",
+            )
+            .unwrap();
+        let params = Params::new(size, 1., 16., 0, 1.6, 0.7).unwrap();
+        let out = graph
+            .add(
+                Rgb {
+                    params,
+                    wait_for_reconstruction: false,
+                }
+                .into(),
+                &[a, b],
+            )
+            .unwrap();
+        let value = |im: &RenderedImage, swapped: bool| {
+            let mut d = im.description;
+            if swapped {
+                d.extent.swap(0, 1);
+            }
+            Value {
+                working_scale: Scale::NATIVE,
+                view: None,
+                view_baked: false,
+                buffer: im.buffer.clone(),
+                description: Some(d),
+            }
+        };
+        for (swap_rgb, swap_gain) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut cache = Cache::holding(
+                &graph,
+                vec![(a, value(&image, swap_rgb)), (b, value(&gain, swap_gain))],
+            );
+            let before = engine.gpu_activity();
+            let context = Input::Rendered(&image);
+            let mut profile = Profile::default();
+            let mut execution = Execution {
+                cache: Some(&mut cache),
+                ..Default::default()
+            };
+            let mut state = engine
+                .start_graph(context, &graph, &[out], &mut profile, &mut execution, None)
+                .unwrap();
+            let result = state.step(&engine, context, &graph, &mut profile, &mut execution);
+            let activity = engine.gpu_activity().since(before);
+            if !swap_rgb && !swap_gain {
+                assert!(!result.unwrap());
+                assert_eq!(activity.dispatches, 1);
+                continue;
+            }
+            let error = result
+                .expect_err("accepted a transposed cached input")
+                .to_string();
+            let first = if swap_rgb { "input 0" } else { "input 1" };
+            assert!(error.contains(first), "{error}");
+            assert!(state.values[a].is_some(), "lost RGB input before binding");
+            assert_eq!(activity.dispatches, 0);
+            assert_eq!(activity.device_copy_bytes, 0);
+        }
+    }
 
     fn resumable_fixture(engine: &Engine) -> (RenderedImage, Graph, usize) {
         fixture_at(engine, [2, 2])
@@ -2887,9 +1424,10 @@ mod observation_tests {
         let mut graph = Graph::default();
         let input = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::NormalizedCodeRgb,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
@@ -2903,11 +1441,12 @@ mod observation_tests {
             .unwrap();
         graph
             .add(
-                Operation::ImageAlias {
+                crate::graph::boundary::ImageAlias {
                     dehaze_basis: None,
                     data: DataType::LinearCodeRgb,
                     output: "unused.trailing",
-                },
+                }
+                .into(),
                 &[target],
             )
             .unwrap();
@@ -2946,35 +1485,186 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
-    fn a_node_is_planned_from_its_seed_until_it_runs_and_then_from_what_it_took() {
-        use super::super::allocation::Basis;
-        // A fresh device, so nothing has been learned.
-        let engine = Engine::new().unwrap();
-        let plan = |(image, graph, gain): &(RenderedImage, Graph, usize)| {
-            let traversal = engine
-                .start_graph(
-                    Input::Rendered(image),
-                    graph,
-                    &[*gain],
-                    &mut Profile::default(),
-                    &mut Execution::default(),
-                    None,
+    fn linear_basis_uses_input_white_after_white_balance_preserves_code_units() {
+        use crate::{
+            color_space::ColorSpace,
+            nodes::finish::linear_basis::{Basis, DngSamples, WhiteBalance},
+        };
+
+        let engine = Engine::test_executor();
+        let space = ColorSpace::AdobeRgb;
+        let mut image = rendered(
+            &engine,
+            [9, 3],
+            Space::LinearRgb(space),
+            &[-512., 1024., 8192.],
+        );
+        image.description.linear_white = 4096;
+        let rows = [[0., 1., 0., 0.], [0., 0., 1., 0.], [1., 0., 0., 0.]];
+        let mut graph = Graph::default();
+        let data = DataType::LinearRgb(space);
+        let input = graph
+            .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+            .unwrap();
+        let balance = graph
+            .add(WhiteBalance { rows, space }.into(), &[input])
+            .unwrap();
+        let samples = DngSamples::new(DataType::LinearCodeRgb).unwrap();
+        let basis = graph
+            .add(
+                Basis {
+                    rows,
+                    space,
+                    samples,
+                }
+                .into(),
+                &[balance],
+            )
+            .unwrap();
+        let targets = [balance, basis];
+        let input = Input::Rendered(&image);
+        let costs = planned_costs(&engine, &graph, input, &targets, None);
+        let mut profile = Profile::new(Mode::Wall);
+        let values = engine
+            .run_graph(
+                input,
+                &graph,
+                &targets,
+                &mut profile,
+                &mut Execution::default(),
+            )
+            .unwrap();
+        for target in targets {
+            let producer = graph.outputs[target].producer;
+            let estimate = costs[producer];
+            let work = profile.nodes[producer].activity.unwrap();
+            assert_eq!(estimate.basis, super::super::allocation::Basis::Audited);
+            assert_eq!(estimate.allocation.output_bytes, work.storage_bytes);
+            assert_eq!(
+                estimate.allocation.temporary_bytes,
+                work.uniform_bytes + work.upload_bytes
+            );
+        }
+        assert_eq!(values[0].description, Some(image.description));
+        assert_eq!(values[1].description.unwrap().space, Space::LinearCodeRgb);
+        for (value, pixel) in values
+            .iter()
+            .zip([[1024_f32, 8192., -512.], [2., -0.125, 0.25]])
+        {
+            let bytes = engine.gpu.readback(&value.buffer).unwrap();
+            assert_eq!(bytemuck::cast_slice::<_, f32>(&bytes), pixel.repeat(27));
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn pooling_tracks_identity_window_and_padding_in_a_retained_graph() {
+        use crate::nodes::sensor::pool::{Prepared, Signal};
+        let engine = Engine::test_executor();
+        let extent = [9, 7];
+        let image = rendered(&engine, extent, Space::CorrectedSensorRgb, &[1., 2., 3.]);
+        let unit = Prepared::new(extent, 1, Scale::NATIVE, Signal::Rgb).unwrap();
+        let padded = unit.with_extent([17, 15]).unwrap().with_origin([4, 4]);
+        let window = Prepared::window(extent, [1, 2, 7, 6], 1, Scale::NATIVE, Signal::Rgb).unwrap();
+        for (grid, dispatches, crop, scale) in [
+            (padded, 1, [4, 4, 13, 11], 1),
+            (window, 1, [0, 0, 6, 4], 1),
+            (unit, 0, [0, 0, 9, 7], 1),
+            (
+                Prepared::new(extent, 2, Scale::new(4).unwrap(), Signal::Rgb).unwrap(),
+                1,
+                [0, 0, 5, 4],
+                4,
+            ),
+            (
+                Prepared::new(extent, 1, Scale::new(2).unwrap(), Signal::Rgb).unwrap(),
+                0,
+                [0, 0, 9, 7],
+                2,
+            ),
+        ] {
+            let mut graph = Graph::default();
+            let input = graph
+                .add(
+                    crate::graph::boundary::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    }
+                    .into(),
+                    &[],
                 )
                 .unwrap();
-            traversal
-                .allocation_plan(&engine.gpu, graph, Input::Rendered(image))
-                .unwrap()[*gain]
+            graph.retain_for_session(input);
+            let pool = graph
+                .connect(grid.corrected(), "", |p| Ok([p.image.input().from(input)]))
+                .unwrap();
+            let output = pool.id(pool.ports.image.output()).unwrap().index();
+            let before = engine.gpu.activity();
+            let result = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[output],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let delta = engine.gpu.activity().since(before);
+            assert_eq!(delta.dispatches, dispatches);
+            assert_eq!(delta.uniform_bytes == 0, dispatches == 0);
+            assert_eq!(
+                result[0].buffer.identity() == image.buffer.identity(),
+                dispatches == 0
+            );
+            assert_eq!(result[0].working_scale.divisor(), scale);
+            assert_eq!(result[0].view.unwrap().crop, crop);
+            assert_eq!(result[0].description.unwrap().extent, grid.output_extent());
+            let [w, h] = grid.output_extent();
+            assert_eq!(result[0].buffer.size(), u64::from(w * h) * 12);
+        }
+        let layers = rendered(&engine, extent, Space::SensorLayers, &[1., 2., 3.]);
+        for (op, data, source) in [
+            (
+                Operation::from(unit.corrected()),
+                DataType::CorrectedSensorRgb,
+                &image,
+            ),
+            (
+                Operation::from(unit.layers(DataType::SensorLayers).unwrap()),
+                DataType::SensorLayers,
+                &layers,
+            ),
+        ] {
+            let mut graph = Graph::default();
+            let input = graph
+                .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+                .unwrap();
+            graph.retain_for_session(input);
+            let output = graph.add(op, &[input]).unwrap();
+            let costs = planned_costs(&engine, &graph, Input::Rendered(source), &[output], None);
+            let cost = costs[graph.outputs[output].producer];
+            assert_eq!(cost.basis, super::super::allocation::Basis::Audited);
+            assert_eq!(
+                cost.allocation,
+                super::super::allocation::GpuAllocation::default()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn code_gain_scales_only_the_output_and_keeps_its_plan_after_execution() {
+        use super::super::allocation::Basis;
+        let engine = Engine::new().unwrap();
+        let plan = |(image, graph, gain): &(RenderedImage, Graph, usize)| {
+            planned_costs(&engine, graph, Input::Rendered(image), &[*gain], None)
+                [graph.outputs[*gain].producer]
         };
-        // Wide enough that the scratch is not mostly rounding.
         let small = fixture_at(&engine, [64, 32]);
         let large = fixture_at(&engine, [128, 64]);
-        let seed = plan(&small);
-        assert_eq!(seed.basis, Basis::Generic);
+        let before = plan(&small);
+        assert_eq!(before.basis, Basis::Audited);
         let output_bytes = small.0.description.byte_len();
-        assert_eq!(
-            seed.allocation,
-            super::super::allocation::generic(output_bytes).unwrap()
-        );
+        assert_eq!(before.allocation.output_bytes, output_bytes);
 
         let window = engine.gpu_memory_window();
         let values = engine
@@ -2986,48 +1676,1176 @@ mod observation_tests {
                 &mut Execution::default(),
             )
             .unwrap();
-        // The run's peak: its output and the scratch beside it.
+        assert_eq!(values[0].buffer.capacity(), output_bytes);
         let measured = window.report().node("CodeGain").unwrap().peak_bytes;
+        assert!(measured > output_bytes);
+        assert_eq!(measured, output_bytes + before.allocation.temporary_bytes);
         drop(values);
-        let learned = plan(&small);
-        assert_eq!(learned.basis, Basis::Learned);
-        assert_eq!(learned.allocation.output_bytes, output_bytes);
-        let scratch = measured - output_bytes;
-        assert_eq!(learned.allocation.temporary_bytes, scratch);
-        // Four times the pixels: four times the output and the scratch.
+        assert_eq!(plan(&small), before);
         let scaled = plan(&large);
-        assert_eq!(scaled.basis, Basis::Learned);
+        assert_eq!(scaled.basis, Basis::Audited);
+        assert_eq!(scaled.allocation.output_bytes, 4 * output_bytes);
         assert_eq!(
-            scaled.allocation,
-            super::super::allocation::GpuAllocation::new(4 * output_bytes, 4 * scratch).unwrap()
+            scaled.allocation.temporary_bytes,
+            before.allocation.temporary_bytes
+        );
+    }
+
+    #[test]
+    fn the_planner_and_allocator_share_the_output_length() {
+        for (data, bytes) in [
+            (DataType::HighlightMask, 24),
+            (DataType::AdaptiveToneFit, 60),
+            (DataType::BlackLevels, 12),
+            (DataType::Histogram, 49_152),
+            (DataType::FilteredTiles, 5 * 3 * 12),
+            (DataType::ConditionedTiles, 5 * 3 * 12),
+            (DataType::RatioTiles, 5 * 3 * 4),
+            (DataType::HighlightEvidence, 5 * 3 * 32),
+            (DataType::BandEstimates, 5 * 3 * 12),
+            (DataType::BrightnessGuide, 3 * 2 * 4),
+            (DataType::DehazeAnalysis, 32),
+        ] {
+            let mut graph = Graph::default();
+            let id = graph
+                .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+                .unwrap();
+            let output = planned_output(&graph.outputs[id], [5, 3]).unwrap();
+            assert_eq!(output.bytes, bytes);
+        }
+    }
+
+    fn planned_costs(
+        engine: &Engine,
+        graph: &Graph,
+        context: Input<'_>,
+        targets: &[usize],
+        cache: Option<&mut Cache>,
+    ) -> Vec<crate::render::allocation::NodeCost> {
+        engine
+            .start_graph(
+                context,
+                graph,
+                targets,
+                &mut Profile::default(),
+                &mut Execution {
+                    cache,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .allocation_plan(graph, context)
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn compact_outputs_reserve_their_working_buffers_on_first_use() {
+        use crate::{
+            color_space::ColorSpace,
+            nodes::finish::{
+                dehaze,
+                tone_equalizer::{AdaptiveGuide, Guide, ToneMask},
+            },
+            render::{allocation::Basis, ProcessingQuality},
+        };
+        let engine = Engine::new().unwrap();
+        let extent = [257, 193];
+        let space = ColorSpace::Srgb;
+        let image = rendered(&engine, extent, Space::LinearRgb(space), &[0.25, 0.5, 0.75]);
+        let input = Input::Rendered(&image);
+        let guide = Guide::new(extent, 384, space).unwrap();
+        let params = dehaze::Estimate::new(
+            extent,
+            dehaze::Basis::monochrome(),
+            1.,
+            false,
+            [0, 0, extent[0], extent[1]],
+            ProcessingQuality::Quality,
+        );
+        for op in [
+            dehaze::Analysis { params, space }.into(),
+            ToneMask { guide, space }.into(),
+            Operation::from(AdaptiveGuide { guide, space }),
+        ] {
+            let kind = op.kind();
+            let mut graph = Graph::default();
+            let source = graph
+                .add(
+                    crate::graph::boundary::RenderedInput {
+                        data: DataType::LinearRgb(space),
+                    }
+                    .into(),
+                    &[],
+                )
+                .unwrap();
+            let id = graph.add(op, &[source]).unwrap();
+            let estimate =
+                planned_costs(&engine, &graph, input, &[id], None)[graph.outputs[id].producer];
+            assert_eq!(estimate.basis, Basis::Audited);
+            let window = engine.gpu_memory_window();
+            let values = engine
+                .run_graph(
+                    input,
+                    &graph,
+                    &[id],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let peak = window.report().node(kind).unwrap().peak_bytes;
+            assert_eq!(
+                estimate.allocation.output_bytes,
+                values[0].buffer.size(),
+                "{kind}"
+            );
+            let reserved = estimate.allocation.output_bytes + estimate.allocation.temporary_bytes;
+            assert!(
+                reserved >= peak,
+                "{kind} reserved {reserved} for a {peak} byte peak"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn calibration_releases_only_inputs_without_a_remaining_owner() {
+        use crate::{nodes::sensor::calibration, render::allocation::Basis};
+
+        let engine = Engine::new().unwrap();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let mut graph = Graph::default();
+        let sensor = graph
+            .add(crate::graph::boundary::Source.into(), &[])
+            .unwrap();
+        graph.retain_for_session(sensor);
+        let levels = graph
+            .add(
+                Operation::Black(calibration::black(&source.metadata).unwrap()),
+                &[sensor],
+            )
+            .unwrap();
+        let histogram = graph.named_output(levels, "black.histogram").unwrap();
+        let calibrated = graph
+            .add(
+                Operation::Calibrate(
+                    calibration::prepare(
+                        &source.metadata,
+                        "Sunlight",
+                        crate::render::merrill_gains(&source.metadata, "Sunlight").unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                &[sensor, levels],
+            )
+            .unwrap();
+        let plan = |targets: &[usize], cache: Option<&mut Cache>| {
+            planned_costs(&engine, &graph, Input::Source(&source), targets, cache)
+        };
+        let black = graph.outputs[levels].producer;
+        let calibration = graph.outputs[calibrated].producer;
+        for (targets, returned, temporary) in [
+            (&[levels][..], 12, 49_280),
+            (&[histogram][..], 49_152, 128),
+            (&[levels, histogram][..], 49_164, 128),
+        ] {
+            let cost = plan(targets, None)[black];
+            assert_eq!(cost.allocation.output_bytes, returned);
+            assert_eq!(cost.allocation.temporary_bytes, temporary);
+            assert_eq!(cost.basis, Basis::Audited);
+        }
+        let mut tables = engine
+            .run_graph(
+                Input::Source(&source),
+                &graph,
+                &[histogram, levels],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert_eq!(tables[0].buffer.size(), 49_152);
+        assert_eq!(tables[1].buffer.size(), 12);
+        let sensor_bytes = graph.outputs[sensor]
+            .data
+            .byte_len(Input::Source(&source).extent())
+            .unwrap();
+        for targets in [&[calibrated][..], &[calibrated, histogram][..]] {
+            let costs = plan(targets, None);
+            assert_eq!(costs[black].basis, Basis::Audited);
+            assert_eq!(
+                costs[calibration].released_bytes,
+                sensor_bytes + tables[1].buffer.size()
+            );
+            let mut retained = targets.to_vec();
+            retained.push(sensor);
+            assert_eq!(
+                plan(&retained, None)[calibration].released_bytes,
+                tables[1].buffer.size()
+            );
+        }
+        assert_eq!(
+            plan(&[calibrated, levels, sensor], None)[calibration].released_bytes,
+            0
+        );
+
+        // A previous checkpoint can still supply levels after it leaves the current roots.
+        let mut cache = Cache::holding(&graph, vec![(levels, tables.pop().unwrap())]);
+        let partial = plan(&[calibrated, histogram, sensor], Some(&mut cache));
+        assert_eq!(partial[black].allocation.output_bytes, 49_152);
+        assert_eq!(partial[calibration].released_bytes, 0);
+    }
+
+    fn blue_repair(extent: [u32; 2], active: bool) -> Operation {
+        use crate::nodes::sensor::luma_cluster::{Cluster, Prepared};
+        let clusters = if active {
+            vec![Cluster {
+                origin: [16, 16],
+                extent: [1, 1],
+                margin: 5,
+                points: vec![[0, 0]],
+            }]
+        } else {
+            vec![]
+        };
+        Operation::LumaClusters(Prepared::new(extent, clusters, 8).unwrap().into())
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn rewrite_charges_the_exact_plane_and_copies_only_for_retained_inputs() {
+        const MIB: u64 = 1 << 20;
+        let engine = Engine::new().unwrap();
+        let _reuse = engine.gpu.reuse_scope();
+        let extent = [1024, 512];
+        let mut image = rendered(&engine, extent, Space::CorrectedSensorRgb, &[4., 5., 6.]);
+        let mut samples = [4_f32, 5., 6.].repeat(1024 * 512);
+        samples[(16 * 1024 + 16) * 3 + 2] = 100.;
+        image.buffer = engine
+            .gpu
+            .test_context()
+            .upload("blue defect", &samples)
+            .unwrap();
+        let mut planes = Vec::new();
+        for (active, keep) in [(false, false), (true, false), (true, true)] {
+            engine.gpu.drop_spare();
+            drop(engine.gpu.test_context().storage("spare", 3 * MIB).unwrap());
+            let mut graph = Graph::default();
+            let rgb = graph
+                .add(
+                    crate::graph::boundary::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    }
+                    .into(),
+                    &[],
+                )
+                .unwrap();
+            let blue = graph
+                .add(
+                    crate::nodes::color::extract_blue::Prepared(extent).into(),
+                    &[rgb],
+                )
+                .unwrap();
+            let repair = graph.add(blue_repair(extent, active), &[blue]).unwrap();
+            let targets = if keep {
+                vec![repair, blue]
+            } else {
+                vec![repair]
+            };
+            let mut profile = Profile::new(Mode::Wall);
+            let before = engine.gpu_activity();
+            let results = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut profile,
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let output = &results[0].buffer;
+            assert_eq!(output.size(), 2 * MIB);
+            let copied = engine.gpu_activity().since(before).device_copy_bytes;
+            assert_eq!(copied, if keep { output.size() } else { 0 });
+            let pixels = engine.gpu.readback(output).unwrap();
+            let owner = if active { repair } else { blue };
+            assert_eq!(output.capacity(), output.size());
+            assert_eq!(
+                output.owner(),
+                crate::gpu_memory::Owner::Output {
+                    node: graph.nodes[graph.outputs[owner].producer].operation.kind(),
+                    output: graph.outputs[owner].name,
+                }
+            );
+            if keep {
+                let original = &results[1].buffer;
+                assert_eq!(engine.gpu.readback(original).unwrap(), planes[0]);
+                assert_eq!(pixels, planes[1]);
+                assert_ne!(planes[0], planes[1]);
+                assert_eq!(original.capacity(), 2 * MIB);
+                assert!(!output.shares_storage(original));
+                assert_eq!(profile.copies.len(), 1);
+                assert_eq!(profile.copies[0].bytes, output.size());
+                assert_eq!(
+                    profile.copies[0].reason,
+                    crate::profile::CopyReason::Requested
+                );
+            } else {
+                planes.push(pixels);
+                assert!(profile.copies.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn repair_rejects_extra_samples_even_when_the_grid_matches() {
+        use crate::graph::contract::PreparedNode;
+        let extent = [128, 64];
+        for active in [false, true] {
+            let Operation::LumaClusters(node) = blue_repair(extent, active) else {
+                unreachable!()
+            };
+            let error = node
+                .bind(extent, &|_| true, &|_| InputGrid {
+                    planned: extent,
+                    stored: extent,
+                    bytes: (128 * 64 + 1) * 4,
+                })
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("input 0 expected"), "{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn forwarding_and_rewriting_require_matching_grid_and_length() {
+        let engine = Engine::test_executor();
+        let extent = [128, 64];
+        let mut image = rendered(&engine, extent, Space::CorrectedSensorBlue, &[0.]);
+        for (grid, expected) in [
+            ([64, 128], "prepared for [64, 128]"),
+            (
+                extent,
+                "imported image representation does not match graph input",
+            ),
+        ] {
+            if grid == extent {
+                image.buffer = engine
+                    .gpu
+                    .test_context()
+                    .upload("extra sample", &vec![0_f32; 128 * 64 + 1])
+                    .unwrap();
+            }
+            for active in [false, true] {
+                let mut graph = Graph::default();
+                let blue = graph
+                    .add(
+                        crate::graph::boundary::RenderedInput {
+                            data: DataType::CorrectedSensorBlue,
+                        }
+                        .into(),
+                        &[],
+                    )
+                    .unwrap();
+                let repair = graph.add(blue_repair(grid, active), &[blue]).unwrap();
+                let err = engine
+                    .run_graph(
+                        Input::Rendered(&image),
+                        &graph,
+                        &[repair],
+                        &mut Profile::default(),
+                        &mut Execution::default(),
+                    )
+                    .err()
+                    .unwrap();
+                assert!(err.to_string().contains(expected), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn aliases_release_fresh_storage_once_and_cached_storage_never() {
+        use crate::{color_space::ColorSpace, nodes::finish::tone::Tone};
+
+        let engine = Engine::test_executor();
+        let (image, mut graph, codes) = resumable_fixture(&engine);
+        let context = Input::Rendered(&image);
+        let space = ColorSpace::Srgb;
+        let rgb = graph
+            .add(
+                crate::graph::boundary::LinearCodeRgb {
+                    space,
+                    white: 16384,
+                }
+                .into(),
+                &[codes],
+            )
+            .unwrap();
+        let alias = graph
+            .add(
+                crate::graph::boundary::ImageAlias {
+                    data: DataType::LinearRgb(space),
+                    output: "test.alias",
+                    dehaze_basis: None,
+                }
+                .into(),
+                &[rgb],
+            )
+            .unwrap();
+        let detail = graph
+            .add(
+                Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
+                    space,
+                    scale: 1.,
+                }),
+                &[rgb],
+            )
+            .unwrap();
+        let tone = graph
+            .add(
+                Operation::Tone(Tone {
+                    curve: vec![0.; 4096].into(),
+                    exposure: 1.,
+                    space,
+                }),
+                &[alias],
+            )
+            .unwrap();
+        graph.retain_for_session(alias);
+        let released = |targets: &[usize], cache: Option<&mut Cache>| {
+            let costs = planned_costs(&engine, &graph, context, targets, cache);
+            [rgb, alias, detail, tone].map(|id| costs[graph.outputs[id].producer].released_bytes)
+        };
+        let mut values = engine
+            .run_graph(
+                context,
+                &graph,
+                &[codes],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let fresh = values.pop().unwrap();
+        assert_eq!(
+            released(&[tone, detail], None),
+            [0, 0, 0, fresh.buffer.size()]
+        );
+        assert_eq!(released(&[tone, rgb], None), [0; 4]);
+        let mut cache = Cache::default();
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        execution.plan(&graph, &[tone, detail]).unwrap();
+        assert_eq!(released(&[tone, detail], Some(&mut cache)), [0; 4]);
+
+        let mut cache = Cache::holding(&graph, vec![(codes, fresh)]);
+        assert_eq!(released(&[tone, detail], Some(&mut cache)), [0; 4]);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn identity_shading_keeps_a_cached_input_after_active_shading() {
+        use crate::nodes::color::spatial_color_gain::{Grid, Prepared};
+
+        let engine = Engine::test_executor();
+        let extent = [17, 13];
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[120., 240., 360.],
+        );
+        let context = Input::Rendered(&image);
+        let grid = |gain| Grid {
+            extent: [3, 3],
+            values: vec![gain; 9],
+        };
+        for gain in [2., 1.] {
+            let mut graph = Graph::default();
+            let source = graph
+                .add(
+                    crate::graph::boundary::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    }
+                    .into(),
+                    &[],
+                )
+                .unwrap();
+            let prepared = Prepared::new(extent, grid(gain), grid(1.)).unwrap();
+            let shaded = graph
+                .connect(prepared.named("shading.rgb"), "", |p| {
+                    Ok([p.image.input().from(source)])
+                })
+                .unwrap();
+            let target = shaded.id(shaded.ports.image.output()).unwrap().index();
+            let mut profile = Profile::default();
+            let source_image = engine
+                .run_graph(
+                    context,
+                    &graph,
+                    &[source],
+                    &mut profile,
+                    &mut Execution::default(),
+                )
+                .unwrap()
+                .remove(0);
+            let mut cache = Cache::holding(&graph, vec![(source, source_image)]);
+            let costs = planned_costs(&engine, &graph, context, &[target], Some(&mut cache));
+            let cost = &costs[graph.outputs[target].producer];
+            assert_eq!(cost.released_bytes, 0);
+            assert_eq!(
+                cost.allocation == crate::render::allocation::GpuAllocation::default(),
+                gain == 1.
+            );
+            let value = engine
+                .run_graph(
+                    context,
+                    &graph,
+                    &[target],
+                    &mut profile,
+                    &mut Execution {
+                        cache: Some(&mut cache),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .remove(0);
+            assert_eq!(value.buffer.shares_storage(&image.buffer), gain == 1.);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn zero_sharpen_keeps_its_input_after_a_nonzero_run() {
+        use crate::{color_space::ColorSpace, nodes::finish::sharpen::SharpSignal};
+
+        let engine = Engine::test_executor();
+        let space = ColorSpace::Srgb;
+        let image = rendered(&engine, [4, 4], Space::LinearRgb(space), &[1., 2., 3.]);
+        let context = Input::Rendered(&image);
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::LinearRgb(space),
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let detail = graph
+            .add(
+                Operation::SharpSignal(SharpSignal { space, scale: 1. }),
+                &[input],
+            )
+            .unwrap();
+        let sharpened = graph
+            .add(
+                Operation::Sharpen(crate::nodes::finish::sharpen::Color { space, amount: 1. }),
+                &[input, detail],
+            )
+            .unwrap();
+        let id = graph.outputs[sharpened].producer;
+        let active = engine
+            .run_graph(
+                context,
+                &graph,
+                &[sharpened],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert!(!active[0].buffer.shares_storage(&image.buffer));
+        graph.nodes[id].operation =
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color { space, amount: 0. });
+        let costs = planned_costs(&engine, &graph, context, &[sharpened], None);
+        assert_eq!(
+            costs[id].allocation,
+            super::super::allocation::GpuAllocation::default()
+        );
+        assert_eq!(costs[id].released_bytes, 4 * 4 * 4);
+        let identity = engine
+            .run_graph(
+                context,
+                &graph,
+                &[sharpened],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert!(identity[0].buffer.shares_storage(&image.buffer));
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn cached_noise_tiles_need_only_their_stitch() {
+        use crate::render::recipes;
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        settings.reconstruction = Some(Default::default());
+        let graph = recipes::build_camera(
+            &engine,
+            input,
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let id = |name| graph.outputs.iter().position(|o| o.name == name).unwrap();
+        let tiles = [id("noise.tiles"), id("noise.edge-tiles")];
+        let views = [id("noise.layers"), id("noise.edges")];
+        let mut profile = Profile::new(Mode::Gpu);
+        let joint = engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &views,
+                &mut profile,
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let inputs = engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &tiles,
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        for ((packed, value), (view, expected)) in tiles
+            .into_iter()
+            .zip(inputs)
+            .zip(views.into_iter().zip(joint))
+        {
+            let mut cache = Cache::holding(&graph, vec![(packed, value)]);
+            let mut profile = Profile::new(Mode::Gpu);
+            let result = engine
+                .run_graph(
+                    input.context(),
+                    &graph,
+                    &[view],
+                    &mut profile,
+                    &mut Execution {
+                        cache: Some(&mut cache),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(profile.gpu.len(), 1);
+            assert_eq!(
+                profile.gpu[0].stage,
+                crate::gpu::shader::color::noise_stitch::STITCH.label()
+            );
+            assert!(
+                engine.gpu.readback(&result[0].buffer).unwrap()
+                    == engine.gpu.readback(&expected.buffer).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn neutral_texture_extends_its_input_through_stitching() {
+        use crate::render::recipes;
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(8).unwrap();
+        settings.reconstruction = Some(crate::noise::Controls {
+            chroma: 0,
+            luminance: 0,
+            detail_enabled: false,
+            ..Default::default()
+        });
+        let mut graph = recipes::build_camera(
+            &engine,
+            input,
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let texture = graph
+            .nodes
+            .iter()
+            .position(|node| matches!(node.operation, Operation::Texture(_)))
+            .unwrap();
+        use crate::graph::contract::PreparedNode as _;
+        let node = &graph.nodes[texture];
+        let Operation::Texture(p) = &node.operation else {
+            unreachable!()
+        };
+        let ports = p.handles();
+        let tiles = node.inputs[ports.raw.slot()];
+        let outputs = &node.outputs;
+        assert_eq!(
+            graph.outputs[outputs[ports.layers.slot()]].name,
+            "texture.layers-tiles"
+        );
+        let change = outputs[ports.change.slot()];
+        assert_eq!(graph.outputs[change].name, "texture.change");
+        let image = graph
+            .outputs
+            .iter()
+            .position(|output| output.name == "reconstruction.layers")
+            .unwrap();
+        let stitch = graph.outputs[image].producer;
+        graph.session_outputs.retain(|id| *id != tiles);
+        let mut values = engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &[tiles],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let mut cache = Cache::holding(&graph, vec![(tiles, values.pop().unwrap())]);
+        let fresh = planned_costs(&engine, &graph, input.context(), &[image], None);
+        assert_eq!(fresh[texture].released_bytes, 0);
+        assert!(fresh[stitch].released_bytes > 0);
+        for targets in [&[image][..], &[image, change][..]] {
+            let hit = planned_costs(&engine, &graph, input.context(), targets, Some(&mut cache));
+            let expected = if targets.contains(&change) {
+                let extent = graph.extents(input.context().extent())[change];
+                u64::from(extent[0]) * u64::from(extent[1]) * 4
+            } else {
+                0
+            };
+            assert_eq!(hit[texture].allocation.output_bytes, expected);
+            assert_eq!(hit[texture].released_bytes, 0);
+            assert_eq!(hit[stitch].released_bytes, 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn adaptive_fit_keeps_its_size_across_scales_and_releases_it_only_once() {
+        use crate::render::{allocation::Basis, recipes, BaseResponse, PhotographicMethod};
+
+        let engine = Engine::new().unwrap();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        let mut settings = Settings::new(
+            family.default_white_balance(&source.metadata).unwrap(),
+            family.default_color_mode(&source.metadata),
+        );
+        settings.photographic.tone_method = PhotographicMethod::Universal;
+        settings.photographic.base_response = BaseResponse::Natural;
+        let build = |divisor| {
+            let mut settings = settings.clone();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
+            let built = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                &["final"],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+            let fit = built
+                .graph
+                .outputs
+                .iter()
+                .position(|o| o.data == DataType::AdaptiveToneFit)
+                .unwrap();
+            (built.graph, fit)
+        };
+        let (large, fit) = build(4);
+        let values = engine
+            .run_graph(
+                input.context(),
+                &large,
+                &[fit],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let bytes = values[0].buffer.size();
+        assert_eq!(bytes, 60);
+
+        let (mut small, fit) = build(16);
+        let consumer = small
+            .nodes
+            .iter()
+            .position(|node| node.inputs.contains(&fit))
+            .unwrap();
+        let targets = small.nodes[consumer].outputs.clone();
+        let mut with_fit = targets.clone();
+        with_fit.push(fit);
+        let plan = |graph: &Graph, roots: &[usize]| {
+            planned_costs(&engine, graph, input.context(), roots, None)
+        };
+        let retained = plan(&small, &with_fit);
+        let hinted = plan(&small, &targets);
+        let cost = retained[small.outputs[fit].producer];
+        assert_eq!(cost.basis, Basis::Audited);
+        assert_eq!(cost.allocation.output_bytes, values[0].buffer.capacity());
+        small.session_outputs.retain(|id| *id != fit);
+        let released = plan(&small, &targets);
+        assert_eq!(hinted, released);
+        assert_eq!(
+            released[consumer].released_bytes,
+            retained[consumer].released_bytes + bytes
+        );
+    }
+
+    fn highlight_graph(extent: [u32; 2], mode: Option<bool>) -> (Graph, usize) {
+        use crate::nodes::sensor::highlight_restoration::Prepared;
+        // Directional only, channel limits without extension, and extension.
+        let prepared = Prepared::new(
+            extent,
+            [1, 1, extent[0] - 1, extent[1] - 1],
+            1.,
+            [1.; 3],
+            [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+        )
+        .unwrap();
+        let prepared = match mode {
+            Some(extend) => prepared
+                .with_channel_limits([14000.; 3], 13000., extend)
+                .unwrap(),
+            None => prepared,
+        };
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let node = graph
+            .connect(prepared, "", |p| Ok([p.input.from(input)]))
+            .unwrap();
+        let restored = node.id(&node.ports.rgb).unwrap().index();
+        (graph, restored)
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn pooling_cannot_treat_mask_padding_as_an_extra_column() {
+        use crate::nodes::sensor::pool::{Prepared, Signal};
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            [10, 6],
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        let (mut graph, restored) = highlight_graph([10, 6], None);
+        let mask = graph
+            .named_output(restored, "highlight-restoration.mask")
+            .unwrap();
+        // Both widths occupy twelve bytes per row.
+        let pool = Prepared::new([11, 6], 2, Scale::new(2).unwrap(), Signal::Mask).unwrap();
+        let half = graph.add(pool.corrected().into(), &[mask]).unwrap();
+        let result = engine.run_graph(
+            Input::Rendered(&image),
+            &graph,
+            &[half],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        );
+        let error = result.err().expect("accepted mask padding as samples");
+        assert!(
+            error
+                .to_string()
+                .contains("prepared for [11, 6], received [10, 6]"),
+            "{error}"
         );
     }
 
     #[test]
     #[ignore = "gpu"]
-    fn highlight_restorations_first_estimate_is_what_it_takes() {
-        use crate::nodes::sensor::highlight_restoration::Prepared;
-        let extent = [96, 64];
-        // Directional only, channel limits without extension, and extension.
-        let prepared = |mode: Option<bool>| {
-            let prepared = Prepared::new(
-                extent,
-                [1, 1, extent[0] - 1, extent[1] - 1],
-                1.,
-                [1.; 3],
-                [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    fn inspection_inherits_the_pooled_mask_grid_even_on_a_cache_hit() {
+        use crate::nodes::{
+            finish::mask_image,
+            sensor::pool::{Prepared, Signal},
+        };
+
+        let extent = [10, 6];
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        let context = Input::Rendered(&image);
+        let (mut graph, restored) = highlight_graph(extent, None);
+        let mask = graph
+            .named_output(restored, "highlight-restoration.mask")
+            .unwrap();
+        let pool = Prepared::new(extent, 2, Scale::new(2).unwrap(), Signal::Mask).unwrap();
+        let half = graph.add(pool.corrected().into(), &[mask]).unwrap();
+        let node = graph
+            .connect(
+                mask_image::Prepared::new([5, 3], "inspection").unwrap(),
+                "",
+                |p| Ok([p.input.from(half)]),
             )
             .unwrap();
-            match mode {
-                Some(extend) => prepared
-                    .with_channel_limits([14000.; 3], 13000., extend)
-                    .unwrap(),
-                None => prepared,
-            }
+        let inspect = node.id(&node.ports.output).unwrap().index();
+        graph.retain_for_session(half);
+        assert_eq!(graph.extents(extent)[inspect], [5, 3]);
+
+        let mut cache = Cache::default();
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
         };
+        for cached in [false, true] {
+            execution.plan(&graph, &[inspect]).unwrap();
+            let traversal = engine
+                .start_graph(
+                    context,
+                    &graph,
+                    &[inspect],
+                    &mut Profile::default(),
+                    &mut execution,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(traversal.cached[half], cached);
+            let cost = traversal.allocation_plan(&graph, context).unwrap()
+                [graph.outputs[inspect].producer];
+            assert_eq!(cost.input_extent, Some([5, 3]));
+            assert_eq!(cost.allocation.output_bytes, 60);
+            drop(traversal);
+            let values = engine
+                .run_graph(
+                    context,
+                    &graph,
+                    &[inspect],
+                    &mut Profile::default(),
+                    &mut execution,
+                )
+                .unwrap();
+            assert_eq!(values[0].description.unwrap().extent, [5, 3]);
+            let expected: [f32; 15] = [0., 0., 0., 0., 0., 0., 1., 1., 1., 0., 0., 1., 1., 1., 0.];
+            assert_eq!(
+                engine.gpu.readback(&values[0].buffer).unwrap(),
+                bytemuck::cast_slice::<f32, u8>(&expected)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn half_scale_graph_pools_packed_highlight_masks_and_recovery_flags() {
+        use crate::nodes::sensor::pool::{Prepared, Signal};
+
+        // Five bytes of data and three bytes of padding per reduced row.
+        let extent = [10, 6];
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        // Only the interior has green coverage. Green recovery sets bit one everywhere.
+        let covered = [0, 255, 255, 255, 0, 0, 0, 0];
+        let flags = [2, 2, 2, 2, 2, 0, 0, 0];
+        for (mode, name, signal, rows) in [
+            (
+                None,
+                "highlight-restoration.mask",
+                Signal::Mask,
+                [[0; 8], covered, covered],
+            ),
+            (
+                Some(true),
+                "highlight-restoration.recovery-flags",
+                Signal::Flags,
+                [flags; 3],
+            ),
+        ] {
+            let (mut graph, restored) = highlight_graph(extent, mode);
+            let input = graph.named_output(restored, name).unwrap();
+            let pool = Prepared::new(extent, 2, Scale::new(2).unwrap(), signal).unwrap();
+            let pooled = graph.add(pool.corrected().into(), &[input]).unwrap();
+            let result = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[pooled],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let bytes = engine.gpu.readback(&result[0].buffer).unwrap();
+            assert_eq!(bytes, rows.concat(), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn requesting_only_a_highlight_mask_releases_unrequested_planes() {
+        let engine = Engine::new().unwrap();
+        let extent = [96, 64];
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        let (graph, rgb) = highlight_graph(extent, Some(true));
+        let coverage = graph
+            .named_output(rgb, "highlight-restoration.mask")
+            .unwrap();
+        let flags = graph
+            .named_output(rgb, "highlight-restoration.recovery-flags")
+            .unwrap();
+        let render = |targets: &[usize], profile: &mut Profile| {
+            engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    targets,
+                    profile,
+                    &mut Execution::default(),
+                )
+                .unwrap()
+        };
+        let mask_only = |mask| {
+            let costs = planned_costs(&engine, &graph, Input::Rendered(&image), &[mask], None);
+            let allocation = costs[graph.outputs[mask].producer].allocation;
+            let mut profile = Profile::new(Mode::Wall);
+            let result = render(&[mask], &mut profile);
+            let node = profile
+                .nodes
+                .iter()
+                .find(|node| node.operation == "HighlightRestoration")
+                .unwrap();
+            for output in &node.outputs {
+                assert_eq!(output.published, output.requested_for_execution);
+            }
+            let buffer = &result[0].buffer;
+            assert_eq!(node.memory_after_retirement.graph_bytes, buffer.capacity());
+            let peak = profile.gpu_memory[0]
+                .report
+                .node(node.operation)
+                .unwrap()
+                .peak_bytes;
+            assert_eq!(buffer.capacity(), buffer.size());
+            assert_eq!(allocation.output_bytes, buffer.size());
+            assert_eq!(allocation.output_bytes + allocation.temporary_bytes, peak);
+            engine.gpu.readback(buffer).unwrap()
+        };
+        let mask = mask_only(coverage);
+        let full = render(&[rgb, coverage, flags], &mut Profile::default());
+        assert_eq!(mask, engine.gpu.readback(&full[1].buffer).unwrap());
+        assert_eq!(
+            mask_only(flags),
+            engine.gpu.readback(&full[2].buffer).unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn restoring_one_missing_mask_keeps_cached_rgb_and_the_other_mask() {
+        let engine = Engine::test_executor();
+        let extent = [10, 6];
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        let (mut graph, rgb) = highlight_graph(extent, Some(true));
+        let coverage = graph
+            .named_output(rgb, "highlight-restoration.mask")
+            .unwrap();
+        let flags = graph
+            .named_output(rgb, "highlight-restoration.recovery-flags")
+            .unwrap();
+        for id in [rgb, coverage, flags] {
+            graph.retain_for_session(id);
+        }
+        for cached in [coverage, flags] {
+            let mut cache = Cache::default();
+            let mut execution = Execution {
+                cache: Some(&mut cache),
+                ..Default::default()
+            };
+            execution.plan(&graph, &[rgb, cached]).unwrap();
+            let retained = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[rgb, cached],
+                    &mut Profile::default(),
+                    &mut execution,
+                )
+                .unwrap();
+            let targets = [rgb, coverage, flags];
+            execution.plan(&graph, &targets).unwrap();
+            let mut profile = Profile::new(Mode::Wall);
+            let results = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut profile,
+                    &mut execution,
+                )
+                .unwrap();
+            let node = profile
+                .nodes
+                .iter()
+                .find(|node| node.operation == "HighlightRestoration")
+                .unwrap();
+            assert!(node.executed);
+            assert!(node.completion_wait_ms.is_some());
+            for (slot, id) in targets.into_iter().enumerate() {
+                let hit = id == rgb || id == cached;
+                let output = node.outputs.iter().find(|out| out.id == id).unwrap();
+                assert_eq!(output.cached_available, hit);
+                assert_eq!(output.published, !hit);
+                if hit {
+                    assert!(results[slot]
+                        .buffer
+                        .shares_storage(&retained[usize::from(id == cached)].buffer));
+                }
+            }
+            let unpack = |value: &Value| {
+                crate::nodes::sensor::byte_mask::unpack(
+                    &engine.gpu.readback(&value.buffer).unwrap(),
+                    extent,
+                )
+            };
+            assert_eq!(unpack(&results[2]), vec![2; 60]);
+            let coverage = unpack(&results[1]);
+            assert_eq!(coverage[0], 0);
+            assert_eq!(coverage[22], 255);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn highlight_restorations_first_estimate_is_what_it_takes() {
+        let extent = [96, 64];
         for mode in [None, Some(false), Some(true)] {
             let recovery = mode.is_some();
-            // A fresh device, so nothing has been learned.
             let engine = Engine::new().unwrap();
             let image = rendered(
                 &engine,
@@ -3035,21 +2853,7 @@ mod observation_tests {
                 Space::CorrectedSensorRgb,
                 &[1000., 15000., 3000.],
             );
-            let mut graph = Graph::default();
-            let input = graph
-                .add(
-                    Operation::RenderedInput {
-                        data: DataType::CorrectedSensorRgb,
-                    },
-                    &[],
-                )
-                .unwrap();
-            let restored = graph
-                .add(
-                    Operation::HighlightRestoration(Arc::new(prepared(mode))),
-                    &[input],
-                )
-                .unwrap();
+            let (graph, restored) = highlight_graph(extent, mode);
             let mut targets = vec![
                 restored,
                 graph
@@ -3063,20 +2867,8 @@ mod observation_tests {
                         .unwrap(),
                 );
             }
-            let traversal = engine
-                .start_graph(
-                    Input::Rendered(&image),
-                    &graph,
-                    &targets,
-                    &mut Profile::default(),
-                    &mut Execution::default(),
-                    None,
-                )
-                .unwrap();
-            let seed = traversal
-                .allocation_plan(&engine.gpu, &graph, Input::Rendered(&image))
-                .unwrap()[graph.outputs[restored].producer];
-            drop(traversal);
+            let estimate = planned_costs(&engine, &graph, Input::Rendered(&image), &targets, None)
+                [graph.outputs[restored].producer];
             let window = engine.gpu_memory_window();
             let values = engine
                 .run_graph(
@@ -3093,9 +2885,9 @@ mod observation_tests {
                 .unwrap()
                 .peak_bytes;
             drop(values);
-            assert_eq!(seed.basis, super::super::allocation::Basis::Audited);
+            assert_eq!(estimate.basis, super::super::allocation::Basis::Audited);
             assert_eq!(
-                seed.allocation.output_bytes + seed.allocation.temporary_bytes,
+                estimate.allocation.output_bytes + estimate.allocation.temporary_bytes,
                 measured,
                 "{mode:?}"
             );
@@ -3105,7 +2897,7 @@ mod observation_tests {
     #[test]
     #[ignore = "gpu"]
     fn every_render_allocation_is_charged_and_outputs_belong_to_their_declared_names() {
-        use crate::{gpu_memory::Owner, nodes::sensor::calibration::ColorParams};
+        use crate::{gpu_memory::Owner, nodes::finish::reference_saturation::Prepared};
         // A fresh device, so its books hold only this test.
         let engine = Engine::new().unwrap();
         let (image, graph, gain) = resumable_fixture(&engine);
@@ -3119,23 +2911,15 @@ mod observation_tests {
         let mut tone_graph = Graph::default();
         let root = tone_graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::ToneMappedRgb(crate::color_space::ColorSpace::Srgb),
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         let saturated = tone_graph
-            .add(
-                Operation::Saturation {
-                    params: ColorParams {
-                        source: [0; 4],
-                        matrix: [[2., 0., 0., 0.], [0., 2., 0., 0.], [0., 0., 2., 0.]],
-                    },
-                    space: crate::color_space::ColorSpace::Srgb,
-                },
-                &[root],
-            )
+            .add(Operation::Saturation(Prepared::scale_rgb(2.)), &[root])
             .unwrap();
         let declared = |graph: &Graph, id: usize| Owner::Output {
             node: graph.nodes[graph.outputs[id].producer].operation.kind(),
@@ -3229,8 +3013,120 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
+    fn packed_lab_plans_and_copies_only_the_retained_inputs() {
+        use crate::{
+            nodes::{
+                color::packed_lab::{Codes, Prepared},
+                finish::wavelet_contrast::{BandControl, Prepared as Wavelet},
+            },
+            render::allocation::Basis,
+        };
+
+        let engine = Engine::new().unwrap();
+        let extent = [103, 75];
+        let bytes = 103 * 75 * 12;
+        let image = rendered(&engine, extent, Space::UnsignedCodeRgb, &[120., 240., 360.]);
+        let context = Input::Rendered(&image);
+        let mut graph = Graph::default();
+        let source = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::UnsignedCodeRgb,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let matrix = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+        let conversion =
+            |codes| Operation::PackedLab(Prepared::new(extent, codes, matrix).unwrap());
+        let lab = graph.add(conversion(Codes::Lab), &[source]).unwrap();
+        let wavelet = Wavelet::new(
+            extent,
+            [128, 128],
+            [0, 0, 103, 75],
+            [BandControl {
+                gain: 1.2,
+                limit: 0.5,
+                slope: 0.5,
+            }; 6],
+            [1.; 9],
+            0.5,
+        )
+        .unwrap();
+        let filtered = graph
+            .add(Operation::WaveletContrast(Arc::new(wavelet)), &[lab])
+            .unwrap();
+        let rgb = graph.add(conversion(Codes::Rgb), &[filtered]).unwrap();
+
+        let render = |targets: &[usize], cache: Option<&mut Cache>| {
+            engine
+                .run_graph(
+                    context,
+                    &graph,
+                    targets,
+                    &mut Profile::new(Mode::Wall),
+                    &mut Execution {
+                        cache,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+        let hold = |id| Cache::holding(&graph, vec![(id, render(&[id], None).remove(0))]);
+        let mut cache = hold(source);
+        let mut expected = None;
+        for (targets, copies) in [
+            (&[rgb][..], 1),
+            (&[lab, filtered, rgb][..], 2),
+            (&[rgb][..], 1),
+        ] {
+            let costs = planned_costs(&engine, &graph, context, targets, Some(&mut cache));
+            for (input, output) in [(source, lab), (lab, filtered), (filtered, rgb)] {
+                let cost = costs[graph.outputs[output].producer];
+                assert_eq!(cost.basis, Basis::Audited);
+                assert_eq!(cost.allocation.output_bytes, bytes);
+                let retained = input == source || targets.contains(&input);
+                assert_eq!(cost.released_bytes, if retained { 0 } else { bytes });
+            }
+            let before = engine.gpu_activity();
+            let values = render(targets, Some(&mut cache));
+            assert_eq!(
+                engine.gpu_activity().since(before).device_copy_bytes,
+                copies * bytes
+            );
+            for value in &values {
+                assert_eq!(value.buffer.size(), bytes);
+            }
+            let result = engine.gpu.readback(&values.last().unwrap().buffer).unwrap();
+            if let Some(previous) = &expected {
+                assert_eq!(&result, previous);
+            } else {
+                expected = Some(result);
+            }
+        }
+
+        let mut cache = hold(filtered);
+        let costs = planned_costs(&engine, &graph, context, &[rgb], Some(&mut cache));
+        for id in [lab, filtered] {
+            assert_eq!(costs[graph.outputs[id].producer].input_extent, None);
+        }
+        let inverse = costs[graph.outputs[rgb].producer];
+        assert_eq!(inverse.released_bytes, 0);
+        assert_eq!(inverse.allocation.output_bytes, bytes);
+        let before = engine.gpu_activity();
+        let result = render(&[rgb], Some(&mut cache)).remove(0);
+        assert_eq!(engine.gpu_activity().since(before).device_copy_bytes, bytes);
+        assert_eq!(
+            engine.gpu.readback(&result.buffer).unwrap(),
+            expected.unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu"]
     fn packed_lab_preserves_the_requested_intermediate_and_reuses_the_last_read() {
-        use crate::nodes::color::packed_lab::{Direction, Prepared};
+        use crate::nodes::color::packed_lab::{Codes, Prepared};
         let engine = Engine::new().unwrap();
         let (mut image, _, _) = resumable_fixture(&engine);
         let extent = image.description.extent;
@@ -3244,19 +3140,20 @@ mod observation_tests {
         let mut graph = Graph::default();
         let source = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::UnsignedCodeRgb,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
-        let convert = |direction| {
+        let convert = |destination| {
             Operation::PackedLab(
-                Prepared::new(extent, direction, [1., 0., 0., 0., 1., 0., 0., 0., 1.]).unwrap(),
+                Prepared::new(extent, destination, [1., 0., 0., 0., 1., 0., 0., 0., 1.]).unwrap(),
             )
         };
-        let lab = graph.add(convert(Direction::Forward), &[source]).unwrap();
-        let rgb = graph.add(convert(Direction::Inverse), &[lab]).unwrap();
+        let lab = graph.add(convert(Codes::Lab), &[source]).unwrap();
+        let rgb = graph.add(convert(Codes::Rgb), &[lab]).unwrap();
         let render = |roots: &[usize]| {
             let before = engine.gpu_activity();
             let values = engine
@@ -3462,7 +3359,7 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
-    fn cancelled_graph_never_publishes_unresolved_shared_trace_indices() {
+    fn cancelled_graph_never_publishes_unresolved_timing_indices() {
         let engine = Engine::new().unwrap();
         assert!(
             engine
@@ -3498,30 +3395,32 @@ mod observation_tests {
         let mut graph = Graph::default();
         let input = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CalibratedLayers,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         let space = crate::color_space::ColorSpace::Srgb;
         let color = graph
             .add(
-                Operation::Color {
+                Operation::Color(crate::nodes::color::matrix::Prepared {
                     params: bytemuck::Zeroable::zeroed(),
                     rectangle: None,
                     space,
-                },
+                }),
                 &[input],
             )
             .unwrap();
         let target = graph
             .add(
-                Operation::ImageAlias {
+                crate::graph::boundary::ImageAlias {
                     dehaze_basis: None,
                     data: DataType::LinearRgb(space),
                     output: "cancel.target",
-                },
+                }
+                .into(),
                 &[color],
             )
             .unwrap();
@@ -3551,100 +3450,856 @@ mod observation_tests {
         assert!(profile
             .nodes
             .iter()
-            .all(|node| node.shared_gpu_start.is_none() && node.shared_gpu_end.is_none()));
+            .all(|node| node.gpu_start == node.gpu_end && node.gpu_end <= profile.gpu.len()));
     }
 
     #[test]
     #[ignore = "gpu"]
-    fn cached_main_and_missing_side_preserve_main_and_report_partial_publication() {
-        let engine = Engine::new().unwrap();
+    fn prepared_nodes_reject_different_grids_even_at_equal_byte_lengths() {
+        use crate::nodes::{color::code_gain, sensor::phase_extraction};
+
+        let engine = Engine::test_executor();
+        let extent = [13, 12];
+        for [w, h] in [[12, 12], [26, 6]] {
+            let gain = code_gain::Prepared::new([w, h], 2.).unwrap();
+            let root = root_detail::Prepared::new([w, h], [0, 0, w, h], 0.001, 200, 1.).unwrap();
+            let phases = phase_extraction::Params::new(w, h).unwrap().with_triplets();
+            for (space, operation) in [
+                (Space::NormalizedCodeRgb, Operation::CodeGain(gain)),
+                (Space::LinearCodeRgb, Operation::RootDetail(root)),
+                (Space::SensorLayers, Operation::PhaseExtraction(phases)),
+            ] {
+                let image = rendered(&engine, extent, space, &[100., -40., 260.]);
+                let mut graph = Graph::default();
+                let input = graph
+                    .add(
+                        crate::graph::boundary::RenderedInput { data: space.into() }.into(),
+                        &[],
+                    )
+                    .unwrap();
+                let target = graph.add(operation, &[input]).unwrap();
+                let result = engine.run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[target],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                );
+                let Err(error) = result else {
+                    panic!("accepted {w} x {h} for {space:?} on {extent:?}")
+                };
+                let expected = format!("prepared for [{w}, {h}], received {extent:?}");
+                assert!(error.to_string().contains(&expected), "{error}");
+            }
+        }
+    }
+
+    fn root_pair(engine: &Engine) -> (RenderedImage, Graph, [usize; 2]) {
         let extent = [8, 8];
-        let image = RenderedImage {
-            buffer: engine
-                .gpu
-                .test_context()
-                .upload("linear fixture", &[100_i32; 8 * 8 * 3])
-                .unwrap(),
-            description: Description::new(extent, Space::LinearCodeRgb),
-            view: View {
-                sampling: None,
-                crop: [0, 0, 8, 8],
-                rotation: 0,
-                extent,
-            },
-            metadata: Arc::new(Metadata::synthetic(
-                crate::source::ProcessingFamily::Merrill,
-                [8, 8],
-                Default::default(),
-            )),
-            settings: Settings::new("Sunlight", "Standard"),
-            owner: engine.owner.clone(),
-            regional: None,
-            dehaze_basis: None,
-        };
+        let mut image = rendered(engine, extent, Space::LinearCodeRgb, &[100., -40., 260.]);
+
+        image.description.view_baked = true;
         let mut graph = Graph::default();
         let input = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::LinearCodeRgb,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         let prepared = root_detail::Prepared::new(extent, [0, 0, 8, 8], 0.5, 100, 1.).unwrap();
-        let main = graph
-            .add(Operation::RootDetail(prepared), &[input])
+        let pair = graph
+            .connect(prepared, "", |p| Ok([p.input.from(input)]))
             .unwrap();
-        let side = graph.named_output(main, "detail.signal").unwrap();
-        graph.retain_for_session(main);
+        let targets = [
+            pair.id(&pair.ports.rgb).unwrap().index(),
+            pair.id(&pair.ports.detail).unwrap().index(),
+        ];
+        (image, graph, targets)
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn computing_a_missing_output_does_not_refresh_its_unused_sibling() {
+        let engine = Engine::test_executor();
+        let (image, mut graph, [rgb, detail]) = root_pair(&engine);
+        graph.retain_for_session(rgb);
+        graph.retain_for_session(detail);
+        let mut cache = Cache::default();
+        let render = |graph: &Graph, cache: &mut Cache, target, patch| {
+            let mut execution = Execution {
+                cache: Some(cache),
+                ..Default::default()
+            };
+            execution.plan(graph, &[target]).unwrap();
+            let mut profile = Profile::new(Mode::Wall);
+            let results = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    graph,
+                    &[target],
+                    &mut profile,
+                    &mut execution,
+                )
+                .unwrap();
+            assert_eq!(results.len(), 1);
+            cache.finish_render(&Ok(()), patch, None);
+            profile
+        };
+        render(&graph, &mut cache, rgb, false);
+        let second = render(&graph, &mut cache, detail, false);
+        let sibling = second
+            .nodes
+            .iter()
+            .flat_map(|node| &node.outputs)
+            .find(|output| output.id == rgb)
+            .unwrap();
+        assert!(sibling.cached_available && sibling.resource.is_some());
+        assert!(!sibling.required && !sibling.published);
+
+        // A different image now restarts from the shared input. Both siblings
+        // remain optional with equal priority, so the older read should go first.
+        let input = graph.nodes[graph.outputs[rgb].producer].inputs[0];
+        let other = graph
+            .add(
+                crate::graph::boundary::ImageAlias {
+                    data: DataType::LinearCodeRgb,
+                    output: "test.alias",
+                    dehaze_basis: None,
+                }
+                .into(),
+                &[input],
+            )
+            .unwrap();
+        render(&graph, &mut cache, other, true);
+        cache.trim_optional(true).unwrap();
+        let execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        assert!(!execution.can_reuse(&graph, rgb));
+        assert!(execution.can_reuse(&graph, detail));
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn sibling_restart_eviction_follows_consumer_order() {
+        let engine = Engine::test_executor();
+        let (image, mut graph, targets) = root_pair(&engine);
+        let detail = crate::nodes::finish::signed_response::prepare_linear_detail(0.5).unwrap();
+        let end = graph
+            .add(Operation::SignedLinearDetail(detail), &targets)
+            .unwrap();
         let mut cache = Cache::default();
         let mut execution = Execution {
             cache: Some(&mut cache),
             ..Default::default()
         };
-        execution.plan(&graph, &[main]).unwrap();
-        let retained = engine
+        execution.plan(&graph, &[end]).unwrap();
+        // These restart inputs are neither requested results nor session hints.
+        let release = |cache| {
+            planned_costs(&engine, &graph, Input::Rendered(&image), &[end], cache)
+                [graph.outputs[end].producer]
+                .released_bytes
+        };
+        assert!(release(None) > 0);
+        assert_eq!(release(Some(&mut cache)), 0);
+        // The scheduler creates a fresh execution on each tick.
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        engine
             .run_graph(
                 Input::Rendered(&image),
                 &graph,
-                &[main],
+                &[end],
                 &mut Profile::default(),
                 &mut execution,
             )
-            .unwrap()
-            .remove(0);
-        execution.plan(&graph, &[main, side]).unwrap();
-        let mut profile = Profile::new(Mode::Wall);
-        let results = engine
-            .run_graph(
-                Input::Rendered(&image),
-                &graph,
-                &[main, side],
-                &mut profile,
-                &mut execution,
+            .unwrap();
+        cache.finish_render(&Ok(()), false, Some(1));
+        cache.drop_restart_input().unwrap();
+        let execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        assert!(!execution.can_reuse(&graph, targets[0]));
+        assert!(execution.can_reuse(&graph, targets[1]));
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn partial_cache_hits_preserve_either_output_and_publish_only_the_missing_one() {
+        let engine = Engine::test_executor();
+        let (image, graph, targets) = root_pair(&engine);
+        check_partial_hits(&engine, Input::Rendered(&image), graph, targets);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn phase_extraction_keeps_either_grid_on_a_partial_hit() {
+        use crate::nodes::sensor::phase_extraction::Params;
+
+        let engine = Engine::test_executor();
+        let source = crate::render::quattro_tests::source();
+        for params in [
+            Params::new(3, 2).unwrap(),
+            Params::calibrated(3, 2, 2048, 0.5, 14300.).unwrap(),
+        ] {
+            let mut graph = Graph::default();
+            let cells = graph
+                .add(
+                    crate::graph::boundary::SourcePhaseCells { extent: [3, 2] }.into(),
+                    &[],
+                )
+                .unwrap();
+            let pair = graph
+                .connect(params, "", |p| Ok([p.input.from(cells)]))
+                .unwrap();
+            let targets = [
+                pair.id(&pair.ports.rgb).unwrap().index(),
+                pair.id(&pair.ports.blue).unwrap().index(),
+            ];
+            check_partial_hits(&engine, Input::Source(&source), graph, targets);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn low_sparse_repair_forwards_the_blue_plane_on_a_partial_hit() {
+        use crate::nodes::sensor::{phase_extraction, sparse_repair};
+
+        let engine = Engine::test_executor();
+        let extent = [64, 20];
+        let image = rendered(&engine, extent, Space::SensorLayers, &[120., 160., 180.]);
+        let mut graph = Graph::default();
+        let source = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::SensorLayers,
+                }
+                .into(),
+                &[],
             )
             .unwrap();
-        assert!(retained.buffer.shares_storage(&results[0].buffer));
-        let observation = profile
+        let extraction = phase_extraction::Params::calibrated(64, 20, 0, 1., 14300.)
+            .unwrap()
+            .with_triplets();
+        let node = graph
+            .connect(extraction, "", |p| Ok([p.input.from(source)]))
+            .unwrap();
+        let rgb = node.id(&node.ports.rgb).unwrap().index();
+        let blue = node.id(&node.ports.blue).unwrap().index();
+        let repair = sparse_repair::Prepared::new(extent, [1.; 9], [1.; 3], 1., true)
+            .unwrap()
+            .with_rgb_only();
+        let node = graph
+            .connect(Arc::new(repair), "", |p| {
+                Ok([p.source.from(rgb), p.blue.input().from(blue)])
+            })
+            .unwrap();
+        let targets = [
+            node.id(&node.ports.rgb).unwrap().index(),
+            node.id(node.ports.blue.output()).unwrap().index(),
+        ];
+        let input = Input::Rendered(&image);
+        let costs = planned_costs(&engine, &graph, input, &[blue, targets[1]], None);
+        assert_eq!(
+            costs[graph.outputs[targets[1]].producer]
+                .allocation
+                .output_bytes,
+            0
+        );
+        let before = engine.gpu_activity();
+        let results = engine
+            .run_graph(
+                input,
+                &graph,
+                &[blue, targets[1]],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert!(results[0].buffer.shares_storage(&results[1].buffer));
+        assert_eq!(
+            engine.gpu_activity().since(before).dispatches,
+            1,
+            "only phase extraction should run"
+        );
+        check_partial_hits(&engine, input, graph, targets);
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn quattro_sparse_repairs_preserve_cached_siblings() {
+        check_camera_partial_hits(
+            "dp2-quattro.x3f",
+            Scale::NATIVE,
+            &[
+                ["hlp.rgb", "hlp.blue"],
+                ["hlp.scratch", "hlp.rgb"],
+                ["hlp-repair.rgb", "hlp-repair.blue"],
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn quattro_color_preserves_either_cached_noise_or_reconstruction_output() {
+        check_camera_partial_hits(
+            "dp2-quattro.x3f",
+            Scale::new(4).unwrap(),
+            &[
+                ["noise.rgb", "noise.source-after"],
+                ["reconstruction.rgb", "reconstruction.residual"],
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn fixed_point_color_preserves_either_cached_codes_or_corrected_layers() {
+        check_camera_partial_hits(
+            "sd9.x3f",
+            Scale::new(4).unwrap(),
+            &[["color.codes", "color.corrected-layers"]],
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn empty_directional_repair_only_reserves_and_expands_requested_marks() {
+        use crate::nodes::sensor::ordered_blue_repair::Directional;
+        let engine = Engine::test_executor();
+        let extent = [33, 32];
+        let image = rendered(&engine, extent, Space::CorrectedSensorBlue, &[5.]);
+        let input = Input::Rendered(&image);
+        let mut graph = Graph::default();
+        let source = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CorrectedSensorBlue,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let repair = Directional::new(extent, vec![[12, 17, 1]], 0, 1.).unwrap();
+        let blue = graph
+            .add(Operation::DirectionalBlueRepair(repair.into()), &[source])
+            .unwrap();
+        let map = graph.named_output(blue, "luma-repair.defects").unwrap();
+        for targets in [&[blue][..], &[blue, map]] {
+            let before = engine.gpu_activity();
+            let results = engine
+                .run_graph(
+                    input,
+                    &graph,
+                    targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            assert!(results[0].buffer.shares_storage(image.buffer()));
+            let activity = engine.gpu_activity().since(before);
+            let costs = planned_costs(&engine, &graph, input, targets, None);
+            let allocation = costs[graph.outputs[blue].producer].allocation;
+            let map_bytes = results.get(1).map_or(0, |result| result.buffer.size());
+            assert_eq!(
+                (allocation.output_bytes, activity.dispatches),
+                (map_bytes, u64::from(map_bytes != 0))
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn directional_repair_preserves_either_cached_blue_or_defect_map() {
+        check_camera_partial_hits(
+            "dp2-quattro.x3f",
+            Scale::NATIVE,
+            &[["luma-repair.directional", "luma-repair.defects"]],
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn quattro_noise_plans_the_peak_for_each_inspection_request() {
+        check_inspection_peaks("dp2-quattro.x3f", ["noise.rgb", "noise.source-after"]);
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn classic_root_plans_the_peak_for_each_inspection_request() {
+        check_inspection_peaks("sd14.x3f", ["root.rgb", "detail.signal"]);
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn merrill_plans_the_peak_for_each_inspection_request() {
+        check_inspection_peaks("blue-parking-sign.x3f", ["detail.ratio", "pattern.mask"]);
+        check_inspection_peaks("blue-parking-sign.x3f", ["banding.layers", "banding.rows"]);
+    }
+
+    fn check_inspection_peaks(filename: &str, pair: [&str; 2]) {
+        use crate::render::recipes;
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join(filename)).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        let mut settings = Settings::new(
+            family.default_white_balance(&source.metadata).unwrap(),
+            family.default_color_mode(&source.metadata),
+        );
+        settings.reconstruction = Some(Default::default());
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        for names in [&pair[..1], &pair[1..], &pair[..]] {
+            let graph = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                names,
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap()
+            .graph;
+            let targets: Vec<_> = names
+                .iter()
+                .map(|name| graph.outputs.iter().position(|o| o.name == *name).unwrap())
+                .collect();
+            let node = graph.outputs[targets[0]].producer;
+            let kind = graph.nodes[node].operation.kind();
+            let plan = planned_costs(&engine, &graph, input.context(), &targets, None)[node];
+            assert_eq!(plan.basis, crate::render::allocation::Basis::Audited);
+            let cost = plan.allocation;
+            let window = engine.gpu_memory_window();
+            engine
+                .run_graph(
+                    input.context(),
+                    &graph,
+                    &targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let peak = window.report().node(kind).unwrap().peak_bytes;
+            assert!(
+                cost.output_bytes + cost.temporary_bytes >= peak,
+                "{names:?} planned {cost:?}, reached {peak} bytes"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn merrill_preserves_cached_banding_and_pattern_outputs() {
+        check_camera_partial_hits(
+            "blue-parking-sign.x3f",
+            Scale::new(4).unwrap(),
+            &[
+                ["banding.layers", "banding.rows"],
+                ["detail.ratio", "pattern.mask"],
+                ["detail.ratio", "detail.ratio-tiles"],
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn merrill_preserves_cached_directional_and_texture_outputs() {
+        use crate::render::{recipes, MerrillBandingMethod};
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        settings.merrill_banding.enabled = true;
+        settings.merrill_banding.method = MerrillBandingMethod::Directional;
+        settings.merrill_banding.rows.bands[1].strength = 0.8;
+        let controls = settings.reconstruction.get_or_insert_default();
+        controls.texture.fine = 1.2;
+        controls.texture.coarse = 0.5;
+        for (view, tiles) in [
+            ("column.layers", "column.tiles"),
+            ("texture.change", "texture.layers-tiles"),
+        ] {
+            let graph = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                &[view],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap()
+            .graph;
+            let targets = [view, tiles]
+                .map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+            let producer = graph.outputs[targets[0]].producer;
+            assert_eq!(producer, graph.outputs[targets[1]].producer);
+            assert!(graph.nodes[producer].operation.storage_alias().is_none());
+            check_partial_hits(&engine, input.context(), graph, targets);
+        }
+    }
+
+    fn check_camera_partial_hits(filename: &str, scale: Scale, pairs: &[[&str; 2]]) {
+        use crate::render::recipes;
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join(filename)).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.reconstruction = Some(Default::default());
+        settings.parameters.working_scale = scale;
+        for &names in pairs {
+            let graph = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                // Internal siblings are available only through the graph.
+                if matches!(names[1], "luma-repair.defects" | "detail.ratio-tiles") {
+                    &names[..1]
+                } else {
+                    &names
+                },
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap()
+            .graph;
+            let targets =
+                names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+            check_partial_hits(&engine, input.context(), graph, targets);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn general_blue_repair_only_copies_the_inputs_still_requested() {
+        use crate::{profile::CopyReason, render::recipes};
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let names = [
+            "luma-repair.blue",
+            "luma-despeckle.dark-pairs",
+            "luma-repair.defects",
+        ];
+        let graph = recipes::build_camera(
+            &engine,
+            input,
+            &Settings::new("Sunlight", "Standard"),
+            &names[..1],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let [result, blue, map] =
+            names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+        let node = &graph.nodes[graph.outputs[result].producer];
+        let run = |targets: &[usize], profile: &mut Profile| {
+            engine
+                .run_graph(
+                    input.context(),
+                    &graph,
+                    targets,
+                    profile,
+                    &mut Execution::default(),
+                )
+                .unwrap()
+                .into_iter()
+                .map(|v| engine.gpu.readback(&v.buffer).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let [original_blue, original_map]: [Vec<u8>; 2] =
+            run(&[blue, map], &mut Profile::default())
+                .try_into()
+                .unwrap();
+        let mut repaired = None;
+        for keep in [&[][..], &[blue], &[map], &[blue, map]] {
+            let mut profile = Profile::new(Mode::Wall);
+            let targets = [std::slice::from_ref(&result), keep].concat();
+            let mut images = run(&targets, &mut profile).into_iter();
+            let output = images.next().unwrap();
+            if let Some(expected) = &repaired {
+                assert!(&output == expected);
+            } else {
+                repaired = Some(output);
+            }
+            let mut expected = Vec::new();
+            for (&id, image) in keep.iter().zip(images) {
+                let original = if id == blue {
+                    &original_blue
+                } else {
+                    &original_map
+                };
+                assert!(&image == original);
+                expected.push(original.len() as u64);
+            }
+            let mut copies = Vec::new();
+            for copy in profile
+                .copies
+                .iter()
+                .filter(|c| c.stage == node.operation.label())
+            {
+                assert_eq!(copy.reason, CopyReason::Requested);
+                copies.push(copy.bytes);
+            }
+            copies.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(copies, expected);
+            let observation = profile
+                .nodes
+                .iter()
+                .find(|n| n.operation == node.operation.kind())
+                .unwrap();
+            assert_eq!(
+                observation.activity.as_ref().unwrap().device_copy_bytes,
+                expected.iter().sum::<u64>()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn inspecting_reconstruction_alongside_residual_rgb_needs_no_copy() {
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.reconstruction = Some(Default::default());
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        let mut profile = Profile::new(Mode::Wall);
+        engine
+            .render_artifacts(
+                &source,
+                &settings,
+                &["reconstruction.rgb", "residual.rgb"],
+                &mut profile,
+            )
+            .unwrap();
+        let rgb = profile
             .nodes
             .iter()
-            .find(|node| node.operation == "RootDetail")
+            .find(|node| node.operation == "ResidualRgb")
             .unwrap();
-        assert!(observation.executed);
-        assert_eq!(observation.outputs.len(), 2);
-        let first = &observation.outputs[0];
-        assert!(
-            first.required
-                && first.cached_available
-                && !first.requested_for_execution
-                && !first.published
+        let activity = rgb.activity.as_ref().unwrap();
+        assert_eq!(activity.dispatches, 1);
+        assert_eq!(activity.device_copy_bytes, 0);
+        assert!(!profile
+            .copies
+            .iter()
+            .any(|copy| copy.stage == "finish reconstruction residual"));
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn channel_noise_forwards_the_source_and_preserves_either_cached_output() {
+        use crate::render::{recipes, Rendering};
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.rendering = Rendering::Monochrome;
+        settings.monochrome.noise = 2;
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        let names = ["noise.rgb", "noise.source-after"];
+        let graph = recipes::build_camera(
+            &engine,
+            input,
+            &settings,
+            &names,
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let targets = names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+        let cost = |selected: &[usize]| {
+            let node = graph.outputs[targets[0]].producer;
+            planned_costs(&engine, &graph, input.context(), selected, None)[node].allocation
+        };
+        assert_eq!(cost(&targets[1..]), Default::default());
+        let rgb = cost(&targets[..1]);
+        assert!(rgb.output_bytes > 0 && rgb.temporary_bytes > 0);
+        assert_eq!(cost(&targets), rgb);
+        let mut profile = Profile::new(Mode::Wall);
+        engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &[targets[1]],
+                &mut profile,
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let node = profile
+            .nodes
+            .iter()
+            .find(|node| node.operation == "ChannelNoise")
+            .unwrap();
+        let work = node.activity.as_ref().unwrap();
+        assert_eq!(
+            (work.dispatches, work.storage_bytes, work.device_copy_bytes),
+            (0, 0, 0)
         );
-        let second = &observation.outputs[1];
-        assert!(
-            second.required
-                && !second.cached_available
-                && second.requested_for_execution
-                && second.published
+        check_partial_hits(&engine, input.context(), graph, targets);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn noise_context_skips_mean_passes_for_edges_and_preserves_cached_siblings() {
+        use crate::nodes::color::reconstruction::NoiseContext;
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            [80, 72],
+            Space::CalibratedLayers,
+            &[100., 220., 350.],
         );
+        let mut graph = Graph::default();
+        let source = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CalibratedLayers,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let node = graph
+            .connect(NoiseContext::half_scale_fixture(), "", |p| {
+                Ok([p.input.from(source)])
+            })
+            .unwrap();
+        let layers = node.id(&node.ports.layers).unwrap().index();
+        let edges = node.id(&node.ports.edges).unwrap().index();
+        assert_eq!(graph.outputs[layers].name, "noise.global-context");
+        assert_eq!(graph.outputs[edges].name, "noise.global-edges");
+        let input = Input::Rendered(&image);
+        let mut profile = Profile::new(Mode::Wall);
+        engine
+            .run_graph(
+                input,
+                &graph,
+                &[edges],
+                &mut profile,
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let work = profile
+            .nodes
+            .iter()
+            .find(|n| n.operation == "NoiseContext")
+            .unwrap();
+        // Tile, reduce, filter, take cross medians and compute edges.
+        assert_eq!(work.activity.as_ref().unwrap().dispatches, 5);
+        check_partial_hits(&engine, input, graph, [layers, edges]);
+    }
+
+    fn check_partial_hits(
+        engine: &Engine,
+        input: Input<'_>,
+        mut graph: Graph,
+        targets: [usize; 2],
+    ) {
+        let producer_id = graph.outputs[targets[0]].producer;
+        let producer = &graph.nodes[producer_id].operation;
+        let operation = producer.kind();
+        let label = producer.label();
+        // The session keeps the input to this in-place repair as a checkpoint.
+        let rewrites_blue = matches!(producer, Operation::DirectionalBlueRepair(_));
+        let fresh = engine
+            .run_graph(
+                input,
+                &graph,
+                &targets,
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        if let Input::Rendered(image) = input {
+            for value in &fresh {
+                assert_eq!(
+                    value.description.unwrap().view_baked,
+                    image.description.view_baked
+                );
+            }
+        }
+        for &target in &targets {
+            graph.retain_for_session(target);
+        }
+        for (targets, expected) in [
+            (targets, [&fresh[0], &fresh[1]]),
+            ([targets[1], targets[0]], [&fresh[1], &fresh[0]]),
+        ] {
+            for (cached_slot, &cached) in targets.iter().enumerate() {
+                let mut cache = Cache::default();
+                let mut execution = Execution {
+                    cache: Some(&mut cache),
+                    ..Default::default()
+                };
+                execution.plan(&graph, &[cached]).unwrap();
+                let retained = engine
+                    .run_graph(
+                        input,
+                        &graph,
+                        &[cached],
+                        &mut Profile::default(),
+                        &mut execution,
+                    )
+                    .unwrap()
+                    .remove(0);
+                execution.plan(&graph, &targets).unwrap();
+                let mut profile = Profile::new(Mode::Wall);
+                let results = engine
+                    .run_graph(input, &graph, &targets, &mut profile, &mut execution)
+                    .unwrap();
+                assert!(retained.buffer.shares_storage(&results[cached_slot].buffer));
+                let mut copies = profile.copies.iter().filter(|copy| copy.stage == label);
+                if rewrites_blue {
+                    let copy = copies.next().expect("retained blue requires a copy");
+                    assert_eq!(copy.reason, crate::profile::CopyReason::Checkpoint);
+                    assert_eq!(copy.bytes, fresh[0].buffer.size());
+                }
+                assert!(
+                    copies.next().is_none(),
+                    "{operation} reported an unexpected copy"
+                );
+                for (expected, actual) in expected.iter().zip(&results) {
+                    assert_eq!(expected.description, actual.description);
+                    assert_eq!(
+                        engine.gpu.readback(&expected.buffer).unwrap(),
+                        engine.gpu.readback(&actual.buffer).unwrap()
+                    );
+                }
+                let observation = profile
+                    .nodes
+                    .iter()
+                    .find(|node| node.ordinal == producer_id)
+                    .unwrap();
+                assert!(observation.executed);
+                assert_eq!(
+                    observation.outputs.len(),
+                    graph.nodes[producer_id].outputs.len()
+                );
+                for output in &observation.outputs {
+                    let requested = targets.contains(&output.id);
+                    let missing = requested && output.id != cached;
+                    assert_eq!(output.required, requested);
+                    assert_eq!(output.cached_available, output.id == cached);
+                    assert_eq!(output.requested_for_execution, missing);
+                    assert_eq!(output.published, missing);
+                }
+            }
+        }
     }
 }

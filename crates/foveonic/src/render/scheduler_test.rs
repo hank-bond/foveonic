@@ -60,6 +60,7 @@ struct RecordingHost {
     /// Added to every render's exposure, so a second round reruns only the
     /// finishing stages.
     exposure: f32,
+    shadows: f64,
     /// Renders started from now whose GPU submission `failing_submission`
     /// (the second if zero) the device reports failed, as when macOS aborts
     /// a command buffer.
@@ -108,7 +109,13 @@ impl Host<TestJob> for RecordingHost {
         }
         Start::Render(Box::new(Render {
             key: job.key,
-            settings: edit(self.exposure),
+            settings: {
+                let mut settings = edit(self.exposure);
+                if self.shadows != 0.0 {
+                    settings.tone.shadows = self.shadows;
+                }
+                settings
+            },
             outputs: Outputs::Named(vec!["final".into()]),
             profile: Profile::default(),
         }))
@@ -321,26 +328,9 @@ fn width_cap_limits_jobs_running_together() {
     assert_eq!(scheduler.widest(), 1);
 }
 
-/// A scheduler whose engine has learned what its nodes take from a render
-/// of another photo that it no longer holds, so its estimates start from
-/// learned figures rather than seeds. A reused spare buffer can still raise
-/// them a little as the test renders.
-fn learned_scheduler() -> Scheduler<TestJob> {
-    let mut scheduler = scheduler();
-    let (engine, working) = scheduler.engine_and_working();
-    working
-        .insert_native(3, NativePhoto::new(fixture()), engine, Purpose::View)
-        .unwrap();
-    scheduler.submit(job("earlier", 3, false));
-    while scheduler.tick(&mut RecordingHost::default()) {}
-    scheduler.working.remove_photo(3).unwrap();
-    scheduler
-}
-
-/// What two edits of photos 1 and 2 need when nothing else is held, on a
-/// [`learned_scheduler`].
+/// What two edits of photos 1 and 2 need when nothing else is held.
 fn needed_by_two_edits() -> u64 {
-    let mut scheduler = learned_scheduler();
+    let mut scheduler = scheduler();
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
     assert!(scheduler.tick(&mut RecordingHost::default()));
@@ -353,9 +343,9 @@ fn needed_by_two_edits() -> u64 {
 
 #[test]
 #[ignore = "gpu originals"]
-fn admission_releases_working_photos_nothing_needs_to_render_together() {
+fn a_waiting_peer_does_not_force_an_early_release() {
     let needed = needed_by_two_edits();
-    let mut scheduler = learned_scheduler();
+    let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
     // Three photos that were rendered earlier and are no longer needed hold
     // their stages, as full-size copies do after zooming back out.
@@ -384,24 +374,23 @@ fn admission_releases_working_photos_nothing_needs_to_render_together() {
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
     assert!(scheduler.tick(&mut host));
-    assert_eq!(admitted(&scheduler), ["first", "second"]);
-    assert!(
-        leftovers
-            .iter()
-            .any(|photo| !scheduler.working.contains(PhotoKey {
-                photo: *photo,
-                resolution: Resolution::Native,
-            })),
-        "a leftover was released to make room"
-    );
+    assert_eq!(admitted(&scheduler), ["first"]);
+    assert_eq!(queued(&scheduler), ["second"]);
+    assert!(leftovers
+        .iter()
+        .all(|photo| scheduler.working.contains(PhotoKey {
+            photo: *photo,
+            resolution: Resolution::Native,
+        })));
     while scheduler.tick(&mut host) {}
+    assert!(host.rendered.ends_with(&["first", "second"]));
 }
 
 #[test]
 #[ignore = "gpu originals"]
 fn admission_keeps_cache_that_could_not_make_room() {
     let needed = needed_by_two_edits();
-    let mut scheduler = learned_scheduler();
+    let mut scheduler = scheduler();
     let events = test_events::start();
     let mut host = RecordingHost::default();
     let leftover = PhotoKey {
@@ -437,7 +426,7 @@ fn admission_keeps_cache_that_could_not_make_room() {
 #[ignore = "gpu originals"]
 fn a_job_that_waited_for_memory_counts_once_when_admitted() {
     let needed = needed_by_two_edits();
-    let mut scheduler = learned_scheduler();
+    let mut scheduler = scheduler();
     let events = test_events::start();
     let mut host = RecordingHost::default();
     scheduler.set_memory_preference(Some(needed / 2));
@@ -472,7 +461,7 @@ fn a_job_that_waited_for_memory_counts_once_when_admitted() {
 #[ignore = "gpu originals"]
 fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
     let needed = needed_by_two_edits();
-    let mut scheduler = learned_scheduler();
+    let mut scheduler = scheduler();
     let events = test_events::start();
     let mut host = RecordingHost::default();
     scheduler.set_memory_preference(Some(needed / 2));
@@ -516,11 +505,9 @@ fn newer_job_for_a_running_target_waits_behind_queued_targets() {
 
 #[test]
 #[ignore = "gpu originals"]
-fn speculative_peer_never_drops_cached_images() {
-    const CACHED_BYTES: u64 = 1 << 50;
-    // An edit peer in the same state drops the cached image to run, which shows
-    // the peer fits only without it.
-    for (purpose, peer_runs) in [(Purpose::Speculative, false), (Purpose::Edit, true)] {
+fn admitting_a_peer_never_drops_cached_images_for_width() {
+    const CACHED_BYTES: u64 = ROOMY / 4;
+    for purpose in [Purpose::Speculative, Purpose::Edit] {
         let mut scheduler = scheduler();
         let mut host = RecordingHost::default();
         let peer = |target, photo| TestJob {
@@ -538,13 +525,12 @@ fn speculative_peer_never_drops_cached_images() {
         assert!(scheduler.tick(&mut host));
         assert_eq!(host.starts, [("first", true), ("second", false)]);
         let cached = scheduler.image_cache.reservation().exclusive_bytes();
-        if peer_runs {
-            assert_eq!(admitted(&scheduler), ["first", "second"]);
-            assert_eq!(cached, 0);
-        } else {
-            assert_eq!(queued(&scheduler), ["second"]);
-            assert_eq!(cached, CACHED_BYTES);
-        }
+        assert_eq!(admitted(&scheduler), ["first"]);
+        assert_eq!(queued(&scheduler), ["second"]);
+        assert_eq!(cached, CACHED_BYTES);
+        scheduler.set_memory_preference(Some(CACHED_BYTES * 2));
+        while scheduler.tick(&mut host) {}
+        assert_eq!(host.rendered, ["first", "second"]);
     }
 }
 
@@ -761,6 +747,61 @@ fn stored_bytes(scheduler: &Scheduler<TestJob>, photo: u64) -> Vec<Vec<u8>> {
         .buffers()
         .map(|buffer| gpu.readback(buffer).unwrap())
         .collect()
+}
+
+/// Recomputing an evicted checkpoint gives it the same recipe identity as the
+/// earlier successful render. Its new storage still needs a successful write.
+#[test]
+#[ignore = "gpu originals macos"]
+#[cfg(macos)]
+fn failed_rebuild_discards_only_the_new_writes_before_retry() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost {
+        delivered: Some(Vec::new()),
+        ..Default::default()
+    };
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    let stored = |scheduler: &Scheduler<TestJob>| {
+        scheduler
+            .working
+            .native(1)
+            .unwrap()
+            .cache
+            .buffers()
+            .map(|buffer| buffer.identity())
+            .collect::<Vec<_>>()
+    };
+    let warm = stored(&scheduler);
+    let guard = scheduler.working.guard(job("edit", 1, false).key).unwrap();
+    let cache = scheduler.working.execution_mut(&guard).cache_mut();
+    while cache.trim_optional(true).is_some() {}
+    while cache.drop_restart_input().is_some() {}
+    drop(guard);
+    let kept = stored(&scheduler);
+    assert!(!kept.is_empty() && kept.len() < warm.len());
+
+    host.failing_starts = 1;
+    host.failing_submission = 1;
+    let start = scheduler.engine().gpu_activity();
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {
+        if queued(&scheduler) == ["edit"] {
+            break;
+        }
+    }
+    assert_eq!(queued(&scheduler), ["edit"]);
+    assert_eq!(stored(&scheduler), kept);
+    let retry = scheduler.engine().gpu_activity();
+    while scheduler.tick(&mut host) {}
+    let rebuilt = scheduler.engine().gpu_activity().since(retry);
+    assert!(rebuilt.dispatches > 0);
+    assert_eq!(rebuilt.dispatches, retry.since(start).dispatches);
+    assert_eq!(host.starts.len(), 3);
+    let images = host.delivered.unwrap();
+    assert_eq!(images.len(), 2);
+    assert!(images[0] == images[1]);
+    assert_eq!(stored(&scheduler).len(), warm.len());
 }
 
 /// A failed render releases only the stages it stored. That is safe only if
@@ -1710,4 +1751,134 @@ fn cancellation_after_a_failed_step_prevents_retry() {
     scheduler.finish(admitted, Err(Box::new(crate::gpu::WorkFailed)), &mut host);
     assert_eq!(host.cancelled, ["view"]);
     assert!(scheduler.is_idle());
+}
+
+#[test]
+#[ignore = "gpu originals macos"]
+#[cfg(macos)]
+fn publication_retry_uploads_a_curve_from_a_failed_submission_again() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("initial", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["initial"]);
+
+    // A changed tone table and just one dispatch. The queued upload and
+    // the shader that reads it are submitted together.
+    host.shadows = 0.25;
+    host.failing_starts = 1;
+    host.failing_submission = 1;
+    let before = scheduler.engine().gpu_activity();
+    scheduler.submit(job("shadows", 1, false));
+    while scheduler.tick(&mut host) {
+        if queued(&scheduler) == ["shadows"] {
+            break;
+        }
+    }
+    assert_eq!(queued(&scheduler), ["shadows"]);
+    assert_eq!(host.rendered, ["initial"]);
+    let retry = scheduler.engine().gpu_activity();
+    let failed = retry.since(before);
+    assert_eq!(failed.dispatches, 1, "{failed:?}");
+    assert_eq!(failed.submissions, 1, "{failed:?}");
+    assert!(failed.upload_bytes > 0, "{failed:?}");
+    assert_eq!(scheduler.engine().priority().failed_command_buffers(), 1);
+    while scheduler.tick(&mut host) {}
+    let rebuilt = scheduler.engine().gpu_activity().since(retry);
+    assert_eq!(host.rendered, ["initial", "shadows"]);
+    assert_eq!(rebuilt.dispatches, failed.dispatches);
+    assert_eq!(
+        rebuilt.upload_bytes, failed.upload_bytes,
+        "failed {failed:?}, retry {rebuilt:?}"
+    );
+}
+
+#[test]
+#[ignore = "gpu originals macos"]
+#[cfg(macos)]
+fn overlapping_renders_share_only_verified_uploads() {
+    let mut scheduler = Scheduler::new(
+        Engine::new().unwrap(),
+        Some(u64::MAX),
+        ImageCache::default(),
+    );
+    leave_gpu_room(&scheduler, ROOMY);
+    let source = fixture();
+    let mut host = RecordingHost::default();
+    for (photo, name) in [(1, "warm A"), (2, "warm B")] {
+        let (engine, working) = scheduler.engine_and_working();
+        working
+            .insert_native(
+                photo,
+                NativePhoto::new(source.clone()),
+                engine,
+                Purpose::Edit,
+            )
+            .unwrap();
+        scheduler.submit(job(name, photo, false));
+        while scheduler.tick(&mut host) {}
+    }
+    assert_eq!(host.rendered, ["warm A", "warm B"]);
+
+    let (engine, working) = scheduler.engine_and_working();
+    let mut settings = edit(0.);
+    settings.tone.shadows = 0.25;
+    let mut start = |photo| {
+        let mut profile = Profile::default();
+        let RenderExecutionStart::Ready(execution) = engine
+            .begin_render_execution(
+                working,
+                PhotoKey {
+                    photo,
+                    resolution: Resolution::Native,
+                },
+                &settings,
+                &["final"],
+                &|| false,
+                &mut profile,
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected a warmed native job")
+        };
+        (execution, profile)
+    };
+    let (mut a, mut pa) = start(1);
+    let (mut b, mut pb) = start(2);
+
+    // Same step order and tick boundary as Scheduler::step_all. Neither job
+    // has retired its work when the second asks for the new Shadows curve.
+    engine.gpu.fail_submission(1);
+    let (mut upload_a, mut upload_b) = (0, 0);
+    let before = engine.gpu_activity();
+    loop {
+        let tick = engine.tick();
+        let start = engine.gpu_activity();
+        let more = a.step(engine, working, &|| false).unwrap();
+        let middle = engine.gpu_activity();
+        let first = middle.since(start);
+        upload_a += first.upload_bytes;
+        assert_eq!(b.step(engine, working, &|| false).unwrap(), more);
+        let second = engine.gpu_activity().since(middle);
+        upload_b += second.upload_bytes;
+        let last = if more { None } else { b.last_submission() };
+        let waited = tick.complete(last).unwrap();
+        a.complete_tick(waited, &|_| {});
+        b.complete_tick(waited, &|_| {});
+        if !more {
+            break;
+        }
+    }
+    let work = engine.gpu_activity().since(before);
+    assert_eq!((work.dispatches, work.submissions), (2, 2), "{work:?}");
+    assert!(upload_a > 0, "A never uploaded a curve");
+    let producer = a.finish(engine, working, Ok(()), &mut pa);
+    let consumer = b.finish(engine, working, Ok(()), &mut pb);
+    assert!(producer.is_err_and(|e| crate::gpu::work_failed(e.as_ref())));
+    assert!(matches!(consumer, Ok(PhotoRender::Rendered(_))));
+    assert_eq!(
+        upload_b, upload_a,
+        "the second job must supply its own curve"
+    );
 }

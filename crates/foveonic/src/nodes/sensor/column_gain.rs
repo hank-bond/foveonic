@@ -1,32 +1,50 @@
 //! Applies per-column affine gains while preserving triplet or six-channel sensor storage.
+
+use super::Cells;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot},
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::column_gain);
+}
+
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
     shape: [u32; 4],
     controls: [f32; 4],
 }
-#[derive(Clone, Debug)]
+
+#[derive(Clone, Debug, NodeParameters)]
 pub struct Prepared {
     params: Params,
     gains: Shared<f32>,
 }
+
 impl Prepared {
     /// Gains are interleaved by physical column, then the six packed channels.
     pub(crate) fn new(extent: [u32; 2], offset: u32, gains: Vec<f32>) -> Result<Self> {
         Self::prepare(extent, offset, gains, false)
     }
+
     pub(crate) fn triplets(extent: [u32; 2], offset: u32, gains: Vec<f32>) -> Result<Self> {
         Self::prepare(extent, offset, gains, true)
     }
+
     fn prepare(extent: [u32; 2], offset: u32, gains: Vec<f32>, triplets: bool) -> Result<Self> {
         let components = if triplets { 3 } else { 6 };
         if extent.contains(&0)
@@ -44,48 +62,63 @@ impl Prepared {
             gains: gains.into(),
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
+
+    fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
-    pub(crate) fn is_triplets(&self) -> bool {
+
+    fn is_triplets(&self) -> bool {
         self.params.shape[2] == 3
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).join(self.gains.key())
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Cells>,
+    pub output: Out<Self, Cells>,
+    params: UniformSlot<Self, Params>,
+    gains: TableSlot<Self, f32>,
+}
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Cells>;
+
+    fn node_label(&self) -> &'static str {
+        "correct packed sensor columns"
     }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.gains.account(retained);
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let triplets = self.is_triplets();
+        let name = if triplets {
+            "column-gain.layers"
+        } else {
+            "column-gain.phase-cells"
+        };
+        Ports {
+            input: b.input(Cells { triplets }, SupportRule::Pointwise, Window::Whole),
+            output: b.output(name, Cells { triplets }, Inherited),
+            params: b.uniform(),
+            gains: b.table_slot("Column gain coefficients", self.gains.len()),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let mut output = ctx.output(ports.output)?;
+        let gains = ctx.upload_declared(ports.gains, &self.gains)?;
+        shader::ColumnGain {
+            source: input.binding(),
+            p: &ctx.upload_uniform(ports.params, &self.params)?,
+            gains: gains.binding(),
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
     }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = p.extent();
-    let components = if p.is_triplets() { 3 } else { 6 };
-    if input.size() != u64::from(w) * u64::from(h) * components * 4 {
-        return Err("column-gain input does not match its extent".into());
-    }
-    let mut output = gpu.storage("Column-corrected sensor cells", input.size())?;
-    let uniform = gpu.uniform(&p.params)?;
-    let gains = gpu.upload("Column gain coefficients", &p.gains)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ColumnGain,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&gains)),
-            (3, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
+
 #[cfg(test)]
 #[path = "column_gain_test.rs"]
 mod tests;

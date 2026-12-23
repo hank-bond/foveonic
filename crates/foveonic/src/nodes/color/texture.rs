@@ -1,13 +1,13 @@
 //! Restores independently cleaned brightness and chroma in sensor tiles before color conversion.
 
+mod shader {
+    use super::{Parameters as NoiseParams, Uniforms as TextureControls};
+    crate::gpu::bindings!(color::texture);
+}
+
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
-    },
     noise::{Controls, Parameters},
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -24,7 +24,9 @@ struct Uniforms {
     // Fine, coarse, luminance cleanup, chromatic cleanup.
     strength: [f32; 4],
     steps: [f32; 4],
-    color: Color,
+    area: [u32; 4],
+    rgb_y: [f32; 4],
+    neutral_y: [f32; 4],
 }
 /// Sensor coordinates for neutral restored grain and true linear RGB luminance.
 #[repr(C)]
@@ -94,28 +96,11 @@ pub(crate) struct Prepared {
     identity: bool,
 }
 impl Prepared {
-    /// The neutral spatial controls skip the pyramid. Uniforms are still
-    /// allocated when the identity branch returns the input unchanged.
-    pub(crate) fn allocation(
-        self,
-        params: Parameters,
-        requested: Requested,
-    ) -> Option<crate::render::allocation::GpuAllocation> {
-        use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-        if self.blur_step_count != 0 || !requested.layers || requested.change {
-            return None;
-        }
-        let extent = super::reconstruction::whole_atlas_extent(params)?;
-        // Input-size validation runs before the identity return in apply.
-        let bytes = image_bytes(extent, 3)?;
-        GpuAllocation::new(
-            if self.identity { 0 } else { bytes },
-            uploaded_bytes::<Parameters>(1)?.checked_add(uploaded_bytes::<Uniforms>(1)?)?,
-        )
+    pub(crate) fn returns_raw_layers(self) -> bool {
+        self.identity
     }
-
     pub(crate) fn needs_base(self) -> bool {
-        !self.identity
+        !self.returns_raw_layers()
     }
     pub(crate) fn needs_ratio(self) -> bool {
         self.uniforms.strength[2] != 0.
@@ -137,7 +122,9 @@ impl Prepared {
             identity: !effects.changes_layers(),
             uniforms: Uniforms {
                 strength: effects.strength,
-                color,
+                area: color.active,
+                rgb_y: color.rgb_y,
+                neutral_y: color.neutral_y,
                 steps: std::array::from_fn(|i| {
                     let size = if i <= FINE_BOUNDARY_STEP {
                         detail.fine_size
@@ -156,161 +143,286 @@ impl Prepared {
     }
 }
 
+use crate::graph::{
+    contract::{
+        Builder, ConditionedTiles, FilteredTiles, Image, In, InitialContents::Unspecified,
+        LuminanceRatio, NodeIdentity, Out, PreparedNode, RatioTiles, Run, Scratch, Slot,
+        UniformSlot,
+    },
+    SupportRule::Global,
+    Window::Whole,
+};
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+pub struct Restore {
+    pub(crate) params: Parameters,
+    pub(crate) prepared: Prepared,
+}
+const CHANGE_NAME: &str = "texture.change";
+impl NodeIdentity for Restore {
+    fn node_key(&self, output: &str) -> Key {
+        let key = self
+            .params
+            .key(crate::noise::RecipeStage::Texture)
+            .join(self.prepared.key());
+        if output == CHANGE_NAME {
+            key.with(&self.params.region)
+        } else {
+            key
+        }
+    }
+    fn account_node(&self, _: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        Some(())
+    }
+}
+
+pub(crate) struct Ports {
+    pub raw: In<Self, ConditionedTiles>,
+    pub base: Option<In<Self, FilteredTiles>>,
+    pub ratio: Option<In<Self, RatioTiles>>,
+    pub layers: Out<Self, FilteredTiles>,
+    pub change: Out<Self, LuminanceRatio>,
+    work: Option<Restoration>,
+}
+
+struct Restoration {
+    params: UniformSlot<Ports, Parameters>,
+    controls: UniformSlot<Ports, Uniforms>,
+    pyramid: Option<Pyramid>,
+    change: Option<Slot<Ports, f32>>,
+}
+
+struct Pyramid {
+    fine: Slot<Ports, f32>,
+    horizontal: Slot<Ports, f32>,
+    steps: Vec<Blur>,
+}
+
+struct Blur {
+    step: f32,
+    axes: [UniformSlot<Ports, Uniforms>; 2],
+    start_coarse: Option<Slot<Ports, f32>>,
+}
+
+impl PreparedNode for Restore {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = (Option<Image<FilteredTiles>>, Option<Image<LuminanceRatio>>);
+    fn node_label(&self) -> &'static str {
+        "submit texture restoration"
+    }
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let tiles = self.params.atlas_extent();
+        b.require_extent(tiles);
+        let layers = b.output("texture.layers-tiles", FilteredTiles, Fixed(tiles));
+        let change = b.output(
+            CHANGE_NAME,
+            LuminanceRatio,
+            Fixed(self.params.output_extent()),
+        );
+        let inspect = b.needed(&change);
+        let restore = b.needed(&layers) && !self.prepared.returns_raw_layers();
+        let work = (inspect || restore).then(|| {
+            let steps = &self.prepared.uniforms.steps[..self.prepared.blur_step_count];
+            Restoration {
+                params: b.uniform(),
+                controls: b.uniform(),
+                pyramid: (!steps.is_empty()).then(|| Pyramid {
+                    fine: b.plane("Texture luminance residual", Unspecified, Inherited),
+                    horizontal: b.plane("Texture horizontal blur", Unspecified, Inherited),
+                    steps: steps
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &step)| Blur {
+                            step,
+                            axes: [b.uniform(), b.uniform()],
+                            start_coarse: (index == FINE_BOUNDARY_STEP + 1)
+                                .then(|| b.plane("Texture coarse blur", Unspecified, Inherited)),
+                        })
+                        .collect(),
+                }),
+                change: inspect.then(|| {
+                    b.charge(crate::render::allocation::uploaded_bytes::<Parameters>(1));
+                    b.plane("Texture luminance change", Unspecified, Inherited)
+                }),
+            }
+        });
+        Ports {
+            raw: b.input(ConditionedTiles, Global, Whole),
+            base: self
+                .prepared
+                .needs_base()
+                .then(|| b.input(FilteredTiles, Global, Whole)),
+            ratio: self
+                .prepared
+                .needs_ratio()
+                .then(|| b.input(RatioTiles, Global, Whole)),
+            layers,
+            change,
+            work,
+        }
+    }
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let raw = ctx.read(ports.raw);
+        let input_values = raw.binding();
+        let need_layers = ctx.needed(&ports.layers);
+        if !need_layers && !ctx.needed(&ports.change) {
+            return Err("no texture output requested".into());
+        }
+        let Some(work) = ports.work else {
+            return Ok((Some(ctx.publish(ports.layers, raw.buffer().clone())?), None));
+        };
+        let params = &ctx.upload_uniform(work.params, &self.params)?;
+        let controls = &ctx.upload_uniform(work.controls, &self.prepared.uniforms)?;
+        // Inactive branches still need valid shader bindings.
+        let base = ports.base.map_or(input_values, |p| ctx.read(p).binding());
+        let ratios = ports.ratio.map_or(input_values, |p| ctx.read(p).binding());
+        let (fine, coarse) = if let Some(pyramid) = work.pyramid {
+            let mut fine = ctx.acquire(pyramid.fine)?;
+            shader::Extract {
+                input_values,
+                params,
+                output_values: fine.write(),
+                base,
+                ratios,
+                controls,
+            }
+            .dispatch(ctx);
+            let mut horizontal = ctx.acquire(pyramid.horizontal)?;
+            let mut coarse = None;
+            for blur in pyramid.steps {
+                let [x, y] = blur.axes;
+                let settings = |axis| Uniforms {
+                    steps: [blur.step, axis, 0., 0.],
+                    ..self.prepared.uniforms
+                };
+                shader::Blur {
+                    input_values: coarse.as_ref().unwrap_or(&fine).read(),
+                    params,
+                    output_values: horizontal.write(),
+                    controls: &ctx.upload_uniform(x, &settings(0.))?,
+                }
+                .dispatch(ctx);
+                if let Some(slot) = blur.start_coarse {
+                    coarse = Some(ctx.acquire(slot)?);
+                }
+                shader::Blur {
+                    input_values: horizontal.read(),
+                    params,
+                    output_values: coarse.as_mut().unwrap_or(&mut fine).write(),
+                    controls: &ctx.upload_uniform(y, &settings(1.))?,
+                }
+                .dispatch(ctx);
+            }
+            (Some(fine), coarse)
+        } else {
+            (None, None)
+        };
+        let fine_low = fine.as_ref().map_or(ratios, Scratch::read);
+        let coarse_low = coarse.as_ref().map_or(fine_low, Scratch::read);
+        let layers_result = if !need_layers {
+            None
+        } else if self.prepared.returns_raw_layers() {
+            Some(ctx.publish(ports.layers, raw.buffer().clone())?)
+        } else {
+            let mut layers = ctx.output(ports.layers)?;
+            shader::MixTexture {
+                input_values,
+                params,
+                output_values: layers.binding(),
+                base,
+                ratios,
+                fine_low,
+                coarse_low,
+                controls,
+            }
+            .dispatch(ctx);
+            Some(layers)
+        };
+        let change_result = if let Some(slot) = work.change {
+            let mut change = ctx.acquire(slot)?;
+            shader::InspectTexture {
+                input_values,
+                params,
+                output_values: change.write(),
+                base,
+                ratios,
+                fine_low,
+                coarse_low,
+                controls,
+            }
+            .dispatch(ctx);
+            let mut output = ctx.output(ports.change)?;
+            super::reconstruction::project_into(
+                ctx,
+                change.read(),
+                self.params,
+                1,
+                output.binding(),
+            )?;
+            Some(output)
+        } else {
+            None
+        };
+        Ok((layers_result, change_result))
+    }
+}
+
+#[cfg(test)]
+use crate::gpu::{Context, ReadGuard};
+#[cfg(test)]
 pub(crate) struct Inputs<'a> {
     pub raw: &'a ReadGuard,
     pub base: Option<&'a ReadGuard>,
     pub ratio: Option<&'a ReadGuard>,
 }
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Requested {
     pub layers: bool,
     pub change: bool,
 }
+#[cfg(test)]
 pub(crate) struct Output {
     pub layers: Option<ReadGuard>,
     /// Multiplicative luminance maps. One is neutral, as for other ratio views.
     pub change: Option<ReadGuard>,
 }
 
+#[cfg(test)]
 pub(crate) fn apply(
     gpu: &Context,
     inputs: Inputs<'_>,
     params: Parameters,
     prepared: Prepared,
     requested: Requested,
-    profile: &mut Profile,
 ) -> Result<Output> {
-    let Inputs { raw, base, ratio } = inputs;
-    let bytes = params.atlas_pixels() * 4;
-    if raw.size() != bytes * 3
-        || base.is_some_and(|v| v.size() != bytes * 3)
-        || ratio.is_some_and(|v| v.size() != bytes)
-        || (prepared.needs_base() && base.is_none())
-        || (prepared.needs_ratio() && ratio.is_none())
-    {
-        return Err("texture restoration requires matching processing tiles".into());
+    let node = Restore { params, prepared };
+    let grid = params.atlas_extent();
+    let mut buffers = vec![(inputs.raw, grid)];
+    if prepared.needs_base() {
+        buffers.push((inputs.base.ok_or("missing base")?, grid));
     }
-    // Inactive shader branches never read these bindings. Reuse an existing
-    // allocation for their required binding slots rather than allocating dummies.
-    let base = base.unwrap_or(raw);
-    let ratio = ratio.unwrap_or(raw);
-    if !requested.layers && !requested.change {
-        return Err("no texture output requested".into());
+    if prepared.needs_ratio() {
+        buffers.push((inputs.ratio.ok_or("missing ratio")?, grid));
     }
-    let groups = [
-        params.tile[0].div_ceil(8),
-        (params.tile[1] * params.tile_count()).div_ceil(8),
-    ];
-    let uniform = gpu.uniform(&params)?;
-    let controls = gpu.uniform(&prepared.uniforms)?;
-    let steps = &prepared.uniforms.steps[..prepared.blur_step_count];
-    let identity = prepared.identity;
-    let restore = requested.layers && !identity;
-    let mut result = Output {
-        layers: (requested.layers && identity).then(|| raw.clone()),
-        change: None,
-    };
-    let pyramid_passes = if steps.is_empty() {
-        0
-    } else {
-        1 + 2 * steps.len() as u32
-    };
-    let dispatches = u32::from(restore) + u32::from(requested.change) + pyramid_passes;
-    if dispatches == 0 {
-        return Ok(result);
-    }
-    let mut trace = gpu.trace(profile.mode.gpu(), dispatches);
-    let mut fine = ratio.clone();
-    let mut coarse = ratio.clone();
-    if !steps.is_empty() {
-        let mut log = gpu.storage("Texture luminance residual", bytes)?;
-        gpu.dispatch(
-            Kernel::TextureExtract,
-            &mut [
-                (0, Read(raw)),
-                (1, Read(&uniform)),
-                (2, Write(log.write())),
-                (3, Read(base)),
-                (4, Read(ratio)),
-                (7, Read(&controls)),
-            ],
-            groups,
-            &mut trace,
-        );
-        let mut current = log;
-        for (index, &step) in steps.iter().enumerate() {
-            for axis in 0..2 {
-                let pass = gpu.uniform(&Uniforms {
-                    steps: [step, axis as f32, 0., 0.],
-                    ..prepared.uniforms
-                })?;
-                let mut output = gpu.storage("Texture binomial scale", bytes)?;
-                gpu.dispatch(
-                    Kernel::TextureBlur,
-                    &mut [
-                        (0, Read(&current)),
-                        (1, Read(&uniform)),
-                        (2, Write(output.write())),
-                        (7, Read(&pass)),
-                    ],
-                    groups,
-                    &mut trace,
-                );
-                current = output;
-            }
-            if index == FINE_BOUNDARY_STEP {
-                fine = current.clone();
-            }
-        }
-        coarse = current;
-    }
-    if restore {
-        let mut layers = gpu.storage("Restored sensor texture", bytes * 3)?;
-        gpu.dispatch(
-            Kernel::TextureMix,
-            &mut [
-                (0, Read(raw)),
-                (1, Read(&uniform)),
-                (2, Write(layers.write())),
-                (3, Read(base)),
-                (4, Read(ratio)),
-                (5, Read(&fine)),
-                (6, Read(&coarse)),
-                (7, Read(&controls)),
-            ],
-            groups,
-            &mut trace,
-        );
-        result.layers = Some(layers);
-    }
-    let change_tiles = if requested.change {
-        let mut change = gpu.storage("Texture luminance change", bytes)?;
-        gpu.dispatch(
-            Kernel::TextureInspect,
-            &mut [
-                (0, Read(raw)),
-                (1, Read(&uniform)),
-                (2, Write(change.write())),
-                (3, Read(base)),
-                (4, Read(ratio)),
-                (5, Read(&fine)),
-                (6, Read(&coarse)),
-                (7, Read(&controls)),
-            ],
-            groups,
-            &mut trace,
-        );
-        Some(change)
-    } else {
-        None
-    };
-    gpu.finish_trace(&trace, profile)?;
-    if let Some(tiles) = change_tiles {
-        result.change = Some(super::reconstruction::project(
-            gpu, &tiles, params, 1, profile,
-        )?);
-    }
-    Ok(result)
+    let ports = node.handles();
+    let (layers, change) = crate::graph::contract::run_for_test_outputs(
+        gpu.executor(),
+        "Texture",
+        &node,
+        grid,
+        &buffers,
+        &|slot| {
+            (slot == ports.layers.slot() && requested.layers)
+                || (slot == ports.change.slot() && requested.change)
+        },
+        &mut Default::default(),
+    )?;
+    Ok(Output {
+        layers: layers.map(|v| v.buffer().clone()),
+        change: change.map(|v| v.buffer().clone()),
+    })
 }
 
 #[cfg(test)]

@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::diagnostics::test_events;
-use crate::gpu::{Gpu, Kernel, MemoryPool};
+use crate::gpu::shader::color::matrix as shader;
+use crate::gpu::{Gpu, MemoryPool};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MIB: u64 = 1 << 20;
@@ -74,36 +75,46 @@ fn readers_block_writes_and_recycling_until_the_last_owner() {
 
 #[test]
 #[ignore = "gpu"]
-fn recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit() {
+fn recycled_storage_requires_an_exact_size_match() {
     let gpu = Gpu::new().unwrap();
     let scope = gpu.reuse_scope();
     drop(gpu.test_context().storage("large", 3 * MIB).unwrap());
     assert_eq!(gpu.recycler.spare_bytes(), 3 * MIB);
 
-    let fitted = gpu.test_context().storage("two thirds", 2 * MIB).unwrap();
+    let smaller = gpu.test_context().storage("two thirds", 2 * MIB).unwrap();
+    assert_eq!(reused(&gpu), 0);
+    assert_eq!((smaller.size(), smaller.capacity()), (2 * MIB, 2 * MIB));
+    drop(smaller);
+    assert_eq!(gpu.recycler.spare_bytes(), 2 * MIB);
+
+    let exact = gpu.test_context().storage("exact", 2 * MIB).unwrap();
     assert_eq!(reused(&gpu), 2 * MIB);
-    assert_eq!((fitted.size(), fitted.capacity()), (2 * MIB, 3 * MIB));
-    let bytes = gpu.readback(&fitted).unwrap();
+    assert_eq!((exact.size(), exact.capacity()), (2 * MIB, 2 * MIB));
+    let bytes = gpu.readback(&exact).unwrap();
     assert_eq!(bytes.len() as u64, 2 * MIB);
     assert!(bytes.iter().all(|&byte| byte == 0));
 
-    drop(fitted);
-    assert_eq!(gpu.recycler.spare_bytes(), 3 * MIB);
-    // A third of the buffer would leave a cached image holding three times its size.
+    drop(exact);
+    assert_eq!(gpu.recycler.spare_bytes(), 2 * MIB);
+    let almost = 2 * MIB - wgpu::COPY_BUFFER_ALIGNMENT;
     let small = gpu
         .test_context()
-        .storage("too small for the spare", MIB)
+        .storage("one word smaller", almost)
         .unwrap();
     assert_eq!(reused(&gpu), 2 * MIB);
+    assert_eq!(small.capacity(), almost);
     drop(small);
     drop(scope);
     assert_eq!(
         gpu.recycler.spare_bytes(),
-        MIB,
+        almost,
         "warm spare stays bounded across renders"
     );
-    let reused_after_scope = gpu.test_context().storage("after the jobs", MIB).unwrap();
-    assert_eq!(reused(&gpu), 3 * MIB);
+    let reused_after_scope = gpu
+        .test_context()
+        .storage("after the jobs", almost)
+        .unwrap();
+    assert_eq!(reused(&gpu), 2 * MIB + almost);
     drop(reused_after_scope);
     gpu.drop_spare();
     assert_eq!(gpu.recycler.spare_bytes(), 0);
@@ -161,7 +172,7 @@ fn spare_stays_within_the_jobs_own_high_water_mark() {
 #[ignore = "gpu"]
 fn random_storage_traffic_follows_the_recycling_rules() {
     const STEPS: usize = 600;
-    // Sizes around the 1 MiB minimum and the 1.5 fit limit.
+    // Include requests that differ by a single aligned word.
     const SIZES: [u64; 8] = [
         MIB - 4,
         MIB,
@@ -204,19 +215,10 @@ fn random_storage_traffic_follows_the_recycling_rules() {
             match random(10) {
                 0..=4 => {
                     let size = SIZES[random(SIZES.len())];
-                    let fit = (size >= MIB)
-                        .then(|| {
-                            spare
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, &capacity)| {
-                                    capacity >= size && capacity * 2 <= size * 3
-                                })
-                                .min_by_key(|(_, &capacity)| capacity)
-                                .map(|(index, _)| index)
-                        })
-                        .flatten();
-                    let capacity = fit.map_or(size, |index| spare.remove(index));
+                    let fit = spare.iter().position(|&capacity| capacity == size);
+                    if let Some(index) = fit {
+                        spare.remove(index);
+                    }
                     let before = reused(&gpu);
                     let buffer = gpu.test_context().storage("random", size).unwrap();
                     assert_eq!(
@@ -224,9 +226,9 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                         if fit.is_some() { size } else { 0 },
                         "seed {seed} step {step}: reuse of a {size} byte request"
                     );
-                    assert_eq!((buffer.size(), buffer.capacity()), (size, capacity));
-                    if capacity >= MIB {
-                        live += capacity;
+                    assert_eq!((buffer.size(), buffer.capacity()), (size, size));
+                    if size >= MIB {
+                        live += size;
                         high = high.max(live);
                         trim(&mut spare, live, high, !jobs.is_empty());
                     }
@@ -287,10 +289,11 @@ fn a_node_rewrites_its_input_only_as_the_sole_owner() {
     let gpu = Gpu::test_executor();
     let values = [1_u32, 2, 3, 4];
     let shared = gpu.test_context().upload("shared input", &values).unwrap();
-    let mut copy = gpu
+    let (mut copy, copied) = gpu
         .test_context()
         .own_or_copy(shared.clone(), "copy")
         .unwrap();
+    assert!(copied);
     assert_ne!(copy.identity().0, shared.identity().0);
     assert_eq!(gpu.readback(&copy).unwrap(), gpu.readback(&shared).unwrap());
     // Rewriting the copy leaves the shared input as it was.
@@ -302,7 +305,8 @@ fn a_node_rewrites_its_input_only_as_the_sole_owner() {
     );
 
     let identity = shared.identity().0;
-    let owned = gpu.test_context().own_or_copy(shared, "unused").unwrap();
+    let (owned, copied) = gpu.test_context().own_or_copy(shared, "unused").unwrap();
+    assert!(!copied);
     assert_eq!(owned.identity().0, identity);
     assert_eq!(
         gpu.readback(&owned).unwrap(),
@@ -343,7 +347,7 @@ fn shader_write_cannot_be_mislabeled_as_a_read_binding() {
     let params = gpu.test_context().uniform(&[0_u32; 32]).unwrap();
     let output = gpu.test_context().storage("output", 12).unwrap();
     assert!(catch_unwind(AssertUnwindSafe(|| gpu.dispatch(
-        Kernel::Color,
+        shader::MAIN,
         &mut [
             (0, Binding::Read(&source)),
             (1, Binding::Read(&params)),
@@ -486,13 +490,11 @@ fn upload_shared_reuses_live_table_across_executors_and_clears_on_drop_spare() {
     let other = gpu.executor(crate::priority::Priority::Viewport);
     let table: crate::recipe::Shared<f32> = vec![1.0, 2.0, 3.0, 4.0].into();
     let first = gpu
-        .test_context()
-        .upload_shared("shared test lut", &table)
+        .test_table_upload(|ctx| ctx.upload_shared("shared test lut", &table))
         .unwrap();
     let before = other.activity();
     let second = other
-        .test_context()
-        .upload_shared("shared test lut", &table)
+        .test_table_upload(|ctx| ctx.upload_shared("shared test lut", &table))
         .unwrap();
     let after = other.activity();
     assert_eq!(first.identity().0, second.identity().0);
@@ -501,8 +503,7 @@ fn upload_shared_reuses_live_table_across_executors_and_clears_on_drop_spare() {
 
     gpu.drop_spare();
     let third = gpu
-        .test_context()
-        .upload_shared("shared test lut", &table)
+        .test_table_upload(|ctx| ctx.upload_shared("shared test lut", &table))
         .unwrap();
     assert_ne!(first.identity().0, third.identity().0);
 }
@@ -513,27 +514,30 @@ fn cached_upload_skips_rebuild_on_hit_and_respects_key() {
     let gpu = Gpu::new().unwrap();
     let mut builds = 0_u32;
     let first = gpu
-        .test_context()
-        .cached_upload([1, 2], "cached test table", || {
-            builds += 1;
-            Ok(vec![1.0_f32, 2.0, 3.0, 4.0])
+        .test_table_upload(|ctx| {
+            ctx.cached_upload([1, 2], "cached test table", || {
+                builds += 1;
+                Ok(vec![1.0_f32, 2.0, 3.0, 4.0])
+            })
         })
         .unwrap();
     let second = gpu
-        .test_context()
-        .cached_upload([1, 2], "cached test table", || {
-            builds += 1;
-            Ok(vec![9.0_f32; 4])
+        .test_table_upload(|ctx| {
+            ctx.cached_upload([1, 2], "cached test table", || {
+                builds += 1;
+                Ok(vec![9.0_f32; 4])
+            })
         })
         .unwrap();
     assert_eq!(builds, 1);
     assert_eq!(first.identity().0, second.identity().0);
 
     let different = gpu
-        .test_context()
-        .cached_upload([1, 3], "cached test table", || {
-            builds += 1;
-            Ok(vec![5.0_f32; 4])
+        .test_table_upload(|ctx| {
+            ctx.cached_upload([1, 3], "cached test table", || {
+                builds += 1;
+                Ok(vec![5.0_f32; 4])
+            })
         })
         .unwrap();
     assert_eq!(builds, 2);
@@ -541,10 +545,11 @@ fn cached_upload_skips_rebuild_on_hit_and_respects_key() {
 
     gpu.drop_spare();
     let rebuilt = gpu
-        .test_context()
-        .cached_upload([1, 2], "cached test table", || {
-            builds += 1;
-            Ok(vec![1.0_f32, 2.0, 3.0, 4.0])
+        .test_table_upload(|ctx| {
+            ctx.cached_upload([1, 2], "cached test table", || {
+                builds += 1;
+                Ok(vec![1.0_f32, 2.0, 3.0, 4.0])
+            })
         })
         .unwrap();
     assert_eq!(builds, 3);
@@ -560,8 +565,7 @@ fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
     let dropped_table: crate::recipe::Shared<f32> = vec![1.0, 2.0, 3.0, 4.0].into();
     let weak = dropped_table.weak_owner();
     let guard = gpu
-        .test_context()
-        .upload_shared("ephemeral lut", &dropped_table)
+        .test_table_upload(|ctx| ctx.upload_shared("ephemeral lut", &dropped_table))
         .unwrap();
     assert!(!guard.exclusive(), "cache holds a second ReadGuard");
     drop(dropped_table);
@@ -575,22 +579,21 @@ fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
     // Identical [u64; 2] keys under distinct labels stay isolated, and build errors are not cached.
     let mut error_calls = 0_u32;
     assert!(gpu
-        .test_context()
-        .cached_upload::<f32>([7, 8], "label-a", || {
+        .test_table_upload(|ctx| ctx.cached_upload::<f32>([7, 8], "label-a", || {
             error_calls += 1;
             Err("intentional build failure".into())
-        })
+        }))
         .is_err());
     let a = gpu
-        .test_context()
-        .cached_upload([7, 8], "label-a", || {
-            error_calls += 1;
-            Ok(vec![1.0_f32; 4])
+        .test_table_upload(|ctx| {
+            ctx.cached_upload([7, 8], "label-a", || {
+                error_calls += 1;
+                Ok(vec![1.0_f32; 4])
+            })
         })
         .unwrap();
     let b = gpu
-        .test_context()
-        .cached_upload([7, 8], "label-b", || Ok(vec![2.0_f32; 4]))
+        .test_table_upload(|ctx| ctx.cached_upload([7, 8], "label-b", || Ok(vec![2.0_f32; 4])))
         .unwrap();
     assert_eq!(error_calls, 2);
     assert_ne!(a.identity().0, b.identity().0);
@@ -600,36 +603,37 @@ fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
     let mut ids = Vec::new();
     for i in 0..MAX_CACHED_UPLOADS as u64 {
         let g = gpu
-            .test_context()
-            .cached_upload([i, 0], "lru", || Ok(vec![i as f32; 4]))
+            .test_table_upload(|ctx| ctx.cached_upload([i, 0], "lru", || Ok(vec![i as f32; 4])))
             .unwrap();
         ids.push(g.identity().0);
     }
     // Promote key 0 before overflowing by one entry, so key 1 is evicted instead of key 0.
     let hit0 = gpu
-        .test_context()
-        .cached_upload::<f32>([0, 0], "lru", || {
-            unreachable!("key 0 should still be cached")
+        .test_table_upload(|ctx| {
+            ctx.cached_upload::<f32>([0, 0], "lru", || {
+                unreachable!("key 0 should still be cached")
+            })
         })
         .unwrap();
     assert_eq!(hit0.identity().0, ids[0]);
     let _extra = gpu
-        .test_context()
-        .cached_upload([99, 0], "lru", || Ok(vec![99.0_f32; 4]))
+        .test_table_upload(|ctx| ctx.cached_upload([99, 0], "lru", || Ok(vec![99.0_f32; 4])))
         .unwrap();
     let still0 = gpu
-        .test_context()
-        .cached_upload::<f32>([0, 0], "lru", || {
-            unreachable!("promoted key 0 should survive")
+        .test_table_upload(|ctx| {
+            ctx.cached_upload::<f32>([0, 0], "lru", || {
+                unreachable!("promoted key 0 should survive")
+            })
         })
         .unwrap();
     assert_eq!(still0.identity().0, ids[0]);
     let mut rebuilt1 = false;
     let evicted1 = gpu
-        .test_context()
-        .cached_upload([1, 0], "lru", || {
-            rebuilt1 = true;
-            Ok(vec![1.0_f32; 4])
+        .test_table_upload(|ctx| {
+            ctx.cached_upload([1, 0], "lru", || {
+                rebuilt1 = true;
+                Ok(vec![1.0_f32; 4])
+            })
         })
         .unwrap();
     assert!(rebuilt1, "oldest entry (key 1) should have been evicted");
@@ -639,8 +643,7 @@ fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
     // drop_spare() clears cached uploads BEFORE draining the recycler so >= 1 MiB uploads drop cleanly.
     let big: crate::recipe::Shared<f32> = vec![3.0; (MIB / 4) as usize].into();
     drop(
-        gpu.test_context()
-            .upload_shared("large recyclable lut", &big)
+        gpu.test_table_upload(|ctx| ctx.upload_shared("large recyclable lut", &big))
             .unwrap(),
     );
     gpu.drop_spare();
@@ -657,15 +660,13 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
     let table = |fill: f32| -> crate::recipe::Shared<f32> { vec![fill; VALUES].into() };
     let (old, new) = (table(1.), table(2.));
     let first = gpu
-        .test_context()
-        .upload_shared("older table", &old)
+        .test_table_upload(|ctx| ctx.upload_shared("older table", &old))
         .unwrap();
     let upload = first.capacity();
     let old_identity = first.identity().0;
     drop(first);
     let new_identity = gpu
-        .test_context()
-        .upload_shared("newer table", &new)
+        .test_table_upload(|ctx| ctx.upload_shared("newer table", &new))
         .unwrap()
         .identity()
         .0;
@@ -685,8 +686,7 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
     gpu.trim_kept_for_reuse(upload, SpareRelease::Target);
     assert_eq!(gpu.kept_for_reuse_bytes(), upload);
     assert_eq!(
-        gpu.test_context()
-            .upload_shared("newer table", &new)
+        gpu.test_table_upload(|ctx| ctx.upload_shared("newer table", &new))
             .unwrap()
             .identity()
             .0,
@@ -694,8 +694,7 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
         "the newer upload stays"
     );
     assert_ne!(
-        gpu.test_context()
-            .upload_shared("older table", &old)
+        gpu.test_table_upload(|ctx| ctx.upload_shared("older table", &old))
             .unwrap()
             .identity()
             .0,

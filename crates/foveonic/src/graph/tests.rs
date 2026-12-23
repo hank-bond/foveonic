@@ -3,11 +3,17 @@
 use super::*;
 use crate::color_space::ColorSpace;
 use crate::nodes::sensor::calibration::{Calibration, ColorParams, EncodeParams};
+use crate::{
+    graph::contract::{EdgeTiles, FilteredTiles},
+    nodes::color::reconstruction::{Column, NoiseBase, Ratio, Stitch},
+};
 
 #[test]
 fn retained_graph_accounts_spare_capacity_and_cached_node_containers() {
     let mut graph = Graph::default();
-    let source = graph.add_scoped(Operation::Source, &[], "camera").unwrap();
+    let source = graph
+        .add_scoped(crate::graph::boundary::Source.into(), &[], "camera")
+        .unwrap();
     graph.retain_for_session(source);
     graph.retain_as_sensor_data(source);
     graph.nodes.reserve(11);
@@ -17,7 +23,6 @@ fn retained_graph_accounts_spare_capacity_and_cached_node_containers() {
     graph.nodes[0].inputs.reserve(23);
     graph.nodes[0].outputs.reserve(29);
     graph.outputs[0].cache_scope.reserve(31);
-    graph.outputs[0].dependencies.reserve(37);
 
     // Even a fully cached root retains its complete authored graph.
     assert_eq!(graph.required_until(&[source], &[true]).unwrap(), [true]);
@@ -26,8 +31,7 @@ fn retained_graph_accounts_spare_capacity_and_cached_node_containers() {
         + (graph.session_outputs.capacity()
             + graph.sensor_data_outputs.capacity()
             + graph.nodes[0].inputs.capacity()
-            + graph.nodes[0].outputs.capacity()
-            + graph.outputs[0].dependencies.capacity())
+            + graph.nodes[0].outputs.capacity())
             * std::mem::size_of::<usize>()
         + graph.outputs[0].cache_scope.capacity();
     let mut retained = crate::recipe::RetainedBytes::default();
@@ -51,12 +55,7 @@ fn graph_parameters_share_retained_identity_with_preparation_and_keys() {
     });
     let curve: Shared<f32> = vec![0., 0.5, 1.].into();
     let mut retained = RetainedBytes::default();
-    if retained.owner(
-        repair.clone(),
-        std::mem::size_of::<camera_repair::Prepared>(),
-    ) {
-        repair.account(&mut retained);
-    }
+    retained.account_owner(&repair, crate::recipe::NodeParameters::visit);
     flags.account(&mut retained);
     curve.key().account(&mut retained);
     let before = retained.bytes();
@@ -64,16 +63,16 @@ fn graph_parameters_share_retained_identity_with_preparation_and_keys() {
     assert_eq!(Operation::Repair(repair).account(&mut retained), Some(()));
     for operation in [
         Operation::Highlights(highlights.clone()),
-        Operation::HighlightDensity(highlights),
+        Operation::HighlightDensity(highlight::Density(highlights)),
     ] {
         assert_eq!(operation.account(&mut retained), Some(()));
     }
     assert_eq!(
-        Operation::Tone {
+        Operation::Tone(crate::nodes::finish::tone::Tone {
             curve,
             exposure: 0.,
             space: ColorSpace::Srgb
-        }
+        })
         .account(&mut retained),
         Some(())
     );
@@ -84,34 +83,31 @@ fn graph_parameters_share_retained_identity_with_preparation_and_keys() {
 }
 
 #[test]
-fn cached_unsupported_prepared_owner_keeps_graph_accounting_incomplete() {
+fn cached_blue_pattern_has_complete_graph_accounting() {
     let mut graph = Graph::default();
     let source = graph
         .add(
-            Operation::RenderedInput {
-                data: DataType::UnsignedCodeRgb,
-            },
+            crate::graph::boundary::RenderedInput {
+                data: DataType::CorrectedSensorBlue,
+            }
+            .into(),
             &[],
         )
         .unwrap();
-    let crop =
-        crate::nodes::finish::code_crop::Prepared::new([4, 4], [0, 0, 4, 4], [4, 4], 0, false)
-            .unwrap();
-    let output = graph
-        .add(Operation::CodeCrop(std::sync::Arc::new(crop)), &[source])
-        .unwrap();
+    let blue = crate::nodes::sensor::blue_pattern::Prepared::new([16, 16], 0.5, 100.).unwrap();
+    let output = graph.add(Operation::BluePattern(blue), &[source]).unwrap();
     assert_eq!(
         graph.required_until(&[output], &[false, true]).unwrap(),
         [false, true]
     );
     assert_eq!(
         graph.account(&mut crate::recipe::RetainedBytes::default()),
-        None
+        Some(())
     );
 }
 
 #[test]
-fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
+fn merrill_parameters_count_shared_table_lengths_and_uniforms() {
     use crate::nodes::{
         color::{color_dq, pattern},
         finish::advanced_color,
@@ -125,14 +121,15 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     tables.push(2.);
     let mut repairs = Vec::with_capacity(31);
     repairs.push(3);
-    let mut prepared = pattern::Prepared::new([1, 1, 1, 0], [0.; 4]).unwrap();
-    prepared.offsets.reserve(37);
-    let mut values = Vec::with_capacity(41);
-    values.push(4);
-    let expected = (grid_values.len() + tables.capacity()) * std::mem::size_of::<f32>()
-        + (repairs.capacity() + prepared.offsets.capacity()) * std::mem::size_of::<u32>()
-        + values.capacity() * std::mem::size_of::<i32>()
-        + std::mem::size_of::<advanced_color::Params>();
+    let mut geometry: crate::noise::Parameters = Zeroable::zeroed();
+    geometry.tile = [1, 1, 0, 0];
+    geometry.window = [0, 0, 1, 1];
+    let prepared = pattern::Prepared::new(geometry, 0, [0.; 4]).unwrap();
+    let lookup = color_dq::prepare(ColorSpace::Srgb, [8.; 3], 1.).unwrap();
+    let expected = (grid_values.len() + tables.len()) * std::mem::size_of::<f32>()
+        + (repairs.len() + 512) * std::mem::size_of::<u32>()
+        + 512 * 3 * std::mem::size_of::<i32>()
+        + std::mem::size_of::<advanced_color::Prepared>();
     let operations = [
         Operation::Calibrate(Calibration {
             params: Zeroable::zeroed(),
@@ -140,25 +137,24 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
         }),
         Operation::Despeckle(despeckle::Prepared {
             params: Zeroable::zeroed(),
-            tables,
+            tables: tables.into(),
         }),
         Operation::ColorField(color_field::Prepared {
             params: Zeroable::zeroed(),
-            repairs,
+            repairs: repairs.into(),
             grid: None,
         }),
-        Operation::Pattern {
-            params: Zeroable::zeroed(),
-            prepared,
-        },
-        Operation::ColorDq {
-            table: color_dq::Table { period: 1, values },
-            space: ColorSpace::Srgb,
-        },
-        Operation::AdvancedColor {
-            params: Box::new(Zeroable::zeroed()),
-            space: ColorSpace::Srgb,
-        },
+        Operation::Pattern(prepared),
+        Operation::ColorDq(lookup),
+        Operation::AdvancedColor(std::sync::Arc::new(advanced_color::Prepared::new(
+            Default::default(),
+            ColorSpace::Srgb,
+            1.,
+            1.,
+            0.,
+            false,
+            None,
+        ))),
     ];
     let mut retained = crate::recipe::RetainedBytes::default();
     for operation in operations {
@@ -170,7 +166,9 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
 #[test]
 fn rejected_node_reports_its_inputs_without_mutating_the_graph() {
     let mut graph = Graph::default();
-    let error = graph.add(Operation::Source, &[99]).unwrap_err();
+    let error = graph
+        .add(crate::graph::boundary::Source.into(), &[99])
+        .unwrap_err();
     assert_eq!(error.to_string(), "wrong number of node inputs");
     assert!(graph.nodes.is_empty() && graph.outputs.is_empty());
     let report = &error
@@ -185,13 +183,20 @@ fn rejected_node_reports_its_inputs_without_mutating_the_graph() {
     assert_eq!(details["inputs"], serde_json::json!([99]));
     assert_eq!(details["input_types"], serde_json::json!([null]));
     assert!(!report.backtrace.is_empty());
-    assert_eq!(graph.add(Operation::Source, &[]).unwrap(), 0);
+    assert_eq!(
+        graph
+            .add(crate::graph::boundary::Source.into(), &[])
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
 fn demand_tracks_ports_without_requiring_siblings_or_unrelated_nodes() {
     let mut graph = Graph::default();
-    let source = graph.add(Operation::Source, &[]).unwrap();
+    let source = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     let black = graph
         .add(
             Operation::Black(crate::nodes::sensor::calibration::CalibrationParams {
@@ -206,7 +211,12 @@ fn demand_tracks_ports_without_requiring_siblings_or_unrelated_nodes() {
         )
         .unwrap();
     let histogram = graph.named_output(black, "black.histogram").unwrap();
-    let unrelated = graph.add(Operation::Source, &[]).unwrap();
+    let extents = graph.extents([4928, 3264]);
+    assert_eq!(extents[black], [1, 3]);
+    assert_eq!(extents[histogram], [4096, 3]);
+    let unrelated = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     let required = graph.required(&[histogram]).unwrap();
     assert!(required[source]);
     assert!(required[histogram]);
@@ -227,44 +237,59 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let params = params.full_frame();
     let raw = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::CalibratedLayers,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
-    let base = graph.add(Operation::NoiseBase(params), &[raw]).unwrap();
-    let conditioned = graph
-        .add(
-            Operation::Column {
+    let noise = graph
+        .connect(NoiseBase(params), "", |ports| Ok([ports.input.from(raw)]))
+        .unwrap();
+    let base = noise.id(&noise.ports.tiles).unwrap();
+    let seed = noise.id(&noise.ports.seed).unwrap();
+    let column = graph
+        .connect(
+            Column {
                 params,
                 enabled: true,
             },
-            &[raw],
+            "",
+            |ports| Ok([ports.input.from(raw)]),
         )
         .unwrap();
-    let ratio = graph
-        .add(Operation::Ratio(params), &[conditioned, base])
+    let conditioned = column.id(&column.ports.tiles).unwrap();
+    let layers = column.id(&column.ports.layers).unwrap().index();
+    let raw_ratio = graph
+        .connect(Ratio(params), "", |ports| {
+            Ok([ports.conditioned.bind(conditioned), ports.base.bind(base)])
+        })
         .unwrap();
-    let seed = graph
-        .named_output(base, "noise.pattern-seed-tiles")
-        .unwrap();
+    let ratio = raw_ratio.id(&raw_ratio.ports.tiles).unwrap();
+    let raw_output = raw_ratio.id(&raw_ratio.ports.ratio).unwrap().index();
+    let conditioned = conditioned.index();
+    let base = base.index();
+    let extents = graph.extents([512, 384]);
+    assert_eq!(extents[conditioned], [144, 112 * 16]);
+    assert_eq!(extents[ratio.index()], extents[conditioned]);
+    assert_eq!(extents[layers], [512, 384]);
+    assert_eq!(extents[raw_output], extents[layers]);
+    assert!(graph.output_id(base, contract::ConditionedTiles).is_err());
     let pattern = graph
-        .add(
-            Operation::Pattern {
-                params,
-                prepared: crate::nodes::color::pattern::Prepared::new(
-                    [40, 40, 1, 4],
-                    [0.025, 0.025, 0., 0.],
-                )
-                .unwrap(),
-            },
-            &[ratio, seed],
+        .connect(
+            crate::nodes::color::pattern::Prepared::new(params, 4, [0.025, 0.025, 0., 0.]).unwrap(),
+            "",
+            |ports| Ok([ports.original.bind(ratio), ports.seed.bind(seed)]),
         )
         .unwrap();
+    let pattern = pattern.id(&pattern.ports.tiles).unwrap().index();
+    let ratio = ratio.index();
+    let seed = seed.index();
+    assert_eq!(graph.extents([512, 384])[pattern], extents[ratio]);
     let detail = graph
         .add(
-            Operation::Texture {
+            Operation::Texture(crate::nodes::color::texture::Restore {
                 params,
                 prepared: crate::nodes::color::texture::Prepared::new(
                     Default::default(),
@@ -272,32 +297,35 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
                     Default::default(),
                 )
                 .unwrap(),
-            },
+            }),
             &[conditioned, base, pattern],
         )
         .unwrap();
     let layers = graph
-        .add(Operation::StitchLayers { params }, &[detail])
+        .add(
+            Operation::StitchLayers(Stitch::new(params, FilteredTiles, "reconstruction.layers")),
+            &[detail],
+        )
         .unwrap();
     let restored = graph
         .add(
-            Operation::Color {
+            Operation::Color(crate::nodes::color::matrix::Prepared {
                 params: ColorParams {
                     source: [0; 4],
                     matrix: [[0.; 4]; 3],
                 },
                 rectangle: None,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[layers],
         )
         .unwrap();
     let signal = graph
         .add(
-            Operation::SharpSignal {
+            Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                 space: ColorSpace::Srgb,
                 scale: 1.,
-            },
+            }),
             &[restored],
         )
         .unwrap();
@@ -309,35 +337,49 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let masks = graph.required(&[mask]).unwrap();
     assert!(masks[ratio] && masks[seed]);
     assert!(!masks[pattern] && !masks[detail]);
-    let raw_output = graph.named_output(ratio, "detail.raw-ratio").unwrap();
     let raw_ratio = graph.required(&[raw_output]).unwrap();
     assert!(raw_ratio[base] && raw_ratio[conditioned]);
     assert!(!raw_ratio[pattern] && !raw_ratio[seed] && !raw_ratio[detail]);
-    let edges = graph.named_output(base, "noise.edges").unwrap();
+    let packed = graph.named_output(base, "noise.edge-tiles").unwrap();
+    let edges = graph
+        .add(
+            Operation::StitchEdges(Stitch::new(params, EdgeTiles, "noise.edges")),
+            &[packed],
+        )
+        .unwrap();
+    assert!(graph.required(&[edges]).unwrap()[packed]);
+    assert!(graph.outputs[packed]
+        .data
+        .image_description([10, 10])
+        .is_none());
     let required = graph.required(&[edges]).unwrap();
     assert!(required[raw]);
     assert!(!required[base] && !required[detail] && !required[layers]);
-    let tone = Operation::Tone {
+    let tone = Operation::Tone(crate::nodes::finish::tone::Tone {
         curve: vec![0., 1.].into(),
         exposure: 1.,
         space: ColorSpace::Srgb,
-    };
+    });
     assert!(graph.add(tone, &[layers]).is_err()); // stitched layers are not yet RGB
 }
 
 #[test]
 fn rejects_wrong_space_and_forward_dependencies() {
     let mut graph = Graph::default();
-    let source = graph.add(Operation::Source, &[]).unwrap();
-    let encode = || Operation::Encode {
-        params: EncodeParams {
-            mapping: [[0.; 4]; 2],
-            source: [1, 1, 0, 0],
-            crop: [0, 0, 1, 1],
-            output: [1, 1, 0, 0],
-        },
-        space: ColorSpace::Srgb,
-        destination: crate::render::TiffColorSpace::Srgb,
+    let source = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
+    let encode = || {
+        Operation::Encode(crate::nodes::finish::resize::Encode {
+            params: EncodeParams {
+                mapping: [[0.; 4]; 2],
+                source: [1, 1, 0, 0],
+                crop: [0, 0, 1, 1],
+                output: [1, 1, 0, 0],
+            },
+            space: ColorSpace::Srgb,
+            destination: crate::render::TiffColorSpace::Srgb,
+        })
     };
     assert!(graph.add(encode(), &[source]).is_err());
     assert!(graph.add(encode(), &[10]).is_err());
@@ -361,14 +403,14 @@ fn rejects_wrong_space_and_forward_dependencies() {
         .unwrap();
     let linear = graph
         .add(
-            Operation::Color {
+            Operation::Color(crate::nodes::color::matrix::Prepared {
                 params: ColorParams {
                     source: [1, 1, 0, 0],
                     matrix: [[0.; 4]; 3],
                 },
                 rectangle: None,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[calibrated],
         )
         .unwrap();
@@ -380,9 +422,8 @@ fn rejects_wrong_space_and_forward_dependencies() {
             &[linear, source]
         )
         .is_err());
-    let color_dq = |space| Operation::ColorDq {
-        table: crate::nodes::color::color_dq::table([8.; 3]).unwrap(),
-        space,
+    let color_dq = |space| {
+        Operation::ColorDq(crate::nodes::color::color_dq::prepare(space, [8.; 3], 1.).unwrap())
     };
     assert!(graph
         .add(color_dq(ColorSpace::Srgb), &[calibrated])
@@ -393,48 +434,48 @@ fn rejects_wrong_space_and_forward_dependencies() {
     assert!(graph.add(color_dq(ColorSpace::Srgb), &[linear]).is_ok());
     let toned = graph
         .add(
-            Operation::Tone {
+            Operation::Tone(crate::nodes::finish::tone::Tone {
                 curve: vec![0., 1.].into(),
                 exposure: 1.,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[linear],
         )
         .unwrap();
     assert!(graph.add(color_dq(ColorSpace::Srgb), &[toned]).is_err());
     let sharp = graph
         .add(
-            Operation::SharpSignal {
+            Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                 space: ColorSpace::Srgb,
                 scale: 1.,
-            },
+            }),
             &[linear],
         )
         .unwrap();
     assert!(graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 1.,
                 space: ColorSpace::AdobeRgb
-            },
+            }),
             &[toned, toned]
         )
         .is_err());
     assert!(graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 1.,
                 space: ColorSpace::Srgb
-            },
+            }),
             &[toned]
         )
         .is_err());
     assert!(graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 1.,
                 space: ColorSpace::Srgb
-            },
+            }),
             &[linear, sharp]
         )
         .is_ok());
@@ -445,9 +486,10 @@ fn named_outputs_are_producer_local_and_keep_port_types() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::LinearCodeRgb,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -479,9 +521,10 @@ fn code_scale_requires_finalization_once_before_root_detail() {
     let mut graph = Graph::default();
     let layers = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::CalibratedLayers,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -493,7 +536,7 @@ fn code_scale_requires_finalization_once_before_root_detail() {
                 matrix: [[0; 4]; 3],
                 bounds: [-500, 24000, 0, 0],
             },
-            tables: vec![0; 6],
+            tables: vec![0; 6].into(),
         }))
     };
     let normalized = graph
@@ -504,27 +547,38 @@ fn code_scale_requires_finalization_once_before_root_detail() {
         .unwrap();
     assert_eq!(graph.outputs[normalized].data, DataType::NormalizedCodeRgb);
     assert_eq!(graph.outputs[ready].data, DataType::LinearCodeRgb);
-    let gain = || Operation::CodeGain(code_gain::Prepared::new([1, 1], 1.675).unwrap());
+    let gain = || code_gain::Prepared::new([1, 1], 1.675).unwrap();
     let root = || {
-        Operation::RootDetail(
-            crate::nodes::finish::root_detail::Prepared::new([1, 1], [0, 0, 1, 1], 0.5, 1000, 1.)
-                .unwrap(),
-        )
+        crate::nodes::finish::root_detail::Prepared::new([1, 1], [0, 0, 1, 1], 0.5, 1000, 1.)
+            .unwrap()
     };
-    assert!(graph.add(root(), &[normalized]).is_err());
-    assert!(graph.add(gain(), &[ready]).is_err());
-    let log = || {
-        Operation::LogReconstruct(
-            crate::nodes::color::log_reconstruction::Prepared::new([4, 4], [1.; 10]).unwrap(),
-        )
-    };
-    assert!(graph.add(log(), &[ready, layers]).is_err());
-    let reconstructed = graph.add(log(), &[normalized, layers]).unwrap();
-    assert!(graph.add(root(), &[reconstructed]).is_ok());
-    let finalized = graph.add(gain(), &[normalized]).unwrap();
-    assert!(graph.add(gain(), &[finalized]).is_err());
-    assert!(graph.add(root(), &[finalized]).is_ok());
-    assert!(graph.add(root(), &[ready]).is_ok());
+    assert!(graph.add(root().into(), &[normalized]).is_err());
+    assert!(graph.add(gain().into(), &[ready]).is_err());
+    let log = || crate::nodes::color::log_reconstruction::Prepared::new([4, 4], [1.; 10]).unwrap();
+    assert!(graph.add(log().into(), &[ready, layers]).is_err());
+    let node = graph
+        .connect(log(), "", |p| {
+            Ok([p.original.from(normalized), p.filtered.from(layers)])
+        })
+        .unwrap();
+    let reconstructed = node.id(&node.ports.output).unwrap();
+    assert!(graph
+        .connect(root(), "", |p| Ok([p.input.bind(reconstructed)]))
+        .is_ok());
+    assert!(graph.add(root().into(), &[ready]).is_ok());
+
+    let node = graph
+        .connect(gain(), "", |p| Ok([p.input.from(normalized)]))
+        .unwrap();
+    let finalized = node.id(&node.ports.output).unwrap();
+    assert!(graph.add(gain().into(), &[finalized.index()]).is_err());
+    for scope in ["first", "second"] {
+        let node = graph
+            .connect(root(), scope, |p| Ok([p.input.bind(finalized)]))
+            .unwrap();
+        let detail = node.id(&node.ports.detail).unwrap();
+        assert_eq!(graph.dependencies(detail.index()), [finalized.index()]);
+    }
     assert_eq!(
         DataType::from(crate::image::Space::NormalizedCodeRgb),
         DataType::NormalizedCodeRgb
@@ -578,9 +632,45 @@ fn image_signals_round_trip_with_their_canonical_layout_and_extent() {
         DataType::FilteredTiles,
         DataType::ConditionedTiles,
         DataType::PatternSeedTiles,
+        DataType::EdgeTiles,
         DataType::RatioTiles,
     ] {
         assert!(data.image_description(extent).is_none(), "{data:?}");
+    }
+}
+
+#[test]
+fn code_responses_share_the_table_and_preserve_their_input_contracts_and_keys() {
+    use crate::{
+        nodes::finish::code_response::{LinearResponse, Prepared, UnsignedResponse},
+        recipe::{RetainedBytes, Shared},
+    };
+    use std::sync::Arc;
+
+    let tables: Shared<f32> = vec![0.; 3 * 65536].into();
+    let prepared = Arc::new(Prepared::new(tables.clone()).unwrap());
+    let space = ColorSpace::AdobeRgb;
+    let direct: Operation = UnsignedResponse::new(prepared.clone(), space).into();
+    let linear: Operation = LinearResponse::new(prepared, space).into();
+    assert_eq!(direct.ports().inputs, [DataType::UnsignedCodeRgb]);
+    assert_eq!(linear.ports().inputs, [DataType::LinearRgb(space)]);
+    assert_eq!(direct.key("tone.rgb"), tables.key().with(&(space as u32)));
+    assert_eq!(linear.key("tone.rgb"), tables.key());
+
+    let mut retained = RetainedBytes::default();
+    for operation in [direct, linear] {
+        let ports = operation.ports();
+        let [output] = ports.outputs.as_slice() else {
+            panic!()
+        };
+        assert_eq!(output.name, "tone.rgb");
+        assert_eq!(output.data, DataType::ToneMappedRgb(space));
+        assert_eq!(output.geometry.resolve([5, 3]), [5, 3]);
+        operation.account(&mut retained).unwrap();
+        assert_eq!(
+            retained.bytes(),
+            size_of::<Prepared>() + std::mem::size_of_val(&tables[..])
+        );
     }
 }
 
@@ -589,54 +679,49 @@ fn linear_code_base_requires_an_explicit_unsigned_code_input() {
     let mut graph = Graph::default();
     let codes = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::UnsignedCodeRgb,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
-    let linear = graph.add(Operation::LinearCodeBase, &[codes]).unwrap();
+    let linear = graph
+        .add(crate::graph::boundary::LinearCodeBase.into(), &[codes])
+        .unwrap();
     assert_eq!(graph.outputs[linear].data, DataType::LinearCodeRgb);
     assert_eq!(graph.required(&[linear]).unwrap(), vec![true, true]);
     let display = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ToneMappedRgb(ColorSpace::Srgb),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
-    assert!(graph.add(Operation::LinearCodeBase, &[display]).is_err());
+    assert!(graph
+        .add(crate::graph::boundary::LinearCodeBase.into(), &[display])
+        .is_err());
 }
 
 #[test]
 fn companion_branches_share_inputs_but_keep_distinct_edit_identities() {
-    use crate::{color_space::ColorSpace, nodes::finish::photographic::Params};
+    use crate::nodes::finish::photographic::tone::Contrast;
     let mut graph = Graph::default();
     let data = DataType::ToneMappedRgb(ColorSpace::Srgb);
-    let input = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
-    let mut p = Params::new([8, 8], ColorSpace::Srgb);
-    p.values = [0., 1., 0., 0.];
+    let input = graph
+        .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+        .unwrap();
     let main = graph
-        .add(
-            Operation::PhotographicTone {
-                params: p,
-                space: ColorSpace::Srgb,
-            },
-            &[input],
-        )
+        .add(Contrast::new(ColorSpace::Srgb, 0.).into(), &[input])
         .unwrap();
     let mut branch = Graph::default();
-    let guide_input = branch.add(Operation::RenderedInput { data }, &[]).unwrap();
-    p.values[0] = 0.5;
+    let guide_input = branch
+        .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+        .unwrap();
     let guide = branch
-        .add(
-            Operation::PhotographicTone {
-                params: p,
-                space: ColorSpace::Srgb,
-            },
-            &[guide_input],
-        )
+        .add(Contrast::new(ColorSpace::Srgb, 1.).into(), &[guide_input])
         .unwrap();
     branch.retain_for_session(guide);
     let mapping = graph.append(branch, "guide");
@@ -654,14 +739,14 @@ fn companion_branches_share_inputs_but_keep_distinct_edit_identities() {
 
 #[test]
 fn high_pass_working_scale_invalidates_its_stage_identity() {
-    let full = Operation::SharpSignal {
+    let full = Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
         space: ColorSpace::Srgb,
         scale: 1.,
-    };
-    let thumb = Operation::SharpSignal {
+    });
+    let thumb = Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
         space: ColorSpace::Srgb,
         scale: 0.125,
-    };
+    });
     assert_ne!(full.key("detail.signal"), thumb.key("detail.signal"));
 }
 #[test]
@@ -673,10 +758,14 @@ fn appended_camera_views_remain_owned_by_each_output() {
         extent: [32, 28],
     };
     let mut main = Graph::default();
-    let first = main.add(Operation::Source, &[]).unwrap();
+    let first = main
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     main.set_view(first, view);
     let mut branch = Graph::default();
-    let second = branch.add(Operation::Source, &[]).unwrap();
+    let second = branch
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     let mut different = view;
     different.crop[0] += 1;
     branch.set_view(second, different);
@@ -697,32 +786,33 @@ fn brightness_guides_are_distinct_from_expanded_scalar_inspections() {
     let guide = tone_equalizer::Guide::new([25, 3], 8, space).unwrap();
     let rgb = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::LinearRgb(space),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let compact = graph
-        .add(Operation::ToneMask { guide, space }, &[rgb])
+        .add(tone_equalizer::ToneMask { guide, space }.into(), &[rgb])
         .unwrap();
     assert_eq!(graph.outputs[compact].data, DataType::BrightnessGuide);
     let inspection = graph
         .add(
-            Operation::ExpandBrightnessGuide {
+            Operation::ExpandBrightnessGuide(tone_equalizer::Expand {
                 guide,
                 output: "test.mask",
-            },
+            }),
             &[compact],
         )
         .unwrap();
     assert_eq!(graph.outputs[inspection].data, DataType::ScalarField);
     assert!(graph
         .add(
-            Operation::ExpandBrightnessGuide {
+            Operation::ExpandBrightnessGuide(tone_equalizer::Expand {
                 guide,
                 output: "test.invalid"
-            },
+            }),
             &[inspection]
         )
         .is_err());
@@ -731,12 +821,734 @@ fn brightness_guides_are_distinct_from_expanded_scalar_inspections() {
 #[test]
 fn each_data_type_plans_its_own_layout() {
     let extent = [17, 3];
-    assert_eq!(DataType::SensorRgb.planned_bytes(extent), Some(17 * 3 * 12));
-    assert_eq!(DataType::DefectMap.planned_bytes(extent), Some(2 * 3 * 4));
+    assert_eq!(DataType::SensorRgb.byte_len(extent), Some(17 * 3 * 12));
+    assert_eq!(DataType::DefectMap.byte_len(extent), Some(2 * 3 * 4));
+    assert_eq!(DataType::HighlightMask.byte_len(extent), Some(5 * 3 * 4));
+    assert_eq!(DataType::FilteredTiles.byte_len(extent), Some(17 * 3 * 12));
+    for scalar in [
+        DataType::EdgeTiles,
+        DataType::PatternSeedTiles,
+        DataType::RatioTiles,
+    ] {
+        assert_eq!(scalar.byte_len(extent), Some(17 * 3 * 4));
+    }
     assert_eq!(
-        DataType::HighlightMask.planned_bytes(extent),
-        Some(5 * 3 * 4)
+        DataType::ConditionedTiles.byte_len(extent),
+        Some(17 * 3 * 12)
     );
-    assert_eq!(DataType::Histogram.planned_bytes(extent), Some(17 * 3 * 16));
-    assert_eq!(DataType::Histogram.planned_bytes([u32::MAX; 2]), None);
+    for data in [
+        DataType::FilteredTiles,
+        DataType::SensorRgb,
+        DataType::PhaseCells,
+        DataType::BrightnessGuide,
+        DataType::HighlightEvidence,
+        DataType::BandEstimates,
+    ] {
+        assert_eq!(data.byte_len([u32::MAX; 2]), None);
+    }
+}
+
+#[test]
+fn fixed_fits_and_phase_cells_use_their_stored_lengths() {
+    for extent in [[2944, 1836], [1472, 918]] {
+        assert_eq!(DataType::AdaptiveToneFit.byte_len(extent), Some(60));
+        let [width, height] = extent.map(u64::from);
+        assert_eq!(
+            DataType::PhaseCells.byte_len(extent),
+            Some(width * height * 24)
+        );
+    }
+}
+
+#[test]
+fn phase_cell_identity_includes_the_declared_grid() {
+    let branch = |extent| {
+        let mut graph = Graph::default();
+        graph
+            .add(
+                crate::graph::boundary::SourcePhaseCells { extent }.into(),
+                &[],
+            )
+            .unwrap();
+        graph
+    };
+    let mut graph = branch([3, 2]);
+    assert_eq!(graph.append(branch([3, 2]), "same"), [0]);
+    assert_ne!(graph.append(branch([2, 3]), "transposed"), [0]);
+}
+
+mod typed_ports {
+    use super::*;
+    use crate::nodes::sensor::highlight_restoration::Prepared;
+    use crate::render::{Scale, WorkingGrid};
+
+    fn restored() -> Prepared {
+        let p = Prepared::new(
+            [16, 16],
+            [1, 1, 15, 15],
+            1.,
+            [1.; 3],
+            [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+        )
+        .unwrap();
+        p.with_channel_limits([14000.; 3], 13000., true)
+            .unwrap()
+            .on_grid(WorkingGrid::new([16, 16], Scale::new(2).unwrap(), 1).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn phase_outputs_follow_their_own_grids() {
+        use crate::nodes::sensor::phase_extraction::Params;
+
+        use crate::graph::contract::PreparedNode;
+        let cells = Params::new(5, 3).unwrap();
+        for (params, blue_grid, blue_bytes) in
+            [(cells, [10, 6], 240), (cells.with_triplets(), [5, 3], 60)]
+        {
+            let ports = params.ports();
+            let handles = params.handles();
+            for (port, grid, expected) in [
+                (&ports.outputs[handles.rgb.slot()], [5, 3], 180),
+                (&ports.outputs[handles.blue.slot()], blue_grid, blue_bytes),
+            ] {
+                let extent = port.geometry.resolve([5, 3]);
+                assert_eq!(extent, grid);
+                assert_eq!(port.data.byte_len(extent), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn optional_input_group_is_checked_before_insertion() {
+        let mut g = Graph::default();
+        let rgb = g
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let ctrl = g
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::HighlightEvidence,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let raw = g
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        assert!(g
+            .connect(restored(), "", |p| Ok([p.input.from(rgb)]))
+            .is_err());
+        assert!(g
+            .connect(restored(), "", |p| Ok([
+                p.input.from(rgb),
+                p.clipping.as_ref().unwrap().unfiltered.from(raw)
+            ]))
+            .is_err());
+        use crate::graph::contract::{ordered_inputs, PreparedNode};
+        let source = restored().handles().input;
+        assert!(ordered_inputs([source.from(rgb), source.from(raw)]).is_err());
+        assert_eq!(g.nodes.len(), 3);
+        let node = g
+            .connect(restored(), "test", |p| {
+                let c = p.clipping.as_ref().unwrap();
+                Ok([
+                    c.unfiltered.from(raw),
+                    p.input.from(rgb),
+                    c.controls.from(ctrl),
+                ])
+            })
+            .unwrap();
+        let main = node.id(&node.ports.rgb).unwrap().index();
+        let mask = node.id(&node.ports.mask).unwrap().index();
+        let flags = node.id(node.ports.flags().unwrap()).unwrap().index();
+        for id in [main, mask, flags] {
+            let mut dependencies = g.dependencies(id).to_vec();
+            dependencies.sort_unstable();
+            assert_eq!(dependencies, [rgb, ctrl, raw]);
+            let d = g.demands(&[(id, Demand::Whole)], [8, 8]).unwrap();
+            assert_eq!([d[rgb], d[ctrl], d[raw]], [Demand::Whole; 3]);
+            if id != main {
+                assert_eq!(d[main], Demand::Unused);
+            }
+        }
+    }
+
+    #[test]
+    fn signal_margin_applies_only_to_the_input() {
+        use crate::nodes::finish::sharpen::SharpSignal;
+        let mut g = Graph::default();
+        let rgb = g
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::LinearRgb(ColorSpace::Srgb),
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        for (scale, expected) in [(1., [38, 38, 50, 50]), (0.5, [39, 39, 49, 49])] {
+            let node = g
+                .connect(
+                    SharpSignal {
+                        space: ColorSpace::Srgb,
+                        scale,
+                    },
+                    "",
+                    |p| Ok([p.input.from(rgb)]),
+                )
+                .unwrap();
+            let signal = node.id(&node.ports.output).unwrap().index();
+            let request = Demand::Region([40, 40, 48, 48]);
+            let d = g.demands(&[(signal, request)], [128, 128]).unwrap();
+            assert_eq!(d[rgb], Demand::Region(expected));
+            assert_eq!(d[signal], request);
+        }
+    }
+}
+
+#[test]
+fn empty_general_repair_keeps_validation_for_a_transposed_map() {
+    use crate::nodes::sensor::ordered_blue_repair::{Directional, General};
+    let extent = [32, 48];
+    for grid in [extent, [48, 32]] {
+        let mut graph = Graph::default();
+        let blue = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CorrectedSensorBlue,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let direction = Directional::new(grid, vec![], 0, 1.).unwrap();
+        let output = graph
+            .add(Operation::DirectionalBlueRepair(direction.into()), &[blue])
+            .unwrap();
+        let map = graph.named_output(output, "luma-repair.defects").unwrap();
+        let general = General::new(extent, vec![], 0, 1.).unwrap();
+        let mut result = graph
+            .add(Operation::GeneralBlueRepair(general.into()), &[blue, map])
+            .unwrap();
+        graph.resolve_identities(extent, [&mut result].into_iter());
+        assert_eq!(result == blue, grid == extent);
+    }
+}
+
+#[test]
+fn empty_repairs_only_forward_the_prepared_grid() {
+    use crate::nodes::sensor::{
+        luma_cluster::Prepared,
+        signed_repair::{Defects, Despeckle},
+    };
+
+    let extent = [64, 48];
+    for prepared in [extent, [48, 64], [128, 96]] {
+        for (data, repair) in [
+            (
+                DataType::CorrectedSensorBlue,
+                Operation::LumaClusters(Prepared::new(prepared, vec![], 8).unwrap().into()),
+            ),
+            (
+                DataType::CalibratedLayers,
+                Operation::SignedRepair(Defects::new(prepared, [0; 2], Vec::new()).unwrap()),
+            ),
+        ] {
+            let mut graph = Graph::default();
+            let input = graph
+                .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+                .unwrap();
+            let mut output = graph.add(repair, &[input]).unwrap();
+            graph.resolve_identities(extent, [&mut output].into_iter());
+            assert_eq!(output == input, prepared == extent);
+            assert_eq!(graph.extents(extent)[output], prepared);
+        }
+    }
+    for prepared in [[2, 5], [5, 2], [3, 3]] {
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CalibratedLayers,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let mut output = graph
+            .add(
+                Operation::SignedDespeckle(Despeckle::new(prepared, true)),
+                &[input],
+            )
+            .unwrap();
+        graph.resolve_identities([2, 5], [&mut output].into_iter());
+        assert_eq!(output == input, prepared == [2, 5]);
+    }
+}
+
+#[test]
+fn shared_chroma_preparation_only_keeps_stages_with_work() {
+    use crate::nodes::sensor::{
+        chroma_clusters,
+        chroma_repair::{Prepared, Stage},
+    };
+    use std::sync::Arc;
+
+    let extent = [64, 48];
+    let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    for (bits, kept) in [
+        (0, "import.image"),
+        (255, "chroma-repair.single"),
+        (1, "chroma-repair.rgb"),
+    ] {
+        let mut graph = Graph::default();
+        let mut output = graph
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let prepared = Arc::new(
+            Prepared::new(
+                extent,
+                vec![[6, 6, bits]],
+                0,
+                [1.; 9],
+                identity,
+                false,
+                false,
+            )
+            .unwrap(),
+        );
+        for stage in [Stage::Single, Stage::General] {
+            output = graph.add(prepared.stage(stage).into(), &[output]).unwrap();
+        }
+        output = graph
+            .add(
+                Operation::ChromaClusters(
+                    chroma_clusters::Prepared::new(extent, vec![], 0, 8)
+                        .unwrap()
+                        .into(),
+                ),
+                &[output],
+            )
+            .unwrap();
+        graph.resolve_identities(extent, [&mut output].into_iter());
+        assert_eq!(graph.outputs[output].name, kept);
+        assert_eq!(graph.nodes.len(), if bits == 0 { 1 } else { 2 });
+        assert_eq!(graph.extents(extent)[output], extent);
+    }
+}
+
+#[test]
+fn moving_noise_projection_only_changes_the_projected_output_keys() {
+    let mut params = <crate::noise::Parameters as bytemuck::Zeroable>::zeroed();
+    params.source = [64, 64, 1, 1];
+    params.tile = [64, 64, 0, 3];
+    params.reduction[0] = 1.;
+    params = params.full_frame();
+    let whole = params;
+    let full = Operation::NoiseBase(NoiseBase(params));
+    params.region = [1, 1, 63, 63];
+    let region = Operation::NoiseBase(NoiseBase(params));
+    let key = |p| {
+        Operation::StitchLayers(Stitch::new(p, FilteredTiles, "noise.layers")).key("noise.layers")
+    };
+    assert_ne!(key(whole), key(params));
+    let key =
+        |p| Operation::StitchEdges(Stitch::new(p, EdgeTiles, "noise.edges")).key("noise.edges");
+    assert_ne!(key(whole), key(params));
+    let column = |params| {
+        Operation::Column(Column {
+            params,
+            enabled: true,
+        })
+    };
+    let ratio = |p| Operation::Ratio(Ratio(p));
+    assert_eq!(
+        column(whole).key("column.tiles"),
+        column(params).key("column.tiles")
+    );
+    assert_ne!(
+        column(whole).key("column.layers"),
+        column(params).key("column.layers")
+    );
+    assert_eq!(
+        ratio(whole).key("detail.raw-ratio-tiles"),
+        ratio(params).key("detail.raw-ratio-tiles")
+    );
+    assert_ne!(
+        ratio(whole).key("detail.raw-ratio"),
+        ratio(params).key("detail.raw-ratio")
+    );
+    assert_eq!(full.key("noise.edge-tiles"), region.key("noise.edge-tiles"));
+    for output in ["noise.tiles", "noise.pattern-seed-tiles"] {
+        assert_eq!(full.key(output), region.key(output));
+    }
+}
+
+#[test]
+fn nonempty_luma_repair_charges_each_owner_once_and_shares_tables_with_keys() {
+    use crate::{
+        nodes::sensor::luma_cluster::{Cluster, Prepared},
+        recipe::RetainedBytes,
+    };
+    let make = || {
+        let cluster = Cluster {
+            origin: [16, 16],
+            extent: [1, 1],
+            margin: 5,
+            points: vec![[0, 0]],
+        };
+        std::sync::Arc::new(Prepared::new([64, 64], vec![cluster], 8).unwrap())
+    };
+    let prepared = make();
+    let first = Operation::LumaClusters(prepared.clone());
+    let second = Operation::LumaClusters(make());
+    let mut retained = RetainedBytes::default();
+    first.account(&mut retained).unwrap();
+    let bytes = retained.bytes();
+    // One job, one batch, one point and the donor positions outside the central 3 × 3.
+    let candidates = 9 * 9 - 3 * 3;
+    let table_words = 4 + 2 + 4 + candidates;
+    assert_eq!(
+        bytes,
+        size_of::<Prepared>() + table_words * size_of::<u32>()
+    );
+    Operation::LumaClusters(prepared)
+        .account(&mut retained)
+        .unwrap();
+    assert_eq!(retained.bytes(), bytes);
+    second.account(&mut retained).unwrap();
+    assert_eq!(retained.bytes(), 2 * bytes);
+
+    let key = first.key("luma-clusters.blue");
+    assert_eq!(key, second.key("luma-clusters.blue"));
+    let mut combined = RetainedBytes::default();
+    key.account(&mut combined);
+    let before = combined.bytes();
+    first.account(&mut combined).unwrap();
+    assert_eq!(combined.bytes() - before, size_of::<Prepared>());
+}
+
+#[test]
+fn signed_response_profiles_share_tables_and_keep_distinct_ports() {
+    use crate::{
+        nodes::finish::signed_response::{self, Prepared},
+        recipe::RetainedBytes,
+    };
+    let shared = std::sync::Arc::new(
+        signed_response::prepare(
+            Default::default(),
+            [1.; 3],
+            Default::default(),
+            crate::color_space::TransferFunction::Power(461. / 256.),
+        )
+        .unwrap(),
+    );
+    let fused = Operation::from(signed_response::Photographic::new(shared.clone(), 0.).unwrap());
+    let split = Operation::from(shared.clone());
+    assert_ne!(fused.key("tone.rgb"), split.key("tone.rgb"));
+    let mut retained = RetainedBytes::default();
+    retained.account_owner(&shared, Prepared::account);
+    let bytes = size_of::<Prepared>() + 6 * 65536 * size_of::<i32>();
+    assert_eq!(retained.bytes(), bytes);
+    assert_eq!(
+        fused.ports().inputs,
+        [DataType::SignedCodeRgb, DataType::SignedDetail]
+    );
+    assert_eq!(
+        split.ports().inputs,
+        [DataType::LinearRgb(ColorSpace::ProPhotoRgb)]
+    );
+    for operation in [fused, split] {
+        let ports = operation.ports();
+        let [port] = ports.outputs.as_slice() else {
+            panic!()
+        };
+        assert_eq!(port.name, "tone.rgb");
+        assert_eq!(port.data, DataType::ToneMappedRgb(ColorSpace::ProPhotoRgb));
+        assert_eq!(port.data.byte_len(port.geometry.resolve([5, 3])), Some(180));
+        operation.account(&mut retained).unwrap();
+        assert_eq!(retained.bytes(), bytes);
+        let key = operation.key("tone.rgb");
+        let mut keyed = RetainedBytes::default();
+        key.account(&mut keyed);
+        let before = keyed.bytes();
+        operation.account(&mut keyed).unwrap();
+        assert_eq!(keyed.bytes() - before, size_of::<Prepared>());
+    }
+}
+
+#[test]
+fn split_response_follows_upstream_detail_and_fused_response_follows_its_own_strength() {
+    use crate::{
+        interactive::{Cache, Execution},
+        nodes::finish::{root_detail, signed_response},
+    };
+    let mut cache = Cache::default();
+    let mut versions = |upstream, detail, exposure| {
+        let mut g = Graph::default();
+        let id = g
+            .add(
+                crate::graph::boundary::RenderedInput {
+                    data: DataType::LinearCodeRgb,
+                }
+                .into(),
+                &[],
+            )
+            .unwrap();
+        let root = root_detail::Prepared::new([5, 3], [0, 0, 5, 3], 0.5, 200, 1.).unwrap();
+        let pair = g.connect(root, "", |p| Ok([p.input.from(id)])).unwrap();
+        let rgb = pair.id(&pair.ports.rgb).unwrap();
+        let signal = pair.id(&pair.ports.detail).unwrap();
+        let linear = signed_response::prepare_linear_detail(upstream).unwrap();
+        let linear = g
+            .connect(linear, "", |p| Ok([p.rgb.bind(rgb), p.detail.bind(signal)]))
+            .unwrap();
+        let input = linear.id(&linear.ports.output).unwrap().index();
+        let input = g
+            .add(
+                crate::graph::boundary::LinearCodeRgb {
+                    space: ColorSpace::ProPhotoRgb,
+                    white: 4096,
+                }
+                .into(),
+                &[input],
+            )
+            .unwrap();
+        let shared = std::sync::Arc::new(
+            signed_response::prepare(
+                signed_response::Controls {
+                    exposure,
+                    ..Default::default()
+                },
+                [1.; 3],
+                Default::default(),
+                crate::color_space::TransferFunction::Power(461. / 256.),
+            )
+            .unwrap(),
+        );
+        let split = g
+            .connect(shared.clone(), "", |p| Ok([p.input.from(input)]))
+            .unwrap();
+        let split = split.id(&split.ports.output).unwrap().index();
+        let fused = g
+            .connect(
+                signed_response::Photographic::new(shared, detail).unwrap(),
+                "fused",
+                |p| Ok([p.rgb.bind(rgb), p.detail.bind(signal)]),
+            )
+            .unwrap();
+        let fused = fused.id(&fused.ports.output).unwrap().index();
+        Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        }
+        .plan(&g, &[split, fused])
+        .unwrap();
+        [input, split, fused].map(|id| {
+            cache
+                .diagnostic_version(&g.outputs[id].cache_name())
+                .unwrap()
+        })
+    };
+    let initial = versions(0., 0., 0.);
+    assert_eq!(versions(0., 0., 0.), initial);
+    let detail = versions(0., 0.5, 0.);
+    let upstream = versions(0.5, 0.5, 0.);
+    let both = versions(1., 1., 0.);
+    let tone = versions(1., 1., 0.3);
+    assert_eq!(initial[0], detail[0]);
+    assert_eq!(initial[1], detail[1]);
+    assert_ne!(initial[2], detail[2]);
+    assert_ne!(detail[0], upstream[0]);
+    assert_ne!(detail[1], upstream[1]);
+    assert_eq!(detail[2], upstream[2]);
+    assert_ne!(upstream[0], both[0]);
+    assert_ne!(upstream[1], both[1]);
+    assert_ne!(upstream[2], both[2]);
+    assert_eq!(tone[0], both[0]);
+    assert_ne!(tone[1], both[1]);
+    assert_ne!(tone[2], both[2]);
+}
+
+#[test]
+fn phase_gain_graph_and_key_share_the_prepared_map_and_axes() {
+    use crate::{
+        nodes::sensor::phase_gain,
+        recipe::{NodeParameters, RetainedBytes},
+    };
+    use std::sync::Arc;
+    let gain = Arc::new(phase_gain::Prepared::new([12, 8], [4, 4], vec![1.; 16], 2.).unwrap());
+    let mut retained = RetainedBytes::default();
+    retained.account_owner(&gain, NodeParameters::visit);
+    let prepared = retained.bytes();
+    let operation = Operation::from(gain);
+    operation.account(&mut retained).unwrap();
+    assert_eq!(retained.bytes(), prepared);
+    let key = operation.key("phase-gain.blue");
+    let mut key_only = RetainedBytes::default();
+    key.account(&mut key_only);
+    key.account(&mut retained);
+    // 4 × 4 gains and one pair of indices and weights per half-resolution axis entry.
+    let shared = 16 * size_of::<f32>() + (6 + 4) * size_of::<[u32; 4]>();
+    assert_eq!(retained.bytes(), prepared + key_only.bytes() - shared);
+}
+
+#[test]
+fn merrill_input_grids_distinguish_images_from_black_levels_and_transposed_storage() {
+    use super::contract::{InputGrid, PreparedNode};
+    use crate::nodes::sensor::{
+        calibration::CalibrationParams, color_field, despeckle, multiscale, noise_model, row_guard,
+        shield_noise,
+    };
+    use crate::render::{Scale, WorkingGrid};
+    use bytemuck::Zeroable;
+    use std::sync::Arc;
+
+    fn check(node: &impl PreparedNode, extent: [u32; 2], black: Option<usize>) {
+        let slots = node.ports().inputs.len();
+        let bind = |transpose: Option<usize>| {
+            node.bind(extent, &|_| true, &|i| {
+                let planned = if Some(i) == black { [1, 3] } else { extent };
+                let stored = if Some(i) == transpose {
+                    [planned[1], planned[0]]
+                } else {
+                    planned
+                };
+                let bytes = if Some(i) == black {
+                    12
+                } else {
+                    u64::from(extent[0] * extent[1]) * 12
+                };
+                InputGrid {
+                    planned,
+                    stored,
+                    bytes,
+                }
+            })
+        };
+        bind(None).unwrap();
+        for slot in 0..slots {
+            assert!(
+                bind(Some(slot)).is_err(),
+                "{} accepted transposed input {slot}",
+                node.node_label()
+            );
+        }
+    }
+    let extent = [128, 96];
+    let area = [2, 2, 122, 90];
+    let params = CalibrationParams {
+        source: [128, 96, 32, 0],
+        ..Zeroable::zeroed()
+    };
+    let calibration = Arc::new(Calibration {
+        params,
+        grid_values: vec![1.; 12].into(),
+    });
+    check(&params, extent, None);
+    check(calibration.as_ref(), extent, Some(1));
+    let model = noise_model::embedded().unwrap();
+    let shield = shield_noise::Prepared::new(
+        extent,
+        area,
+        [2, 90, 122, 94],
+        [122, 2, 126, 90],
+        [-0.6, 0.9, -0.3],
+        false,
+        model,
+    )
+    .unwrap();
+    check(&Arc::new(shield), extent, Some(2));
+    let rows =
+        |working| row_guard::Prepared::new(extent, area, [4.; 9], 100, model, working).unwrap();
+    let filter = multiscale::Prepared::new(extent, area, [4.; 9], [1.; 3]).unwrap();
+    check(&Arc::new(rows(None)), extent, Some(2));
+    check(&Arc::new(filter.clone()), extent, Some(2));
+    let grid = WorkingGrid::new(extent, Scale::new(2).unwrap(), 1).unwrap();
+    check(
+        &Arc::new(rows(Some((grid, calibration.clone())))),
+        grid.extent,
+        Some(3),
+    );
+    check(
+        &Arc::new(filter.on_grid(grid, calibration)),
+        grid.extent,
+        None,
+    );
+    let compact = despeckle::Prepared {
+        params: despeckle::Params {
+            source: [128, 96, 48, 0],
+            area,
+            detector: [1, 1, 0, 0],
+        },
+        tables: Default::default(),
+    };
+    check(&compact, extent, None);
+    let field = color_field::Prepared {
+        params: color_field::Params {
+            size: [128, 96, 128 * 96, 0],
+            ..Zeroable::zeroed()
+        },
+        repairs: Default::default(),
+        grid: None,
+    };
+    check(&field, extent, Some(2));
+}
+
+#[test]
+fn mismatched_empty_calibrated_repair_remains_live() {
+    use crate::nodes::sensor::{calibrated_defects, defect_set::DefectSet};
+    let mut graph = Graph::default();
+    let source = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
+    let repair = calibrated_defects::Prepared::new(DefectSet::new([16, 8], []).unwrap(), false);
+    let mut id = graph.add(repair.into(), &[source]).unwrap();
+    graph.resolve_identities([8, 16], std::iter::once(&mut id));
+    assert_eq!(graph.nodes.len(), 2);
+}
+
+#[test]
+fn color_field_shares_repairs_with_the_cache_key() {
+    use crate::{
+        nodes::sensor::color_field,
+        recipe::{Key, RetainedBytes},
+    };
+    use bytemuck::Zeroable;
+    for repairs in [vec![], vec![1, 11, 101]] {
+        let params = color_field::Params::zeroed();
+        let expected = Key::pod(&params).slice(&repairs).join(Key::default());
+        let operation = Operation::ColorField(color_field::Prepared {
+            params,
+            repairs: repairs.into(),
+            grid: None,
+        });
+        let key = operation.key("highlight.layers");
+        assert_eq!(key, expected);
+        let mut bytes = RetainedBytes::default();
+        key.account(&mut bytes);
+        let used = bytes.bytes();
+        assert_eq!(operation.account(&mut bytes), Some(()));
+        assert_eq!(bytes.bytes(), used);
+    }
 }

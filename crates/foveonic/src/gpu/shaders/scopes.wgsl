@@ -6,7 +6,7 @@
 
 fn sample_region(id: vec2<u32>) -> vec3<f32> {
     if params.mapping[0].w != 0. {
-        let uv=mix(region.xy,region.zw,(vec2<f32>(id)+0.5)/vec2<f32>(params.output_size.xy));
+        let uv=mix(region.xy,region.zw,(vec2<f32>(id)+0.5)/vec2<f32>(params.output.xy));
         let q=vec3(uv,1.);
         return sample_within(vec2(dot(params.mapping[0].xyz,q),dot(params.mapping[1].xyz,q)), params.crop, origin.xy);
     }
@@ -14,7 +14,7 @@ fn sample_region(id: vec2<u32>) -> vec3<f32> {
     let oriented_size = select(size, size.yx, params.source.z == 90u || params.source.z == 270u);
     let start = region.xy * vec2<f32>(oriented_size);
     let end = region.zw * vec2<f32>(oriented_size);
-    let point = start + (vec2<f32>(id) + vec2(0.5)) * (end - start) / vec2<f32>(params.output_size.xy) - vec2(0.5);
+    let point = start + (vec2<f32>(id) + vec2(0.5)) * (end - start) / vec2<f32>(params.output.xy) - vec2(0.5);
     let oriented = clamp(point, vec2(0.), vec2<f32>(oriented_size) - vec2(1.));
     return sample_within(oriented_point(oriented, params.crop), params.crop, origin.xy);
 }
@@ -45,25 +45,25 @@ fn spread_density(channel: u32, point: vec2<f32>) {
 }
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= params.output_size.xy) { return; }
+    if any(id.xy >= params.output.xy) { return; }
     var rgb = sample_region(id.xy);
     // Signed detail is scalar. Retain its sampled code for exact range checks.
     let signed_detail = rgb.x;
-    if params.output_size.z == 1u { rgb /= signal_white.x; }
-    if params.output_size.z == 4u { rgb /= 16383.; }
-    if params.output_size.z == 5u { rgb /= 65535.; }
+    if params.output.z == 1u { rgb /= signal_white.x; }
+    if params.output.z == 4u { rgb /= 16383.; }
+    if params.output.z == 5u { rgb /= 65535.; }
     // Map the signed display range to normalized scope coordinates.
-    if params.output_size.z == 2u { rgb = (rgb + 1000.) / 2000.; }
-    if params.output_size.z == 3u { rgb /= 2.; }
-    var weights = select(vec3(0.2126, 0.7152, 0.0722), vec3(0.297344975, 0.627363566, 0.075291459), params.output_size.w == 1u);
-    if params.output_size.w == 2u { weights = vec3(0.288055420, 0.711868286, 0.000076294); }
+    if params.output.z == 2u { rgb = (rgb + 1000.) / 2000.; }
+    if params.output.z == 3u { rgb /= 2.; }
+    var weights = select(vec3(0.2126, 0.7152, 0.0722), vec3(0.297344975, 0.627363566, 0.075291459), params.output.w == 1u);
+    if params.output.w == 2u { weights = vec3(0.288055420, 0.711868286, 0.000076294); }
     let values = vec4(rgb, dot(rgb, weights));
-    let x = clamp((f32(id.x) + 0.5) * 256. / f32(params.output_size.x) - 0.5, 0., 255.);
+    let x = clamp((f32(id.x) + 0.5) * 256. / f32(params.output.x) - 0.5, 0., 255.);
     for (var c = 0u; c < 4u; c++) {
         let value = values[c];
         if value != value { atomicAdd(&counts[OUTSIDE + 8u + c], 1u); continue; }
-        let below = select(value < 0., signed_detail < -1000., params.output_size.z == 2u);
-        let above = select(value > 1., signed_detail > 1000., params.output_size.z == 2u);
+        let below = select(value < 0., signed_detail < -1000., params.output.z == 2u);
+        let above = select(value > 1., signed_detail > 1000., params.output.z == 2u);
         if below { atomicAdd(&counts[OUTSIDE + c], 1u); }
         if above { atomicAdd(&counts[OUTSIDE + 4u + c], 1u); }
         let level = u32(round(clamp(value, 0., 1.) * 255.));

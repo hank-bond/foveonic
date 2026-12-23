@@ -1,13 +1,19 @@
 //! Extracts RGB and blue codes from triplets or phase cells with affine or channel-gain calibration.
 
+use super::Cells;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Kind, Out, PreparedNode, Run, UniformSlot},
+        DataType, SupportRule, Window,
     },
-    profile::Profile,
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::phase_extraction);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -110,6 +116,12 @@ impl Params {
         self.shape[3] == 3
     }
 
+    pub(crate) fn input_kind(&self) -> Cells {
+        Cells {
+            triplets: self.is_triplets(),
+        }
+    }
+
     pub(crate) fn blue_extent(&self) -> [u32; 2] {
         let scale = if self.is_triplets() { 1 } else { 2 };
         self.extent().map(|v| v * scale)
@@ -118,46 +130,91 @@ impl Params {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.shape[0], self.shape[1]]
     }
+}
 
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(self)
+pub(crate) struct Rgb {
+    calibrated: bool,
+}
+
+pub(crate) struct Blue {
+    calibrated: bool,
+}
+
+impl Kind for Rgb {
+    type Element = f32;
+    fn data(self) -> DataType {
+        if self.calibrated {
+            DataType::CorrectedSensorRgb
+        } else {
+            DataType::SensorRgb
+        }
     }
 }
 
-/// Returns RGB cell codes with mean blue, then the four spatial blue phases.
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    params: &Params,
-    profile: &mut Profile,
-) -> Result<(ReadGuard, ReadGuard)> {
-    let [width, height] = params.extent();
-    let cells = u64::from(width) * u64::from(height);
-    let components = if params.is_triplets() { 3 } else { 6 };
-    if input.size() != cells * components * 4 {
-        return Err("sensor input size does not match its extraction layout".into());
+impl Kind for Blue {
+    type Element = f32;
+    fn data(self) -> DataType {
+        if self.calibrated {
+            DataType::CorrectedSensorBlue
+        } else {
+            DataType::SensorBlue
+        }
     }
-    let mut rgb = gpu.storage("Extracted RGB codes", cells * 12)?;
-    let blue_extent = params.blue_extent();
-    let mut blue = gpu.storage(
-        "Extracted blue codes",
-        u64::from(blue_extent[0]) * u64::from(blue_extent[1]) * 4,
-    )?;
-    let uniform = gpu.uniform(params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::PhaseExtraction,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(rgb.write())),
-            (3, Write(blue.write())),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok((rgb, blue))
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Cells>,
+    pub rgb: Out<Self, Rgb>,
+    pub blue: Out<Self, Blue>,
+    params: UniformSlot<Self, Params>,
+}
+
+impl crate::recipe::NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "extract sensor phases"
+    }
+    type Ports = Ports;
+    type Output = (Image<Rgb>, Image<Blue>);
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let calibrated = self.is_calibrated();
+        let (rgb, blue) = if calibrated {
+            ("extraction.rgb", "extraction.blue")
+        } else {
+            ("sensor.rgb", "sensor.blue")
+        };
+        let ports = Ports {
+            input: b.input(self.input_kind(), SupportRule::Global, Window::Whole),
+            rgb: b.output(rgb, Rgb { calibrated }, Inherited),
+            blue: b.output(blue, Blue { calibrated }, Fixed(self.blue_extent())),
+            params: b.uniform(),
+        };
+        b.always_written(&ports.rgb);
+        b.always_written(&ports.blue);
+        ports
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let source = ctx.read(ports.input);
+        let mut rgb = ctx.zeroed(ports.rgb, "Extracted RGB codes")?;
+        let mut blue = ctx.zeroed(ports.blue, "Extracted blue codes")?;
+        shader::PhaseExtraction {
+            source: source.binding(),
+            params: &ctx.upload_uniform(ports.params, self)?,
+            rgb: rgb.binding(),
+            blue: blue.binding(),
+        }
+        .dispatch(ctx);
+        Ok((rgb, blue))
+    }
 }
 
 #[cfg(test)]

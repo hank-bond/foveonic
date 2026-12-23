@@ -29,7 +29,7 @@ pub(crate) struct Parameters {
     pub source: [u32; 4], // Full sensor width/height and processing tile columns/rows.
     pub tile: [u32; 4],   // Tile width/height, context, bilateral window.
     pub area: [u32; 4],   // Half-open working rectangle.
-    pub filter: [f32; 4], // Range scale, source blend, edge strength, mean decay.
+    pub filtering: [f32; 4], // Range scale, source blend, edge strength, mean decay.
     pub edge: [f32; 4],   // Edge scale, linear shift, ratio epsilon, effective ISO.
     pub weights: [f32; 4],
     pub model: [[f32; 4]; 3], // Constant, linear, and quadratic variance by sensor layer.
@@ -78,13 +78,9 @@ impl Parameters {
         Ok(self)
     }
 
-    pub fn validate_input(self, bytes: u64) -> Result<()> {
-        self.with_input_bounds(self.input_bounds)?;
+    pub(super) fn input_extent(self) -> [u32; 2] {
         let [l, t, r, b] = self.input_bounds;
-        if u64::from(r - l) * u64::from(b - t) * 12 != bytes {
-            return Err("sensor input allocation does not match its declared storage".into());
-        }
-        Ok(())
+        [r.saturating_sub(l), b.saturating_sub(t)]
     }
 
     pub fn atlas_extent(self) -> [u32; 2] {
@@ -156,6 +152,7 @@ impl Parameters {
         self.region = region;
         Ok(self)
     }
+    #[cfg(test)]
     pub fn atlas_pixels(self) -> u64 {
         let [w, h] = self.atlas_extent();
         u64::from(w) * u64::from(h)
@@ -181,7 +178,7 @@ impl Parameters {
                 .with(&self.input_bounds)
                 .with(&self.tile[3])
                 .with(&self.area)
-                .with(&self.filter)
+                .with(&self.filtering)
                 .with(&[self.edge[0], self.edge[1], self.edge[3]])
                 .with(&self.model)
                 .with(&self.reduction)
@@ -317,12 +314,8 @@ pub(crate) fn pattern_parameters(
         return Err("unsupported pattern half size".into());
     }
     super::pattern::Prepared::new(
-        [
-            p.tile[0],
-            p.tile[1],
-            p.tile_count(),
-            (half as u32).div_ceil(p.sampling[0].max(1)),
-        ],
+        p,
+        (half as u32).div_ceil(p.sampling[0].max(1)),
         // Extrapolation can take a threshold below zero, where the strict comparisons select
         // nothing, exactly as at zero.
         [
@@ -642,7 +635,7 @@ pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Resu
             if iso <= 400. { 11 } else { 21 },
         ],
         area,
-        filter: [
+        filtering: [
             mixed[4] as f32,
             1.,
             (strength as f32).clamp(0., 0.99),
@@ -682,7 +675,7 @@ pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Resu
             0.,
         ],
     };
-    if params.filter[0] <= 0.
+    if params.filtering[0] <= 0.
         || params.edge[0] <= 0.
         || params.edge[2] <= 0.
         || params.diffusion[2] <= 0.

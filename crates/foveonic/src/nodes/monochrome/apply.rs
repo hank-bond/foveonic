@@ -1,88 +1,212 @@
 //! Dispatches monochrome nodes with separate immutable inputs and explicit guarded output storage.
 
-use super::{Prepared, Stage};
+use super::{parameters::Parameters, Prepared, Stage};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    color_space::ColorSpace,
+    graph::{
+        contract::{
+            Builder, Image, In, InitialContents, Kind, Monochrome, NodeIdentity, Out, PreparedNode,
+            Run, Slot, TableSlot, UniformSlot,
+        },
+        DataType,
+        SupportRule::{self, Global, Pointwise},
+        Window::Whole,
     },
-    profile::Profile,
+    recipe::{Key, RetainedBytes},
     source::Result,
 };
+use std::sync::Arc;
 
-pub(crate) fn apply(
-    gpu: &Context,
-    stage: Stage,
-    inputs: &[&ReadGuard],
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let mut p = prepared.params;
-    let [width, height, _, strips] = p.source;
-    let [columns, rows] = stage.extent([width, height]);
-    if let Stage::Histogram(bounds) = stage {
-        p.area = bounds.unwrap_or([0, 0, width, height]);
+mod shader {
+    use super::{HistogramBin, Parameters};
+    crate::gpu::bindings!(monochrome::mono);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct HistogramBin {
+    count: u32,
+    sum: f32,
+}
+
+pub struct Pass {
+    pub(crate) stage: Stage,
+    pub(crate) prepared: Arc<Prepared>,
+    pub(crate) space: ColorSpace,
+}
+
+impl NodeIdentity for Pass {
+    fn node_key(&self, _: &str) -> Key {
+        self.prepared.key(self.stage)
     }
-    let components = if matches!(stage, Stage::Expand) { 3 } else { 1 };
-    let mut output = gpu.storage(
-        "Monochrome node output",
-        u64::from(columns) * u64::from(rows) * components * 4,
-    )?;
-    let uniform = gpu.uniform(&p)?;
-    let table = if matches!(stage, Stage::Directional | Stage::Histogram(_)) {
-        let (indexes, weights) = prepared.table(matches!(stage, Stage::Directional));
-        Some((
-            gpu.upload("Mono range rows", &indexes)?,
-            gpu.upload("Mono range coefficients", &weights)?,
-        ))
-    } else {
-        None
-    };
-    let mut histogram = if matches!(stage, Stage::Histogram(_)) {
-        // One count/sum pair per bin and output column. The kernel reuses
-        // this scratch across fixed strips instead of reserving eight copies.
-        let bytes = u64::from(columns) * 1024 * 8;
-        Some(gpu.storage("Mono histogram bins", bytes)?)
-    } else {
-        None
-    };
-    let kernel = match stage {
-        Stage::Mix => Kernel::MonoMix,
-        Stage::Directional => Kernel::MonoDirectional,
-        Stage::Column => Kernel::MonoColumn,
-        Stage::Histogram(_) => Kernel::MonoHistogram,
-        Stage::Despeckle => Kernel::MonoDespeckle,
-        Stage::Signal => Kernel::MonoSignal,
-        Stage::Expand => Kernel::MonoExpand,
-    };
-    let mut bindings = vec![
-        (0, Read(inputs[0])),
-        (2, Read(&uniform)),
-        (3, Write(output.write())),
-    ];
-    if matches!(
-        stage,
-        Stage::Column | Stage::Histogram(_) | Stage::Despeckle
-    ) {
-        bindings.push((1, Read(inputs[1])));
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.owner(self.prepared.clone(), size_of::<Prepared>());
+        Some(())
     }
-    if let Some((indexes, weights)) = &table {
-        bindings.extend([(4, Read(indexes)), (5, Read(weights))]);
+}
+
+pub(crate) struct Samples(DataType);
+impl Kind for Samples {
+    type Element = f32;
+    fn data(self) -> DataType {
+        self.0
     }
-    if let Some(bins) = &mut histogram {
-        bindings.push((6, Write(bins.write())));
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Samples>,
+    pub neighbors: Option<In<Self, Monochrome>>,
+    pub output: Out<Self, Samples>,
+    params: UniformSlot<Self, Parameters>,
+    filter: Option<Filter>,
+}
+
+struct Filter {
+    rows: TableSlot<Ports, [u32; 3]>,
+    coefficients: TableSlot<Ports, f32>,
+    bins: Option<Slot<Ports, HistogramBin>>,
+}
+
+impl PreparedNode for Pass {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Samples>;
+    fn node_label(&self) -> &'static str {
+        self.stage.label()
     }
-    let groups = match stage {
-        Stage::Column => [
-            width.div_ceil(64),
-            strips * ((height / strips - 1) / p.spatial[1]).max(1),
-        ],
-        Stage::Histogram(_) => [columns.div_ceil(64), 1],
-        _ => [width.div_ceil(8), height.div_ceil(8)],
-    };
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(kernel, &mut bindings, groups, &mut trace);
-    drop(bindings);
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        use DataType::{CalibratedLayers, LinearRgb, Monochrome as Mono, SignedDetail};
+        let [w, h, ..] = self.prepared.params.source;
+        b.require_extent([w, h]);
+        let halo = |radius| SupportRule::Halo {
+            radius,
+            alignment: 1,
+        };
+        let (source, read, neighbors, output) = match self.stage {
+            Stage::Mix => (CalibratedLayers, Pointwise, None, Mono),
+            Stage::Directional => (Mono, halo(self.prepared.directional_support()), None, Mono),
+            Stage::Column => (Mono, Global, Some(Global), Mono),
+            // The rolling sum depends on the order of all earlier rows in the strip.
+            Stage::Histogram(_) => (Mono, Global, Some(Pointwise), Mono),
+            Stage::Despeckle => (
+                Mono,
+                halo(super::DESPECKLE_REACH),
+                Some(halo(super::DESPECKLE_REACH)),
+                Mono,
+            ),
+            Stage::Signal => (Mono, halo(super::SIGNAL_REACH), None, SignedDetail),
+            Stage::Expand => (Mono, Pointwise, None, LinearRgb(self.space)),
+        };
+        let geometry = self.stage.geometry();
+        let filter = match self.stage {
+            Stage::Directional | Stage::Histogram(_) => b.over_grid(|b, extent| {
+                let directional = matches!(self.stage, Stage::Directional);
+                let (rows, coefficients) = self.prepared.table_lengths(directional);
+                Ok(Filter {
+                    rows: b.table_slot("Mono range rows", rows),
+                    coefficients: b.table_slot("Mono range coefficients", coefficients),
+                    bins: (!directional).then(|| {
+                        let [columns, _] = geometry.resolve(extent);
+                        // Each strip initializes one column of bins per lane.
+                        b.plane(
+                            "Mono histogram bins",
+                            InitialContents::Unspecified,
+                            foveonic_engine::Geometry::Fixed([columns, rows as u32]),
+                        )
+                    }),
+                })
+            }),
+            _ => None,
+        };
+        Ports {
+            params: b.uniform(),
+            filter,
+            input: b.input(Samples(source), read, Whole),
+            neighbors: neighbors.map(|rule| b.input(Monochrome, rule, Whole)),
+            output: b.output(self.stage.output_name(), Samples(output), geometry),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let mut p = self.prepared.params;
+        let [width, height, _, strips] = p.source;
+        if let Stage::Histogram(bounds) = self.stage {
+            p.area = bounds.unwrap_or([0, 0, width, height]);
+        }
+        let params = &ctx.upload_uniform(ports.params, &p)?;
+        let input_pixels = ctx.read(ports.input).binding();
+        let neighbors = || ports.neighbors.ok_or("missing monochrome neighbor input");
+        let mut output = ctx.output(ports.output)?;
+        let output_pixels = output.binding();
+        match self.stage {
+            Stage::Mix => shader::Mixing {
+                input_pixels,
+                params,
+                output_pixels,
+            }
+            .dispatch(ctx),
+            Stage::Signal => shader::Signal {
+                input_pixels,
+                params,
+                output_pixels,
+            }
+            .dispatch(ctx),
+            Stage::Expand => shader::Expand {
+                input_pixels,
+                params,
+                output_pixels,
+            }
+            .dispatch(ctx),
+            Stage::Despeckle => shader::Despeckle {
+                input_pixels,
+                neighbor_pixels: ctx.read(neighbors()?).binding(),
+                params,
+                output_pixels,
+            }
+            .dispatch(ctx),
+            Stage::Column => {
+                let blocks = strips * ((height / strips - 1) / p.spatial[1]).max(1);
+                shader::Column {
+                    input_pixels,
+                    neighbor_pixels: ctx.read(neighbors()?).binding(),
+                    params,
+                    output_pixels,
+                }
+                .dispatch_over(ctx.gpu, [width, blocks]);
+            }
+            Stage::Directional | Stage::Histogram(_) => {
+                let filter = ports.filter.ok_or("missing monochrome filter bindings")?;
+                let (indexes, weights) = self.prepared.table(filter.bins.is_none());
+                let rows = ctx.upload_declared(filter.rows, &indexes)?;
+                let coefficients = ctx.upload_declared(filter.coefficients, &weights)?;
+                let indexes = rows.binding().flatten();
+                let weights = coefficients.binding();
+                if let Some(bins) = filter.bins {
+                    let columns = p.area[2] - p.area[0];
+                    let mut bins = ctx.acquire(bins)?;
+                    shader::Histogram {
+                        input_pixels,
+                        neighbor_pixels: ctx.read(neighbors()?).binding(),
+                        params,
+                        output_pixels,
+                        indexes,
+                        weights,
+                        histogram_bins: bins.write(),
+                    }
+                    .dispatch_over(ctx.gpu, [columns, 1]);
+                } else {
+                    shader::Directional {
+                        input_pixels,
+                        params,
+                        output_pixels,
+                        indexes,
+                        weights,
+                    }
+                    .dispatch(ctx);
+                }
+            }
+        }
+        Ok(output)
+    }
 }

@@ -1,5 +1,6 @@
 //! Checks DP model sector metadata and version-based sector correction selection.
 use super::*;
+use crate::recipe::NodeParameters;
 
 #[test]
 fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
@@ -38,7 +39,9 @@ fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
             .get_mut("CAMERAID")
             .unwrap()
             .values[0] = f64::from(camera);
-        assert!(prepare(&metadata, "Standard").unwrap().key() == original.key());
+        assert!(
+            prepare(&metadata, "Standard").unwrap().parameter_key() == original.parameter_key()
+        );
     }
     metadata
         .calibration
@@ -46,7 +49,7 @@ fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {
         .get_mut("MultiAxisTable_Standard")
         .unwrap()
         .values[1] = 2.;
-    assert!(prepare(&metadata, "Standard").unwrap().key() != original.key());
+    assert!(prepare(&metadata, "Standard").unwrap().parameter_key() != original.parameter_key());
     metadata.calibration.processing_version = Some([4, 0, 0, 0]);
     assert!(prepare(&metadata, "Standard").is_err());
 }

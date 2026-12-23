@@ -82,6 +82,7 @@ Layout supplies viewport geometry. A photo-keyed UI owner retains each photograp
 
 | Concept | Meaning | Current source |
 | --- | --- | --- |
+| Port handle | A typed name for one input or output of a prepared node. A recipe supplies a graph connection and execution resolves the current buffer. | [In and Out](../../crates/foveonic/src/graph/contract.rs) |
 | Requested edits | The photographic settings the user has asked for, independent of whichever render last completed. | `App::settings`, multi-edit `Runtime`, sidecar `Session` currently synchronize these values. |
 | Browser selection | Photographs included in the viewport and targeted by browser/file actions. It is not bounded by the editing limit. | Browser and viewport selection integration. |
 | Editing targets | The viewport-selected photographs receiving editor changes. One target is individual editing. | Viewport selection and the photo runtime’s `editing_paths`. |

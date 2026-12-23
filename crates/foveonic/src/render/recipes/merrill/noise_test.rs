@@ -188,19 +188,19 @@ fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
             let mix = position(&photo, |op| {
                 matches!(
                     op,
-                    Operation::Monochrome {
+                    Operation::Monochrome(crate::nodes::monochrome::Pass {
                         stage: Stage::Mix,
                         ..
-                    }
+                    })
                 )
             });
             let histogram = position(&photo, |op| {
                 matches!(
                     op,
-                    Operation::Monochrome {
+                    Operation::Monochrome(crate::nodes::monochrome::Pass {
                         stage: Stage::Histogram(_),
                         ..
-                    }
+                    })
                 )
             });
             assert!(
@@ -230,16 +230,16 @@ fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
                     .graph
                     .nodes
                     .iter()
-                    .any(|n| matches!(n.operation, Operation::DirectionalBanding { .. })),
+                    .any(|n| matches!(n.operation, Operation::DirectionalBanding(_))),
                 directional
             );
             assert_eq!(
                 photo.graph.nodes.iter().any(|n| matches!(
                     n.operation,
-                    Operation::Monochrome {
+                    Operation::Monochrome(crate::nodes::monochrome::Pass {
                         stage: Stage::Column,
                         ..
-                    }
+                    })
                 )),
                 banding == Some(MerrillBandingMethod::Reference)
             );
@@ -302,13 +302,14 @@ fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
                 let index = position(recipe, |op| {
                     matches!(
                         op,
-                        Operation::Monochrome {
+                        Operation::Monochrome(crate::nodes::monochrome::Pass {
                             stage: Stage::Directional,
                             ..
-                        }
+                        })
                     )
                 });
-                let Operation::Monochrome { prepared, .. } = &recipe.graph.nodes[index].operation
+                let Operation::Monochrome(crate::nodes::monochrome::Pass { prepared, .. }) =
+                    &recipe.graph.nodes[index].operation
                 else {
                     unreachable!()
                 };
@@ -370,10 +371,10 @@ fn final_directional_banding(operation: &Operation) -> bool {
     use crate::nodes::color::directional_banding::{Axis, Band, Stage};
     matches!(
         operation,
-        Operation::DirectionalBanding {
+        Operation::DirectionalBanding(crate::nodes::color::directional_banding::Pass {
             stage: Stage::Correct(Band::Coarse, Axis::Rows),
             ..
-        }
+        })
     )
 }
 
@@ -391,7 +392,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
         let filter = position(&full, |op| matches!(op, Operation::Multiscale(_)));
         let calibration = position(&full, |op| matches!(op, Operation::Calibrate(_)));
         assert!(shield < filter && filter < calibration);
-        let source_node = position(&full, |op| matches!(op, Operation::Source));
+        let source_node = position(&full, |op| matches!(op, Operation::Source(_)));
         let original = full.graph.nodes[source_node].outputs[0];
         let black = position(&full, |op| matches!(op, Operation::Black(_)));
         let black = full.graph.nodes[black].outputs[0];
@@ -401,9 +402,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
             [full.graph.nodes[shield].outputs[0], original, black]
         );
         let repair = position(&full, |op| matches!(op, Operation::Repair(_)));
-        assert!(full.graph.outputs[full.graph.nodes[repair].outputs[0]]
-            .dependencies
-            .contains(&original));
+        assert!(full.graph.nodes[repair].inputs.contains(&original));
 
         let dng = super::dng_base::build(
             &engine,
@@ -436,8 +435,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
                 reduced.rendering = rendering;
                 let recipe = photographic(&engine, &source, &reduced);
                 let filter = position(&recipe, |op| matches!(op, Operation::Multiscale(_)));
-                let reduction =
-                    position(&recipe, |op| matches!(op, Operation::ReduceLayers { .. }));
+                let reduction = position(&recipe, |op| matches!(op, Operation::ReduceLayers(_)));
                 assert!(reduction < filter, "filter must follow sensor reduction");
                 assert_eq!(recipe.graph.nodes[filter].inputs.len(), 1);
                 let Operation::Multiscale(p) = &recipe.graph.nodes[filter].operation else {
@@ -501,7 +499,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             for &input in &node.inputs[..3] {
                 assert!(matches!(
                     reduced.graph.nodes[reduced.graph.outputs[input].producer].operation,
-                    Operation::ReduceLayers { .. }
+                    Operation::ReduceLayers(_)
                 ));
             }
             let Operation::RowGuard(prepared) = &node.operation else {
@@ -517,8 +515,10 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
                 full.graph.nodes[local].operation.key("banding")
                     != reduced.graph.nodes[bands].operation.key("banding")
             );
-            if let Operation::DirectionalBanding { prepared, .. } =
-                &reduced.graph.nodes[bands].operation
+            if let Operation::DirectionalBanding(crate::nodes::color::directional_banding::Pass {
+                prepared,
+                ..
+            }) = &reduced.graph.nodes[bands].operation
             {
                 assert_eq!(prepared.params().sampling[0], divisor);
             }
@@ -835,10 +835,8 @@ fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
         &mut Execution::default(),
     )
     .unwrap();
-    let index = position(&photo, |op| {
-        matches!(op, Operation::ShadowNeutralize { .. })
-    });
-    let other = position(&dng, |op| matches!(op, Operation::ShadowNeutralize { .. }));
+    let index = position(&photo, |op| matches!(op, Operation::ShadowNeutralize(_)));
+    let other = position(&dng, |op| matches!(op, Operation::ShadowNeutralize(_)));
     assert!(
         photo.graph.nodes[index].operation.key("shared")
             == dng.graph.nodes[other].operation.key("shared")

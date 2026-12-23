@@ -1,6 +1,7 @@
 //! Checks recorded channel-sharpen output, wrapped sums and defined storage boundaries.
 
 use super::*;
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 #[test]
 fn rejects_invalid_geometry_and_controls() {
@@ -34,8 +35,15 @@ fn channel_sharpen_keeps_wrapped_sum_output() {
             case["amount"].as_f64().unwrap() as f32,
         )
         .unwrap();
-        let output = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = check_allocation(
+            gpu.executor(),
+            "ColorSharpen",
+            &params,
+            extent,
+            &[(&input, extent)],
+            &[true],
+        );
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         outputs.push(actual.to_vec());
         assert!(actual

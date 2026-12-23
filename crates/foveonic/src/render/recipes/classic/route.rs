@@ -38,8 +38,13 @@ impl<'a> Route<'a> {
         }
     }
 
-    pub fn red_detail(&self) -> Result<bool> {
-        Ok(!self.monochrome && (self.scalar("RedSharpen", 0.)? as u32).wrapping_mul(2) != 0)
+    pub fn red_detail_strength(&self) -> Result<Option<std::num::NonZeroU32>> {
+        if self.monochrome {
+            return Ok(None);
+        }
+        // Stage 2 doubles the stored strength before the row callback's Q9 scaling.
+        let strength = (self.scalar("RedSharpen", 0.)? as u32).wrapping_mul(2);
+        Ok(std::num::NonZeroU32::new(strength))
     }
 
     pub fn highlights(&self) -> Result<bool> {
@@ -129,7 +134,7 @@ mod tests {
         settings.reconstruction = Some(Default::default());
         let route = Route::new(&metadata, &settings);
         // Earlier sensor stages remain selectable despite invalid later controls.
-        assert!(!route.red_detail().unwrap());
+        assert!(route.red_detail_strength().unwrap().is_none());
         assert!(!route.high_iso().unwrap());
         assert!(route.small_chroma().is_err());
         assert!(route.large_chroma().is_err());
@@ -163,14 +168,22 @@ mod tests {
         ] {
             let metadata = metadata(&[("RedSharpen", &[strength])]);
             assert_eq!(
-                Route::new(&metadata, &settings).red_detail().unwrap(),
+                Route::new(&metadata, &settings)
+                    .red_detail_strength()
+                    .unwrap()
+                    .is_some(),
                 enabled
             );
         }
         let malformed = metadata(&[("RedSharpen", &[1., 2.])]);
-        assert!(Route::new(&malformed, &settings).red_detail().is_err());
+        assert!(Route::new(&malformed, &settings)
+            .red_detail_strength()
+            .is_err());
         let mut monochrome = settings;
         monochrome.rendering = Rendering::Monochrome;
-        assert!(!Route::new(&malformed, &monochrome).red_detail().unwrap());
+        assert!(Route::new(&malformed, &monochrome)
+            .red_detail_strength()
+            .unwrap()
+            .is_none());
     }
 }

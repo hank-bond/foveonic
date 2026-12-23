@@ -9,13 +9,12 @@ const VERTICAL_BRIGHTNESS_RATIO: f32 = 0.45;
 const HORIZONTAL_DOMINANCE_RATIO: f32 = 0.5;
 const HORIZONTAL_BRIGHTNESS_RATIO: f32 = 0.1;
 const PATCH_SEARCH_RADIUS: i32 = 10;
-@group(0) @binding(0) var<storage, read> source: array<f32>;
 @group(0) @binding(1) var<storage, read> defects: array<u32>;
 @group(0) @binding(2) var<uniform> p: Params;
 @group(0) @binding(3) var<storage, read> gains: array<f32>;
 @group(0) @binding(4) var<storage, read_write> output: array<f32>;
 fn at(point: vec2<i32>) -> f32 {
-    return source[u32(point.y) * p.shape.x + u32(point.x)];
+    return output[u32(point.y) * p.shape.x + u32(point.x)];
 }
 // Positions hold state 1, so each read is exactly 0 or 1 and the reads can be
 // summed. The grid border keeps every read inside its row (fppd.rs).
@@ -94,21 +93,25 @@ fn pair(center: vec2<i32>, gain: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(clamp(chosen.x, min(b, min(d, f)), max(0.0, max(b, max(d, f)))), clamp(chosen.y, min(g, min(i, k)), max(0.0, max(g, max(i, k)))));
 }
 @compute @workgroup_size(8, 8)
-fn fppd(@builtin(global_invocation_id) id: vec3<u32>) {
+fn color(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= p.count.x || id.y >= p.count.y {
         return;
     }
     let point = p.grid.xy+id.xy*p.grid.zw;
     let position = point.y*p.shape.x+point.x;
-    if p.shape.z == 0u {
-        let channels = select(3u, 2u, p.shape.w != 0u);
-        for(var channel = 0u;channel<channels;channel++) {
-            output[position*3u+channel] = precise_multiply(source[position*3u+channel], gains[channel*p.count.x+id.x]);
-        }
+    let channels = select(3u, 2u, p.shape.w != 0u);
+    for(var channel = 0u;channel<channels;channel++) {
+        output[position*3u+channel] = precise_multiply(output[position*3u+channel], gains[channel*p.count.x+id.x]);
     }
-    else {
-        let values = pair(vec2<i32>(point), vec2<f32>(gains[id.x], gains[p.count.x+id.x]));
-        output[position] = values.x;
-        output[position+p.shape.x] = values.y;
+}
+@compute @workgroup_size(8, 8)
+fn mono(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.count.x || id.y >= p.count.y {
+        return;
     }
+    let point = p.grid.xy+id.xy*p.grid.zw;
+    let position = point.y*p.shape.x+point.x;
+    let values = pair(vec2<i32>(point), vec2<f32>(gains[id.x], gains[p.count.x+id.x]));
+    output[position] = values.x;
+    output[position+p.shape.x] = values.y;
 }

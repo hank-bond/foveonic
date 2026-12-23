@@ -122,4 +122,4 @@ The enlargement slice passed four targeted GUI policy tests, all 185 Python prof
 
 ## Deferred work
 
-The remaining release-workflow baseline linkage belongs to [performance diagnostics](../performance-diagnostics.md). The data-structure/peak-memory pass and successful-admission retention policy belong to [cache workflow measurements](./cache-workflow-measurements.md). Current-build regional versus Whole latency averages remain unmeasured and belong to [sectional rendering](../sectional-rendering.md). These are separate follow-up units rather than unfinished implementation in this finishing pass.
+The remaining release-workflow baseline linkage belongs to [performance diagnostics](./performance-diagnostics.md). The data-structure/peak-memory pass and successful-admission retention policy belong to [cache workflow measurements](./cache-workflow-measurements.md). Current-build regional versus Whole latency averages remain unmeasured and belong to [sectional rendering](./sectional-rendering.md). These are separate follow-up units rather than unfinished implementation in this finishing pass.

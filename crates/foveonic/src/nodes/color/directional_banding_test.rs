@@ -7,7 +7,7 @@ fn parameters() -> Parameters {
         source: [128, 96, 1, 1],
         tile: [256, 224, 64, 11],
         area: [0, 0, 128, 96],
-        filter: [0.08, 1., 0.6, 0.92],
+        filtering: [0.08, 1., 0.6, 0.92],
         edge: [1., 10., 5., 100.],
         weights: [1. / 3.; 4],
         model: [[100., 100., 100., 0.], [0.; 4], [0.; 4]],
@@ -152,30 +152,56 @@ fn band_measurements_keep_fine_and_coarse_independent_of_strength() {
     );
 }
 
-fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let mut tiles = apply_stage(gpu, input, None, prepared, Stage::Tiles, profile)?;
+#[test]
+fn measured_bands_declare_the_offset_grid_even_when_inactive() {
+    use crate::graph::{contract::test_outputs, RenderNode};
+    let p = parameters();
+    let mut controls = controls();
+    controls.columns.bands[1].strength = 1.;
+    controls.rows.bands[1].strength = 0.;
+    let prepared = std::sync::Arc::new(Prepared::new(p, [4, 4, 124, 92], controls).unwrap());
+    for (band, axis, grid) in [
+        (Band::Fine, Axis::Columns, [256, 5]),
+        (Band::Fine, Axis::Rows, [224, 6]),
+        (Band::Coarse, Axis::Columns, [256, 7]),
+        (Band::Coarse, Axis::Rows, [1, 1]),
+    ] {
+        let node = Pass {
+            stage: Stage::Measure(band, axis),
+            prepared: prepared.clone(),
+        };
+        let port = &node.ports().outputs[0];
+        assert_eq!(port.geometry.resolve(p.atlas_extent()), grid);
+        let bytes = port.data.byte_len(grid).unwrap();
+        let outputs = test_outputs(&node, p.atlas_extent());
+        let scratch = node
+            .declared_scratch_bytes(p.atlas_extent(), &[true], &outputs)
+            .unwrap();
+        assert_eq!(bytes, u64::from(grid[0]) * u64::from(grid[1]) * 12);
+        if grid == [1, 1] {
+            assert_eq!(scratch, 0)
+        } else {
+            assert!(scratch >= p.atlas_pixels() * 12)
+        }
+    }
+}
+
+fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
+    let mut tiles = apply_stage(gpu, input, None, prepared, Stage::Tiles)?;
     for band in [Band::Fine, Band::Coarse] {
         for axis in [Axis::Columns, Axis::Rows] {
-            let estimates = apply_stage(
-                gpu,
-                &tiles,
-                None,
-                prepared,
-                Stage::Measure(band, axis),
-                profile,
-            )?;
+            let estimates = apply_stage(gpu, &tiles, None, prepared, Stage::Measure(band, axis))?;
+            let grid = prepared.estimate_extent(band, axis);
+            assert_eq!(
+                crate::graph::DataType::BandEstimates.byte_len(grid),
+                Some(estimates.size())
+            );
             tiles = apply_stage(
                 gpu,
                 &tiles,
                 Some(&estimates),
                 prepared,
                 Stage::Correct(band, axis),
-                profile,
             )?;
         }
     }
@@ -283,25 +309,25 @@ fn inactive_bands_preserve_source_and_directional_passes_reduce_matching_noise()
         })
         .collect();
     let input = gpu.upload("Directional synthetic sensor", &source).unwrap();
-    let raw =
-        super::super::reconstruction::raw_tiles(&gpu, &input, p, &mut Profile::default()).unwrap();
-    let raw = read(&gpu, &raw);
+    let mut copies = vec![];
+    let ctx = &mut crate::graph::contract::Run::kernel(&gpu, p.atlas_extent(), &mut copies);
+    let raw = super::super::reconstruction::raw_tiles(
+        ctx,
+        crate::graph::contract::ReadBinding::new(&input),
+        p,
+    )
+    .unwrap();
+    let raw = read(&gpu, raw.buffer());
     let mut off = controls();
     for axis in [&mut off.rows, &mut off.columns] {
         for band in &mut axis.bands {
             band.strength = 0.;
         }
     }
-    let output = apply(
-        &gpu,
-        &input,
-        &Prepared::new(p, area, off).unwrap(),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let output = apply(&gpu, &input, &Prepared::new(p, area, off).unwrap()).unwrap();
     assert_eq!(raw, read(&gpu, &output));
     let prepared = Prepared::new(p, area, controls()).unwrap();
-    let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+    let output = apply(&gpu, &input, &prepared).unwrap();
     let actual = read(&gpu, &output);
     let expected = reference_fine_axis(&reference_fine_axis(&raw, p, 0), p, 1);
     let maximum = actual
@@ -359,7 +385,7 @@ fn reduced_bands_preserve_flat_fields_at_small_and_padded_extents() {
         assert_eq!(uniform.pool_radius, 640_u32.div_ceil(divisor));
         let source = vec![100_f32; grid.extent[0] as usize * grid.extent[1] as usize * 3];
         let input = gpu.upload("Reduced flat layers", &source).unwrap();
-        let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+        let output = apply(&gpu, &input, &prepared).unwrap();
         assert!(
             read(&gpu, &output)
                 .iter()
@@ -401,13 +427,7 @@ fn added_bands_exclude_shields_and_strength_scales_the_same_estimate() {
         controls.columns.bands[1].strength = strength;
         read(
             &gpu,
-            &apply(
-                &gpu,
-                &input,
-                &Prepared::new(p, area, controls).unwrap(),
-                &mut Profile::default(),
-            )
-            .unwrap(),
+            &apply(&gpu, &input, &Prepared::new(p, area, controls).unwrap()).unwrap(),
         )
     };
     let ordinary = source(0.);
@@ -464,13 +484,7 @@ fn row_and_column_estimators_transpose_without_blending_a_real_edge() {
     let input = gpu.upload("Real edge and column bands", &source).unwrap();
     let actual = read(
         &gpu,
-        &apply(
-            &gpu,
-            &input,
-            &Prepared::new(p, area, columns).unwrap(),
-            &mut Profile::default(),
-        )
-        .unwrap(),
+        &apply(&gpu, &input, &Prepared::new(p, area, columns).unwrap()).unwrap(),
     );
     let mut transposed = p;
     transposed.source = [96, 128, 1, 1];
@@ -502,7 +516,6 @@ fn row_and_column_estimators_transpose_without_blending_a_real_edge() {
             &gpu,
             &input,
             &Prepared::new(transposed, [4, 4, 92, 124], rows).unwrap(),
-            &mut Profile::default(),
         )
         .unwrap(),
     );
@@ -553,28 +566,23 @@ fn compact_regions_retain_native_tile_phase_and_reflection() {
         })
         .collect();
     let input = gpu.upload("Regional native tile fixture", &source).unwrap();
-    let full_tiles = apply(
-        &gpu,
-        &input,
-        &Prepared::new(p, area, controls).unwrap(),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let full_tiles = apply(&gpu, &input, &Prepared::new(p, area, controls).unwrap()).unwrap();
     let full = read(&gpu, &full_tiles);
     let compact = p.for_region([144, 112, 240, 176]).unwrap();
     assert_eq!(compact.window, [1, 1, 1, 1]);
-    let region = read(
-        &gpu,
-        &apply_stage(
-            &gpu,
-            &full_tiles,
-            None,
-            &Prepared::new(compact, area, controls).unwrap(),
-            Stage::Window,
-            &mut Profile::default(),
-        )
-        .unwrap(),
+    let node = Pass {
+        stage: Stage::Window,
+        prepared: std::sync::Arc::new(Prepared::new(compact, area, controls).unwrap()),
+    };
+    let (region, _) = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "DirectionalBanding",
+        &node,
+        p.atlas_extent(),
+        &[(&full_tiles, p.atlas_extent())],
+        &[true],
     );
+    let region = read(&gpu, region.buffer());
     let tile_floats = (p.tile[0] * p.tile[1] * 3) as usize;
     assert_eq!(&full[3 * tile_floats..4 * tile_floats], region);
 }
@@ -604,13 +612,7 @@ fn negative_layers_vary_continuously_near_zero_with_added_bands() {
         }
         read(
             &gpu,
-            &apply(
-                &gpu,
-                &input,
-                &Prepared::new(p, area, controls).unwrap(),
-                &mut Profile::default(),
-            )
-            .unwrap(),
+            &apply(&gpu, &input, &Prepared::new(p, area, controls).unwrap()).unwrap(),
         )
     };
     let raw = render(0., 0.);
@@ -663,7 +665,6 @@ fn fine_extra_strength_scales_bands_without_amplifying_clipping() {
                 &gpu,
                 &input,
                 &Prepared::new(p, [4, 4, 124, 92], controls).unwrap(),
-                &mut Profile::default(),
             )
             .unwrap(),
         )
@@ -707,4 +708,96 @@ fn fine_extra_strength_scales_bands_without_amplifying_clipping() {
         }
     }
     assert!(changed, "the fixture must exercise a nonzero band estimate");
+}
+
+#[test]
+fn inactive_band_reports_tile_alias_to_planner() {
+    use crate::graph::{contract::RewriteSlots, Operation};
+    let prepared =
+        std::sync::Arc::new(Prepared::new(parameters(), [4, 4, 124, 92], controls()).unwrap());
+    for axis in [Axis::Columns, Axis::Rows] {
+        let stage = Stage::Correct(Band::Coarse, axis);
+        assert_eq!(prepared.uniform(axis.index(), Band::Coarse).strength, 0.);
+        let op = Operation::DirectionalBanding(Pass {
+            stage,
+            prepared: prepared.clone(),
+        });
+        assert_eq!(
+            op.storage_alias(),
+            Some(RewriteSlots {
+                input: 0,
+                output: 0
+            })
+        );
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn directional_allocations_cover_each_stage_and_projection_request() {
+    use crate::graph::contract::check_allocation;
+
+    let gpu = Context::test();
+    let p = parameters();
+    let atlas = p.atlas_extent();
+    let sensor = gpu.upload("Sensor", &vec![100_f32; 128 * 96 * 3]).unwrap();
+    for strength in [0., 1.] {
+        let mut c = controls();
+        c.rows.bands[1].strength = strength;
+        let prepared = std::sync::Arc::new(Prepared::new(p, [4, 4, 124, 92], c).unwrap());
+        let pass = |stage| Pass {
+            stage,
+            prepared: prepared.clone(),
+        };
+        let check = |stage, inputs: &[(&ReadGuard, [u32; 2])], required: &[bool]| {
+            check_allocation(
+                gpu.executor(),
+                "DirectionalBanding",
+                &pass(stage),
+                inputs[0].1,
+                inputs,
+                required,
+            )
+        };
+        let (tiles, _) = check(Stage::Tiles, &[(&sensor, p.input_extent())], &[true]);
+        for kind in [Band::Fine, Band::Coarse] {
+            let (estimates, _) = check(
+                Stage::Measure(kind, Axis::Rows),
+                &[(tiles.buffer(), atlas)],
+                &[true],
+            );
+            let grid = prepared.estimate_extent(kind, Axis::Rows);
+            let inputs = [(tiles.buffer(), atlas), (estimates.buffer(), grid)];
+            let correct = Stage::Correct(kind, Axis::Rows);
+            if kind == Band::Fine {
+                check(correct, &inputs, &[true]);
+            } else {
+                let (_, projection) = check(correct, &inputs, &[false, true]);
+                if strength == 0. {
+                    let before = gpu.executor().activity();
+                    let forwarded = apply_stage(
+                        &gpu,
+                        tiles.buffer(),
+                        Some(estimates.buffer()),
+                        &prepared,
+                        correct,
+                    )
+                    .unwrap();
+                    let work = gpu.executor().activity().since(before);
+                    assert!(forwarded.shares_storage(tiles.buffer()));
+                    assert_eq!(
+                        work.storage_bytes + work.upload_bytes + work.uniform_bytes,
+                        0
+                    );
+                } else {
+                    check(correct, &inputs, &[true, false]);
+                    let (_, joint) = check(correct, &inputs, &[true, true]);
+                    assert_eq!(
+                        read(&gpu, projection.unwrap().buffer()),
+                        read(&gpu, joint.unwrap().buffer())
+                    );
+                }
+            }
+        }
+    }
 }

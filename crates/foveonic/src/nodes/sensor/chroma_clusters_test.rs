@@ -1,11 +1,42 @@
 //! Checks metadata-derived cluster support and ordered template matching.
 use super::*;
+use crate::{
+    gpu::Context,
+    graph::contract::{check_allocation, test_outputs},
+};
+use std::sync::Arc;
+
 #[test]
-fn empty_catalogue_is_valid() {
-    assert!(Prepared::new([64, 64], vec![], 0, 25)
-        .unwrap()
-        .regions
-        .is_empty());
+fn empty_catalogue_requires_no_scratch() {
+    let extent = [64, 64];
+    let repair = Arc::new(Prepared::new(extent, vec![], 0, 25).unwrap());
+    assert!(repair.regions.is_empty());
+    let outputs = test_outputs(&repair, extent);
+    assert_eq!(
+        repair.declared_scratch_bytes(extent, &[true], &outputs),
+        Some(0)
+    );
+}
+
+#[test]
+fn empty_cluster_has_no_work_even_beside_an_active_region() {
+    let cluster = |points| Cluster {
+        severity: 0,
+        extent: [2, 2],
+        origin: [20, 20],
+        margin: 5,
+        points,
+    };
+    let empty = Prepared::new([64, 64], vec![cluster(vec![])], 0, 5).unwrap();
+    assert!(empty.is_identity());
+    let mixed = Prepared::new(
+        [64, 64],
+        vec![cluster(vec![]), cluster(vec![[0, 0, 7]])],
+        0,
+        5,
+    )
+    .unwrap();
+    assert_eq!(*mixed.batches, [[0, 1]]);
 }
 
 fn independent_and_overlapping_regions() -> Prepared {
@@ -52,9 +83,57 @@ fn parallel_cluster_regions_match_serial_order_exactly() {
         .collect();
     let gpu = Context::test();
     let input = gpu.upload("Cluster dependency input", &values).unwrap();
-    let run = |prepared: &Prepared| {
-        let output = apply(&gpu, input.clone(), prepared, &mut Default::default()).unwrap();
-        gpu.readback(&output).unwrap()
+    let run = |prepared: Prepared| {
+        let before = gpu.executor().activity();
+        let output = check_allocation(
+            gpu.executor(),
+            "ChromaClusters",
+            &Arc::new(prepared),
+            [64, 64],
+            &[(&input, [64, 64])],
+            &[true],
+        );
+        assert_eq!(
+            gpu.executor().activity().since(before).device_copy_bytes,
+            input.size()
+        );
+        gpu.readback(output.buffer()).unwrap()
     };
-    assert_eq!(run(&parallel), run(&serial));
+    let result = run(parallel);
+    assert_eq!(result, run(serial));
+    let original = bytemuck::cast_slice::<_, u8>(&values);
+    assert!(result != original);
+    assert!(gpu.readback(&input).unwrap() == original);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn cluster_without_a_valid_candidate_uses_the_kernel_fallback() {
+    let cluster = Cluster {
+        severity: 0,
+        extent: [1, 1],
+        origin: [3, 3],
+        margin: 5,
+        points: vec![[0, 0, 7]],
+    };
+    let extent = [5, 5];
+    let prepared = Prepared::new(extent, vec![cluster], 0, 5).unwrap();
+    assert_eq!(prepared.regions[0].ranges[3], 0);
+    let gpu = Context::test();
+    let mut pixels = [1_f32; 5 * 5 * 3];
+    let input = gpu.upload("Cluster with no template", &pixels).unwrap();
+    let output = check_allocation(
+        gpu.executor(),
+        "ChromaClusters",
+        &Arc::new(prepared),
+        extent,
+        &[(&input, extent)],
+        &[true],
+    );
+    let target = (5 + 1) * 3;
+    pixels[target..target + 3].fill(0.);
+    assert_eq!(
+        gpu.readback(output.buffer()).unwrap(),
+        bytemuck::cast_slice::<_, u8>(&pixels)
+    );
 }

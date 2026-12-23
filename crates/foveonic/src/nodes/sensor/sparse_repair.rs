@@ -1,19 +1,28 @@
 //! Repairs sparse RGB defects with optional four-phase blue ghost and pattern passes.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In,
+            InitialContents::{Unspecified, Zeroed},
+            Out, PreparedNode, Run, Scratch, Sensor, Slot, TableSlot, Transform, UniformSlot,
+        },
+        SupportRule::Global,
+        Window::Whole,
     },
-    profile::Profile,
-    recipe::{Key, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::sparse_repair);
+}
 
 // The sampling grid, GRID in sparse_repair.wgsl.
 const GRID_X: u32 = 16;
 const GRID_Y: u32 = 4;
-pub(crate) const WORKGROUP: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -87,12 +96,13 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
+    fn mask_extent(&self) -> [u32; 2] {
+        [self.params.offsets[3], self.extent()[1].div_ceil(GRID_Y)]
+    }
     /// Select the native LOW three-component input model. Omitting a HIGH
     /// blue output must not change its six-component repair features.
     pub(crate) fn with_rgb_only(mut self) -> Self {
         self.params.controls[3] = 1.;
-        // No snapshots, median or density; the binding still needs one value.
-        self.scratch_words = 1;
         self
     }
     pub(crate) fn rgb_only(&self) -> bool {
@@ -102,15 +112,37 @@ impl Prepared {
         let factor = if self.rgb_only() { 1 } else { 2 };
         self.extent().map(|v| v * factor)
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).join(self.lut.key())
+}
+
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.params);
+        visitor.shared(&self.lut);
     }
 }
 
-pub(crate) struct Output {
-    pub(crate) rgb: ReadGuard,
-    /// Present only when requested.
-    pub(crate) blue: Option<ReadGuard>,
+pub(crate) struct Ports {
+    pub source: In<Self, Sensor>,
+    pub rgb: Out<Self, Sensor>,
+    pub blue: Transform<Self, CorrectedSensorBlue>,
+    work: Option<Work>,
+}
+
+struct Work {
+    unused_blue: Option<Slot<Ports, f32>>,
+    defects: Slot<Ports, [u32; 2]>,
+    eligible: Slot<Ports, u32>,
+    scratch: Slot<Ports, f32>,
+    lut: Option<TableSlot<Ports, f32>>,
+    phases: arrayvec::ArrayVec<(Phase, UniformSlot<Ports, Params>), { PHASES.len() }>,
+}
+
+enum Blue {
+    ThreeComponent {
+        unused: Scratch<f32>,
+        forwarded: Option<Image<CorrectedSensorBlue>>,
+    },
+    FourPhase(Image<CorrectedSensorBlue>),
 }
 
 #[derive(Clone, Copy)]
@@ -129,117 +161,167 @@ enum Phase {
     SmoothResidual,
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    rgb: &ReadGuard,
-    blue: &ReadGuard,
-    prepared: &Prepared,
-    blue_requested: bool,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [width, height] = prepared.extent();
-    let n = u64::from(width) * u64::from(height);
-    let [bw, bh] = prepared.blue_extent();
-    if rgb.size() != n * 12 || blue.size() != u64::from(bw) * u64::from(bh) * 4 {
-        return Err("sparse repair inputs do not match their extents".into());
+const PHASES: &[Phase] = &[
+    Phase::Initialize,
+    Phase::HotPixels,
+    Phase::AugmentMask,
+    Phase::CountEligible,
+    Phase::Interpolation,
+    Phase::SnapshotForClamp,
+    Phase::DirectionalClamp,
+    Phase::Density,
+    Phase::SnapshotForPattern,
+    Phase::PatternCorrection,
+    Phase::MedianGuide,
+    Phase::SmoothResidual,
+];
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = (Option<Image<Sensor>>, Option<Image<CorrectedSensorBlue>>);
+    fn node_label(&self) -> &'static str {
+        "repair sparse highlight samples"
     }
-    let mut output_rgb = gpu.storage("Sparse repaired RGB", n * 12)?;
-    let blue_bytes = if prepared.rgb_only() { 4 } else { n * 16 };
-    let mut output_blue = gpu.storage("Sparse repaired blue", blue_bytes)?;
-    let complete_blue = !prepared.rgb_only() && blue_requested;
-    // RGB needs every phase up to the clamp; the rest only finish blue.
-    let last_phase = if complete_blue {
-        Phase::SmoothResidual
-    } else {
-        Phase::DirectionalClamp
-    };
-    // Hot-pixel and mask words for each cell of the 16 x 4 sampling grid, the
-    // only pixels repair flags.
-    const WORDS_PER_CELL: u64 = 2;
-    let columns = prepared.params.offsets[3];
-    let rows = height.div_ceil(GRID_Y);
-    let grid_cells = u64::from(columns) * u64::from(rows);
-    let mut defects = gpu.storage(
-        "Sparse defect mask",
-        grid_cells * WORDS_PER_CELL * size_of::<u32>() as u64,
-    )?;
-    let mut scratch = gpu.storage(
-        "Sparse repair phase snapshots and density",
-        if !prepared.rgb_only() && !blue_requested {
-            // The first four phase snapshots are the complete RGB dependency.
-            // Density and the median guide are later.
-            n * 4 * 4 + 4
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let geometry = Fixed(self.blue_extent());
+        let source = b.input(Sensor, Global, Whole);
+        let rgb = b.output("hlp-repair.rgb", Sensor, Inherited);
+        let blue = if self.rgb_only() {
+            Transform::Pass(b.rewrite(
+                "hlp-repair.blue",
+                CorrectedSensorBlue,
+                geometry,
+                Global,
+                Whole,
+            ))
         } else {
-            u64::from(prepared.scratch_words) * 4 + 4
-        },
-    )?;
-    // The response table is read only by blue pattern correction. Earlier
-    // phases still require a binding, which can borrow an existing read input.
-    let lut = if complete_blue {
-        gpu.upload("Ghost pattern response", &prepared.lut)?
-    } else {
-        rgb.clone()
-    };
-    // The sparse grid separates interpolation stores from neighboring reads.
-    // Density reconstructs the ordered mask bits from the mask, which nothing
-    // changes after it is filled.
-    let phases = [
-        Phase::Initialize,
-        Phase::HotPixels,
-        Phase::AugmentMask,
-        Phase::CountEligible,
-        Phase::Interpolation,
-        Phase::SnapshotForClamp,
-        Phase::DirectionalClamp,
-        Phase::Density,
-        Phase::SnapshotForPattern,
-        Phase::PatternCorrection,
-        Phase::MedianGuide,
-        Phase::SmoothResidual,
-    ];
-    let count = last_phase as usize + 1;
-    let mut trace = gpu.trace(profile.mode.gpu(), count as u32);
-    for phase in phases.into_iter().take(count) {
-        let (extent, sparse) = match phase {
-            Phase::HotPixels
-            | Phase::AugmentMask
-            | Phase::CountEligible
-            | Phase::Interpolation
-            | Phase::DirectionalClamp => ([columns, rows], true),
-            Phase::Density => ([columns, height], false),
-            _ => ([width, height], false),
+            Transform::Compute {
+                input: b.input_grid(CorrectedSensorBlue, geometry, Global, Whole),
+                output: b.output("hlp-repair.blue", CorrectedSensorBlue, geometry),
+            }
         };
-        let mut params = prepared.params;
-        params.shape[2] = phase as u32;
-        params.offsets[2] = u32::from(sparse);
-        let uniform = gpu.uniform(&params)?;
-        gpu.dispatch(
-            Kernel::SparseRepair,
-            &mut [
-                (0, Read(rgb)),
-                (1, Read(blue)),
-                (2, Read(&uniform)),
-                (3, Write(output_rgb.write())),
-                (4, Write(output_blue.write())),
-                (5, Write(defects.write())),
-                (6, Write(scratch.write())),
-                (7, Read(&lut)),
-            ],
-            extent.map(|v| v.div_ceil(WORKGROUP)),
-            &mut trace,
-        );
+        let complete_blue = !self.rgb_only() && b.needed(blue.output());
+        let work = (b.needed(&rgb) || complete_blue).then(|| {
+            b.always_written(&rgb);
+            let (unused_blue, words) = match &blue {
+                // The three-component algorithm never reads either binding.
+                Transform::Pass(_) => (
+                    Some(b.plane("Unused blue binding", Unspecified, Fixed([1, 1]))),
+                    1,
+                ),
+                Transform::Compute { output, .. } => {
+                    b.always_written(output);
+                    // RGB-only demand still needs all four phase snapshots for the clamp.
+                    let words = if complete_blue {
+                        self.scratch_words
+                    } else {
+                        self.params.offsets[0] * 4
+                    };
+                    (None, words)
+                }
+            };
+            let phases = if complete_blue {
+                PHASES
+            } else {
+                &PHASES[..=Phase::DirectionalClamp as usize]
+            };
+            Work {
+                unused_blue,
+                defects: b.plane("Sparse defect mask", Unspecified, Fixed(self.mask_extent())),
+                eligible: b.plane("Sparse eligible count", Unspecified, Fixed([1, 1])),
+                scratch: b.plane(
+                    "Sparse repair phase snapshots and density",
+                    Zeroed,
+                    Fixed([words, 1]),
+                ),
+                lut: complete_blue.then(|| b.table_slot("Ghost pattern response", self.lut.len())),
+                phases: phases.iter().map(|&phase| (phase, b.uniform())).collect(),
+            }
+        });
+        Ports {
+            source,
+            rgb,
+            blue,
+            work,
+        }
     }
-    gpu.finish_trace(&trace, profile)?;
-    Ok(Output {
-        rgb: output_rgb,
-        blue: if !blue_requested {
-            None
-        } else if prepared.rgb_only() {
-            Some(blue.clone())
-        } else {
-            Some(output_blue)
-        },
-    })
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let rgb_needed = ctx.needed(&ports.rgb);
+        let blue_needed = ctx.needed(ports.blue.output());
+        let Some(work) = ports.work else {
+            let forwarded = match ports.blue {
+                Transform::Pass(pair) if blue_needed => Some(ctx.forward(pair)?),
+                _ => None,
+            };
+            return Ok((None, forwarded));
+        };
+        let rgb = ctx.read(ports.source).binding();
+        let (blue, mut blue_output) = match ports.blue {
+            Transform::Pass(pair) => (
+                rgb,
+                Blue::ThreeComponent {
+                    unused: ctx.acquire(work.unused_blue.expect("three-component binding"))?,
+                    forwarded: blue_needed.then(|| ctx.forward(pair)).transpose()?,
+                },
+            ),
+            Transform::Compute { input, output } => (
+                ctx.read(input).binding(),
+                Blue::FourPhase(ctx.output(output)?),
+            ),
+        };
+        let mut output_rgb = ctx.output(ports.rgb)?;
+        let [width, height] = self.extent();
+        let [columns, rows] = self.mask_extent();
+        let mut defects = ctx.acquire(work.defects)?.flatten();
+        let mut eligible = ctx.acquire(work.eligible)?;
+        let mut scratch = ctx.acquire(work.scratch)?;
+        let lut = work
+            .lut
+            .map(|slot| ctx.upload_declared(slot, &self.lut))
+            .transpose()?;
+        let response = lut.as_ref().map_or(rgb, |table| table.binding());
+        // The sparse grid separates interpolation stores from neighboring reads.
+        // Density reconstructs the ordered mask bits from the mask, which nothing
+        // changes after it is filled.
+        for (phase, slot) in work.phases {
+            let (extent, sparse) = match phase {
+                Phase::HotPixels
+                | Phase::AugmentMask
+                | Phase::CountEligible
+                | Phase::Interpolation
+                | Phase::DirectionalClamp => ([columns, rows], true),
+                Phase::Density => ([columns, height], false),
+                _ => ([width, height], false),
+            };
+            let mut params = self.params;
+            params.shape[2] = phase as u32;
+            params.offsets[2] = u32::from(sparse);
+            shader::SparseRepair {
+                input_rgb: rgb,
+                input_blue: blue,
+                params: &ctx.upload_uniform(slot, &params)?,
+                rgb: output_rgb.binding(),
+                blue: match &mut blue_output {
+                    Blue::FourPhase(output) => output.binding(),
+                    Blue::ThreeComponent { unused, .. } => unused.write(),
+                },
+                defects: defects.write(),
+                scratch: scratch.write(),
+                response,
+                eligible: eligible.write(),
+            }
+            .dispatch_over(ctx.gpu, extent);
+        }
+        Ok((
+            rgb_needed.then_some(output_rgb),
+            match blue_output {
+                Blue::FourPhase(output) => blue_needed.then_some(output),
+                Blue::ThreeComponent { forwarded, .. } => forwarded,
+            },
+        ))
+    }
 }
 
 #[cfg(test)]

@@ -25,6 +25,7 @@ Keep tiled sample meanings and side-output dependencies explicit. Noise controls
 - **[highlight_stream.rs](./highlight_stream.rs)** Executes delayed five-row highlight neutralization with explicit threshold controls.
 - **[histogram_bilateral.rs](./histogram_bilateral.rs)** Filters a scalar code plane with quantized range weights and an adaptive residual blend.
 - **[log_reconstruction.rs](./log_reconstruction.rs)** Reconstructs signed RGB from guided log residuals with caller-selected filtering controls.
+- **[matrix.rs](./matrix.rs)** Converts a rectangle of calibrated layers to linear RGB.
 - **[mod.rs](./mod.rs)** Owns color noise preparation, reconstruction, and camera color conditioning.
 - **[neighborhood_decorrelate.rs](./neighborhood_decorrelate.rs)** Decorrelates RGB noise through ordered neighborhood updates with supplied variance and weight tables.
 - **[noise.rs](./noise.rs)** Prepares the fixed Merrill noise base, column conditioning, and camera-derived processing couplings.
@@ -40,6 +41,7 @@ Keep tiled sample meanings and side-output dependencies explicit. Noise controls
 - **[rgb_prefilter.rs](./rgb_prefilter.rs)** Composes white balance, UV classification and fixed-radius range filtering in camera RGB codes.
 - **[scalar_bilateral.rs](./scalar_bilateral.rs)** Filters scalar codes with continuous noise variance and a quantized range table before adaptive blending.
 - **[sector_color.rs](./sector_color.rs)** Applies prepared chroma-sector matrices without selecting a camera or color mode.
+- **[shaders.rs](./shaders.rs)** Assembles the color shaders and their shared WGSL for kernel discovery.
 - **[spatial_color_gain.rs](./spatial_color_gain.rs)** Multiplies red and blue by prepared spatial gains while preserving green.
 - **[texture.rs](./texture.rs)** Restores independently cleaned brightness and chroma in sensor tiles before color conversion.
 - **[two_scale_noise.rs](./two_scale_noise.rs)** Combines full/half-resolution RGB filtering with brightness protection or edge-guided residual blending.

@@ -1,4 +1,4 @@
-"""Check bevel lighting, preserved foreground geometry, and explicitly glass-free Composer settings."""
+"""Check the layered italic f, both palettes and native Composer settings."""
 
 import importlib.util
 import json
@@ -26,19 +26,6 @@ class IconTests(unittest.TestCase):
             self.assertEqual(command[command.index("--rendition") + 1], rendition)
             self.assertEqual(command[command.index("--output-file") + 1], str(ASSETS / f"startup-{appearance}.png"))
             self.assertEqual(command[command.index("--scale") + 1], "2")
-
-    def test_bevel_is_inward_and_follows_upper_left_light(self):
-        square = [(0., 0.), (10., 0.), (10., 10.), (0., 10.)]
-        faces = ICON.bevel_faces(square, 1.)
-        self.assertEqual(faces[0][0], [(0., 0.), (10., 0.), (9., 1.), (1., 1.)])
-        self.assertGreater(sum(faces[0][1]), sum(faces[2][1]))
-        self.assertGreater(sum(faces[3][1]), sum(faces[1][1]))
-        light_faces = ICON.bevel_faces(square, 1., dark=True)
-        self.assertEqual([p for p, _ in faces], [p for p, _ in light_faces])
-        self.assertGreater(sum(light_faces[0][1]), sum(light_faces[2][1]))
-        self.assertGreater(sum(light_faces[3][1]), sum(light_faces[1][1]))
-        with self.assertRaises(ValueError):
-            ICON.bevel_faces(list(reversed(square)))
 
     def test_native_document_disables_glass_without_muting_source_colors(self):
         document = json.loads((ASSETS / "Foveonic.icon/icon.json").read_text())
@@ -73,39 +60,34 @@ class IconTests(unittest.TestCase):
         for variant in layer["image-name-specializations"]:
             self.assertTrue((ASSETS / "Foveonic.icon/Assets" / variant["value"]).is_file())
 
-    def test_dark_foreground_preserves_colors_geometry_and_default_files(self):
+    def test_composer_artwork_matches_the_editable_logo(self):
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)
             shutil.copyfile(ASSETS / "logo.svg", assets / "logo.svg")
-            ICON.foreground(assets)
-            original = (assets / "Foveonic.icon/Assets/foreground.svg").read_bytes()
-            ICON.foreground(assets, dark=True)
-            self.assertEqual(original, (assets / "Foveonic.icon/Assets/foreground.svg").read_bytes())
-            light = ET.fromstring(original).find(f"{{{ICON.SVG}}}svg")
-            dark = ET.parse(assets / "Foveonic.icon/Assets/foreground-dark.svg").getroot().find(f"{{{ICON.SVG}}}svg")
-            self.assertEqual(light.attrib, dark.attrib)
-            for layer in ["red-layer", "green-layer", "blue-layer"]:
-                a = light.find(f"{{{ICON.SVG}}}g[@id='{layer}']")
-                b = dark.find(f"{{{ICON.SVG}}}g[@id='{layer}']")
-                self.assertEqual(ET.tostring(a), ET.tostring(b))
-            self.assertEqual([p.attrib["points"] for p in light.iter(f"{{{ICON.SVG}}}polygon")],
-                             [p.attrib["points"] for p in dark.iter(f"{{{ICON.SVG}}}polygon")])
-            gradient = dark.find(f".//{{{ICON.SVG}}}linearGradient[@id='top-light']")
-            self.assertEqual([s.attrib["stop-color"] for s in gradient], ["#f4f6fa", "#dbe1ea", "#adb9cb"])
+            for dark, name in [(False, "foreground.svg"), (True, "foreground-dark.svg")]:
+                ICON.foreground(assets, dark)
+                path = Path("Foveonic.icon/Assets") / name
+                self.assertEqual((assets / path).read_bytes(), (ASSETS / path).read_bytes())
 
-    def test_foreground_preserves_source_and_only_adds_twelve_chamfers(self):
-        source = ET.parse(ASSETS / "logo.svg").getroot()
-        root = ET.parse(ASSETS / "Foveonic.icon/Assets/foreground.svg").getroot()
-        foreground = root.find(f"{{{ICON.SVG}}}svg")
-        bevel = foreground.find(f".//{{{ICON.SVG}}}g[@id='directional-bevel']")
-        self.assertEqual(len(bevel), 12)
-        self.assertTrue(all("opacity" not in p.attrib for p in bevel))
-        top = foreground.find(f"{{{ICON.SVG}}}g[@id='black-layer']")
-        top.remove(bevel)
-        def signature(node):
-            return (node.tag, node.attrib, (node.text or "").strip(), [signature(c) for c in node])
-        self.assertEqual([signature(c) for c in source], [signature(c) for c in foreground])
-        self.assertAlmostEqual(float(foreground.attrib["width"]) / 1024, 0.90)
+    def test_appearances_share_the_curves_and_colored_plates(self):
+        folder = ASSETS / "Foveonic.icon/Assets"
+        light = ET.parse(folder / "foreground.svg")
+        dark = ET.parse(folder / "foreground-dark.svg")
+        for svg in [light, dark]:
+            self.assertIsNone(svg.find(".//*[@id='tile']"))
+            self.assertIsNone(svg.find(".//*[@data-dark]"))
+            face = svg.find(".//*[@id='italic-f']")
+            self.assertIn("C", face.get("d"))
+            self.assertIsNotNone(svg.find(".//*[@id='inset-face']"))
+        self.assertEqual([p.get("d") for p in light.iter(f"{{{ICON.SVG}}}path")],
+                         [p.get("d") for p in dark.iter(f"{{{ICON.SVG}}}path")])
+        for layer in ["red-layer", "green-layer", "blue-layer"]:
+            query = f".//*[@id='{layer}']"
+            self.assertEqual(ET.tostring(light.find(query)), ET.tostring(dark.find(query)))
+        self.assertEqual(light.find(".//*[@id='top-layer']").get("fill"), "#27354a")
+        self.assertEqual(dark.find(".//*[@id='top-layer']").get("fill"), "#d9e2ef")
+        self.assertNotEqual(ET.tostring(light.find(".//*[@id='face']")),
+                            ET.tostring(dark.find(".//*[@id='face']")))
 
 
 if __name__ == "__main__":

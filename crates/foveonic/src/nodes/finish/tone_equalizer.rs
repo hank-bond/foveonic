@@ -3,16 +3,28 @@
 //! Response and edge coefficients follow the inspected coordinated spatial HDR operation.
 //! The floating GPU filter uses our working-space luminance and box boundaries.
 
+use super::image_region;
 use crate::{
     color_space::ColorSpace,
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            BrightnessGuide, Builder, Image, In, InitialContents::Unspecified, Linear,
+            NodeIdentity, Out, PreparedNode, Read, Run, ScalarField, Scratch, Slot, Transform,
+            Uniform, UniformSlot,
+        },
+        StoredRegion,
+        SupportRule::{Global, Halo, Pointwise},
+        Window,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, NodeParameters, ParameterVisitor},
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
+
+mod shader {
+    use super::{Adjustment, Guide, GuideSampling as BrightnessGuideSampling};
+    crate::gpu::bindings!(finish::tone_equalizer);
+}
 
 /// Half-grid brightness cells and gain anchors use fourfold coefficient
 /// reduction at broad scales. Regional crops preserve that lattice.
@@ -25,7 +37,6 @@ const PIVOT_OUTPUT: f32 = 0.25;
 const NOMINAL_WHITE: f32 = 4095.;
 const EDGE_SIGMA_EV: f32 = 0.45;
 const BROAD_EDGE_SIGMA_EV: f32 = 0.9;
-const PASSES_PER_SCALE: u32 = 7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -125,7 +136,7 @@ pub(crate) fn input_exposure_for_output(curve: &[f32], output: f32, white: f32) 
 pub(crate) struct Guide {
     shape: [u32; 4],
     sampling: [u32; 4],
-    filter: [f32; 4],
+    smoothing: [f32; 4],
     luma: [f32; 4],
 }
 impl Guide {
@@ -147,7 +158,7 @@ impl Guide {
                 extent[1].div_ceil(step),
             ],
             sampling: [extent[0].div_ceil(step), extent[1].div_ceil(step), step, 0],
-            filter: [radius as f32, 0., 0., step as f32],
+            smoothing: [radius as f32, 0., 0., step as f32],
             luma: luminance(space)?,
         })
     }
@@ -186,31 +197,18 @@ impl Guide {
     pub(crate) fn extent(self) -> [u32; 2] {
         [self.shape[0], self.shape[1]]
     }
-    pub(crate) fn key(self) -> Key {
-        Key::pod(&self)
-    }
     pub(crate) fn cell_step(self) -> u32 {
-        self.filter[3] as u32
+        self.smoothing[3] as u32
     }
-    fn stages(self) -> Vec<(u32, u32)> {
-        let maximum = self.filter[0] as u32;
+    fn stages(self) -> impl ExactSizeIterator<Item = (u32, u32)> {
+        let maximum = self.smoothing[0] as u32;
         let radius = (maximum as f32 / GUIDE_SCALE as f32).round().max(1.) as u32;
-        (0..=radius.ilog2())
-            .rev()
-            .map(|level| {
-                let r = radius >> level;
-                (r * GUIDE_SCALE, (r / 2) * GUIDE_SCALE)
-            })
-            .collect()
+        (0..(radius.ilog2() + 1) as usize).rev().map(move |level| {
+            let r = radius >> level;
+            (r * GUIDE_SCALE, (r / 2) * GUIDE_SCALE)
+        })
     }
-    fn at_scale(
-        mut self,
-        coarse: bool,
-        radius: u32,
-        residual: u32,
-        phase: u32,
-        largest: bool,
-    ) -> Self {
+    fn at_scale(mut self, coarse: bool, radius: u32, residual: u32, largest: bool) -> Self {
         let step = self.cell_step();
         let sample = step * if coarse { COARSE_SCALE } else { 1 };
         let radius = radius / sample;
@@ -223,11 +221,11 @@ impl Guide {
             self.shape[0].div_ceil(sample),
             self.shape[1].div_ceil(sample),
             sample,
-            phase,
+            0,
         ];
         // Native sigma codes are 0.9 and 0.45 stops. Use EV² directly rather
         // than quantizing moments into the original unsigned fixed-point grid.
-        self.filter = [
+        self.smoothing = [
             radius as f32,
             if largest {
                 BROAD_EDGE_SIGMA_EV * BROAD_EDGE_SIGMA_EV
@@ -242,219 +240,284 @@ impl Guide {
 }
 
 /// One encoded Float32 cell represents each covered image block.
-pub(crate) fn guide_storage_bytes(extent: [u32; 2], step: u32) -> u64 {
-    u64::from(extent[0].div_ceil(step)) * u64::from(extent[1].div_ceil(step)) * 4
+pub(crate) fn guide_storage_bytes(extent: [u32; 2], step: u32) -> Option<u64> {
+    let [w, h] = extent.map(|n| u64::from(n.div_ceil(step)));
+    (w * h).checked_mul(size_of::<f32>() as u64)
 }
 
-/// The scalar base is initialized by fine reduction, updated in place, and
-/// finally encoded in the same buffer. Only moment filters need vec4 storage.
-struct GuideStorage {
-    mask: u64,
-    moments: u64,
-    coarse_moments: Option<u64>,
+struct GuideStage {
+    guide: Guide,
+    phases: [UniformSlot<GuidePorts, Guide>; 3],
+    reduce: Option<Slot<GuidePorts, [f32; 4]>>,
 }
-impl GuideStorage {
-    fn new(guide: Guide) -> Self {
-        let mask = guide_storage_bytes(guide.extent(), guide.cell_step());
-        let coarse_moments = guide
-            .stages()
-            .iter()
-            .any(|&(radius, _)| radius / GUIDE_SCALE > COARSE_THRESHOLD)
-            .then(|| {
-                let step = guide.cell_step() * COARSE_SCALE;
-                u64::from(guide.shape[0].div_ceil(step))
-                    * u64::from(guide.shape[1].div_ceil(step))
-                    * 16
+
+impl Guide {
+    fn with_phase(mut self, phase: u32) -> Self {
+        self.sampling[3] = phase;
+        self
+    }
+
+    fn declare_stages(self, b: &mut Builder<GuidePorts>) -> Vec<GuideStage> {
+        let stages = self.stages();
+        let count = stages.len();
+        let mut coarse = false;
+        let mut work = Vec::with_capacity(count);
+        for (index, (radius, residual)) in stages.enumerate() {
+            let reduced = radius / GUIDE_SCALE > COARSE_THRESHOLD;
+            let guide = self.at_scale(reduced, radius, residual, index + 1 == count);
+            // Radii increase, so the first coarse stage prepares the signal for all wider stages.
+            let reduce = (reduced && !coarse).then(|| {
+                let [w, h, ..] = guide.sampling;
+                b.plane("HDR original coarse guide", Unspecified, Fixed([w, h]))
             });
-        Self {
-            mask,
-            moments: mask * 4,
-            coarse_moments,
+            coarse = reduced;
+            work.push(GuideStage {
+                guide,
+                phases: std::array::from_fn(|_| b.uniform()),
+                reduce,
+            });
+        }
+        work
+    }
+
+    fn ports(
+        self,
+        b: &mut Builder<GuidePorts>,
+        space: ColorSpace,
+        name: &'static str,
+        window: Window,
+    ) -> GuidePorts {
+        b.require_extent(self.extent());
+        let fine = Fixed(self.storage_extent());
+        GuidePorts {
+            guide: b.uniform(),
+            fine: b.plane("HDR original fine guide", Unspecified, fine),
+            statistics: b.plane("HDR statistics and coefficients", Unspecified, fine),
+            horizontal: b.plane("HDR horizontal means", Unspecified, fine),
+            stages: b
+                .over_grid(|b, _| Ok(self.declare_stages(b)))
+                .unwrap_or_default(),
+            input: b.input(
+                Linear(space),
+                Halo {
+                    radius: support(),
+                    alignment: GUIDE_ALIGNMENT,
+                },
+                window,
+            ),
+            output: b.output(name, BrightnessGuide, Fixed(self.extent())),
         }
     }
+
+    fn build(self, ctx: &mut Run<GuidePorts>, ports: GuidePorts) -> Result<Image<BrightnessGuide>> {
+        let rgb = ctx.read(ports.input).binding();
+        let mut output = ctx.output(ports.output)?;
+        let guide = &ctx.upload_uniform(ports.guide, &self)?;
+        let mut signal = ctx.acquire(ports.fine)?;
+        shader::ReduceGuide {
+            rgb,
+            guide,
+            filtered: signal.write(),
+            output_mask: output.binding(),
+        }
+        .dispatch_over(ctx.gpu, self.storage_extent());
+
+        let mut statistics = ctx.acquire(ports.statistics)?;
+        let mut horizontal = ctx.acquire(ports.horizontal)?;
+        for stage in ports.stages {
+            let [base, residual, coefficients] = stage.phases;
+            let params = &ctx.upload_uniform(base, &stage.guide)?;
+            let [w, h, ..] = stage.guide.sampling;
+            if let Some(coarse) = stage.reduce {
+                signal = ctx.acquire(coarse)?;
+                shader::ReduceGuide {
+                    rgb,
+                    guide: params,
+                    filtered: signal.write(),
+                    output_mask: output.binding(),
+                }
+                .dispatch_over(ctx.gpu, [w, h]);
+            }
+            // Coarse stages overwrite only the cells within their own grid.
+            shader::MeanHorizontal {
+                guide: params,
+                moments: signal.read(),
+                filtered: horizontal.write(),
+            }
+            .dispatch_over(ctx.gpu, [w, h]);
+            shader::Statistics {
+                guide: params,
+                moments: horizontal.read(),
+                filtered: statistics.write(),
+                original: signal.read(),
+            }
+            .dispatch_over(ctx.gpu, [w, h]);
+            shader::MeanHorizontal {
+                guide: &ctx.upload_uniform(residual, &stage.guide.with_phase(1))?,
+                moments: statistics.read(),
+                filtered: horizontal.write(),
+            }
+            .dispatch_over(ctx.gpu, [w, h]);
+            shader::Coefficients {
+                guide: params,
+                moments: horizontal.read(),
+                filtered: statistics.write(),
+            }
+            .dispatch_over(ctx.gpu, [w, h]);
+            shader::MeanHorizontal {
+                guide: &ctx.upload_uniform(coefficients, &stage.guide.with_phase(2))?,
+                moments: statistics.read(),
+                filtered: horizontal.write(),
+            }
+            .dispatch_over(ctx.gpu, [w, h]);
+            shader::MeanVertical {
+                guide: params,
+                moments: horizontal.read(),
+                filtered: statistics.write(),
+            }
+            .dispatch_over(ctx.gpu, [w, h]);
+            shader::UpdateBase {
+                guide: params,
+                moments: statistics.read(),
+                output_mask: output.binding(),
+            }
+            .dispatch_over(ctx.gpu, self.storage_extent());
+        }
+        shader::FinishMask {
+            guide,
+            output_mask: output.binding(),
+        }
+        .dispatch_over(ctx.gpu, self.storage_extent());
+        Ok(output)
+    }
 }
 
-pub(crate) fn build_guide(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: Guide,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let pixels = u64::from(guide.shape[0]) * u64::from(guide.shape[1]);
-    if input.size() != pixels * 12 {
-        return Err("HDR mask input extent mismatch".into());
-    }
-    let storage = GuideStorage::new(guide);
-    let mut output = gpu.output_storage("Compact HDR brightness base", storage.mask)?;
-    let fine_groups = [guide.shape[2].div_ceil(8), guide.shape[3].div_ceil(8)];
-    let stages = guide.stages();
-    let passes =
-        2 + u32::from(storage.coarse_moments.is_some()) + PASSES_PER_SCALE * stages.len() as u32;
-    let mut trace = gpu.trace(profile.mode.gpu(), passes);
-    let mut fine = gpu.output_storage("HDR original fine guide", storage.moments)?;
-    let coarse_guide = guide.at_scale(true, 8, 0, 0, false);
-    let mut coarse = storage
-        .coarse_moments
-        .map(|bytes| gpu.output_storage("HDR original coarse guide", bytes))
-        .transpose()?;
-    for (parameters, target) in [(guide, Some(&mut fine)), (coarse_guide, coarse.as_mut())] {
-        let Some(target) = target else { continue };
-        gpu.dispatch(
-            Kernel::ToneMaskReduce,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&gpu.uniform(&parameters)?)),
-                (3, Write(target.write())),
-                (5, Write(output.write())),
-            ],
-            [
-                parameters.sampling[0].div_ceil(8),
-                parameters.sampling[1].div_ceil(8),
-            ],
-            &mut trace,
-        );
-    }
-    let mut a = gpu.output_storage("HDR statistics and coefficients", storage.moments)?;
-    let mut b = gpu.output_storage("HDR horizontal means", storage.moments)?;
-    for (index, &(radius, residual_radius)) in stages.iter().enumerate() {
-        let largest = index + 1 == stages.len();
-        let reduced = radius / GUIDE_SCALE > COARSE_THRESHOLD;
-        let parameters = guide.at_scale(reduced, radius, residual_radius, 0, largest);
-        let signal = if reduced {
-            coarse.as_ref().expect("broad-scale coarse guide")
-        } else {
-            &fine
-        };
-        let groups = [
-            parameters.sampling[0].div_ceil(8),
-            parameters.sampling[1].div_ceil(8),
-        ];
-        gpu.dispatch(
-            Kernel::ToneMaskHorizontal,
-            &mut [
-                (1, Read(&gpu.uniform(&parameters)?)),
-                (2, Read(signal)),
-                (3, Write(b.write())),
-            ],
-            groups,
-            &mut trace,
-        );
-        gpu.dispatch(
-            Kernel::ToneMaskStatistics,
-            &mut [
-                (1, Read(&gpu.uniform(&parameters)?)),
-                (2, Read(&b)),
-                (3, Write(a.write())),
-                (8, Read(signal)),
-            ],
-            groups,
-            &mut trace,
-        );
-        let residual = guide.at_scale(reduced, radius, residual_radius, 1, largest);
-        let coefficients = guide.at_scale(reduced, radius, residual_radius, 2, largest);
-        // `a` and `b` were taken without clearing and are larger than a
-        // coarse stage. Cells past its extent keep older values, which no pass
-        // reads because every pass of a stage covers the same extent. A unit
-        // test holds `at_scale` to that.
-        gpu.dispatch(
-            Kernel::ToneMaskHorizontal,
-            &mut [
-                (1, Read(&gpu.uniform(&residual)?)),
-                (2, Read(&a)),
-                (3, Write(b.write())),
-            ],
-            groups,
-            &mut trace,
-        );
-        gpu.dispatch(
-            Kernel::ToneMaskCoefficients,
-            &mut [
-                (1, Read(&gpu.uniform(&parameters)?)),
-                (2, Read(&b)),
-                (3, Write(a.write())),
-            ],
-            groups,
-            &mut trace,
-        );
-        gpu.dispatch(
-            Kernel::ToneMaskHorizontal,
-            &mut [
-                (1, Read(&gpu.uniform(&coefficients)?)),
-                (2, Read(&a)),
-                (3, Write(b.write())),
-            ],
-            groups,
-            &mut trace,
-        );
-        gpu.dispatch(
-            Kernel::ToneMaskVertical,
-            &mut [
-                (1, Read(&gpu.uniform(&parameters)?)),
-                (2, Read(&b)),
-                (3, Write(a.write())),
-            ],
-            groups,
-            &mut trace,
-        );
-        gpu.dispatch(
-            Kernel::ToneMaskUpdate,
-            &mut [
-                (1, Read(&gpu.uniform(&parameters)?)),
-                (2, Read(&a)),
-                (5, Write(output.write())),
-            ],
-            fine_groups,
-            &mut trace,
-        );
-    }
-    gpu.dispatch(
-        Kernel::ToneMaskFinish,
-        &mut [(1, Read(&gpu.uniform(&guide)?)), (5, Write(output.write()))],
-        fine_groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+pub(crate) struct GuidePorts {
+    guide: UniformSlot<Self, Guide>,
+    fine: Slot<Self, [f32; 4]>,
+    statistics: Slot<Self, [f32; 4]>,
+    horizontal: Slot<Self, [f32; 4]>,
+    stages: Vec<GuideStage>,
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, BrightnessGuide>,
 }
 
-/// Materialize the existing full-image scalar inspection without retaining it in edits.
-pub(crate) fn expand_mask(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: Guide,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = guide.extent();
-    let [compact_width, compact_height] = guide.storage_extent();
-    if input.size() != u64::from(compact_width) * u64::from(compact_height) * 4 {
-        return Err("brightness guide does not match its compact extent".into());
+#[derive(Clone, Copy)]
+pub(crate) struct AdaptiveGuide {
+    pub guide: Guide,
+    pub space: ColorSpace,
+}
+
+impl NodeParameters for AdaptiveGuide {
+    fn visit(&self, v: &mut impl ParameterVisitor) {
+        v.scalar(&self.guide);
     }
-    let mut output = gpu.output_storage(
-        "Brightness mask inspection",
-        u64::from(width) * u64::from(height) * 4,
-    )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ToneMaskExpand,
-        &mut [
-            (1, Read(&gpu.uniform(&guide)?)),
-            (4, Read(input)),
-            (5, Write(output.write())),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+}
+impl PreparedNode for AdaptiveGuide {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = GuidePorts;
+    type Output = Image<BrightnessGuide>;
+    fn node_label(&self) -> &'static str {
+        "prepare adaptive base guide"
+    }
+    fn describe_ports(&self, b: &mut Builder<GuidePorts>) -> GuidePorts {
+        self.guide
+            .ports(b, self.space, "base-response.guide", Window::Whole)
+    }
+    fn execute(&self, ctx: &mut Run<GuidePorts>, ports: GuidePorts) -> Result<Self::Output> {
+        self.guide.build(ctx, ports)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ToneMask {
+    pub guide: Guide,
+    pub space: ColorSpace,
+}
+impl ToneMask {
+    pub(crate) fn set_input_bounds(&mut self, bounds: [u32; 4]) -> Result<()> {
+        self.guide = self.guide.with_input_bounds(bounds)?;
+        Ok(())
+    }
+}
+impl NodeParameters for ToneMask {
+    fn visit(&self, v: &mut impl ParameterVisitor) {
+        v.scalar(&self.guide);
+    }
+}
+impl PreparedNode for ToneMask {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = GuidePorts;
+    type Output = Image<BrightnessGuide>;
+    fn node_label(&self) -> &'static str {
+        "submit tonal brightness mask"
+    }
+    fn describe_ports(&self, b: &mut Builder<GuidePorts>) -> GuidePorts {
+        self.guide
+            .ports(b, self.space, "tonal-ranges.guide", Window::Keeps)
+    }
+    fn execute(&self, ctx: &mut Run<GuidePorts>, ports: GuidePorts) -> Result<Self::Output> {
+        self.guide.build(ctx, ports)
+    }
+}
+
+/// Materialize the full-image scalar inspection without retaining it in edits.
+#[derive(Clone, Copy)]
+pub(crate) struct Expand {
+    pub guide: Guide,
+    pub output: &'static str,
+}
+pub(crate) struct ExpandPorts {
+    guide: UniformSlot<Self, Guide>,
+    pub input: In<Self, BrightnessGuide>,
+    pub output: Out<Self, ScalarField>,
+}
+impl NodeParameters for Expand {
+    fn visit(&self, v: &mut impl ParameterVisitor) {
+        v.scalar(&self.guide);
+    }
+}
+impl PreparedNode for Expand {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = ExpandPorts;
+    type Output = Image<ScalarField>;
+    fn node_label(&self) -> &'static str {
+        "expand brightness guide for inspection"
+    }
+    fn describe_ports(&self, b: &mut Builder<ExpandPorts>) -> ExpandPorts {
+        b.require_extent(self.guide.extent());
+        ExpandPorts {
+            guide: b.uniform(),
+            input: b.input(
+                BrightnessGuide,
+                Halo {
+                    radius: 0,
+                    alignment: GUIDE_SCALE,
+                },
+                Window::Whole,
+            ),
+            output: b.output(self.output, ScalarField, Fixed(self.guide.extent())),
+        }
+    }
+    fn execute(&self, ctx: &mut Run<ExpandPorts>, ports: ExpandPorts) -> Result<Self::Output> {
+        let mut output = ctx.output(ports.output)?;
+        shader::ExpandMask {
+            guide: &ctx.upload_uniform(ports.guide, &self.guide)?,
+            brightness_mask: ctx.read(ports.input).binding(),
+            output_mask: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 /// Map RGB sample centers into an independently prepared compact brightness guide.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GuideSampling {
-    shape: [u32; 4],
-    bounds: [u32; 4],
-    mapping: [[f32; 4]; 2],
+    pub(super) shape: [u32; 4],
+    pub(super) bounds: [u32; 4],
+    pub(super) mapping: [[f32; 4]; 2],
 }
 impl GuideSampling {
     pub(crate) fn new(
@@ -493,6 +556,7 @@ impl GuideSampling {
     pub(crate) fn extent(self) -> [u32; 2] {
         [self.shape[0], self.shape[1]]
     }
+
     pub(crate) fn cell_step(self) -> u32 {
         self.shape[2]
     }
@@ -504,92 +568,258 @@ impl GuideSampling {
     }
 }
 
-pub(crate) struct Response {
+#[derive(Clone, Copy)]
+pub(crate) struct Ranges {
     pub sampling: Option<GuideSampling>,
+    pub window: image_region::Window,
+    pub white: f32,
     pub controls: Controls,
     pub pivot: f32,
     pub space: ColorSpace,
 }
 
-pub(crate) fn apply_with_white(
-    gpu: &Context,
-    input: &ReadGuard,
-    mask: &ReadGuard,
-    extent: [u32; 2],
-    response: Response,
-    white: f32,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let Response {
-        controls,
-        pivot,
-        space,
-        sampling,
-    } = response;
-    controls.validate()?;
-    let pixels = u64::from(extent[0]) * u64::from(extent[1]);
-    if extent.contains(&0)
-        || input.size() != pixels * 12
-        || mask.size()
-            != guide_storage_bytes(
-                sampling.map_or(extent, GuideSampling::extent),
-                sampling.map_or(GUIDE_SCALE, GuideSampling::cell_step),
-            )
-        || sampling.is_some_and(|s| s.gain_step() != GUIDE_SCALE)
-        || !pivot.is_finite()
-    {
-        return Err("invalid HDR input geometry or pivot".into());
+impl Ranges {
+    pub(crate) fn prepare_region(&self, bounds: [u32; 4]) -> (Self, StoredRegion) {
+        let mut node = *self;
+        node.window.output = Some(bounds);
+        (
+            node,
+            StoredRegion {
+                bounds,
+                restart_from_inputs: false,
+            },
+        )
     }
-    if controls.is_neutral() {
-        return Ok(input.clone());
+
+    pub(crate) fn set_input_bounds(&mut self, bounds: [u32; 4]) {
+        if let Some(mapping) = &mut self.sampling {
+            *mapping = mapping.with_input_origin([bounds[0], bounds[1]]);
+        }
+        self.window.input = Some(bounds);
     }
-    #[repr(C)]
-    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-    struct Adjustment {
-        shape: [u32; 4],
-        amounts: [f32; 4],
-        luma: [f32; 4],
-        pivot: [f32; 4],
+
+    pub(crate) fn passes_through(&self) -> bool {
+        self.controls.is_neutral()
+            && (self.window.output.is_none() || self.window.input == self.window.output)
     }
-    let sample = GUIDE_SCALE;
-    let half = extent.map(|v| v.div_ceil(sample));
-    let uniform = gpu.uniform(&Adjustment {
-        shape: [extent[0], extent[1], half[0], half[1]],
-        amounts: controls.amounts(),
-        luma: luminance(space)?.map(|v| v * NOMINAL_WHITE / white),
-        pivot: [pivot, sample as f32, 0., 0.],
-    })?;
-    let mut gains = gpu.output_storage(
-        "HDR range gains",
-        u64::from(half[0]) * u64::from(half[1]) * 4,
-    )?;
-    let mut output = gpu.output_storage("HDR linear RGB", pixels * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        Kernel::ToneEqualizerGain,
-        &mut [
-            (0, Read(input)),
-            (4, Read(mask)),
-            (6, Read(&uniform)),
-            (10, Write(gains.write())),
-            (12, Read(&gpu.uniform(&sampling.unwrap_or_default())?)),
-        ],
-        [half[0].div_ceil(8), half[1].div_ceil(8)],
-        &mut trace,
+}
+impl NodeIdentity for Ranges {
+    fn node_key(&self, _: &str) -> Key {
+        let key = Key::pod(&self.controls.amounts())
+            .with(&self.pivot)
+            .with(&self.white);
+        self.window.key(if let Some(sampling) = self.sampling {
+            key.join(sampling.key())
+        } else {
+            key
+        })
+    }
+    fn account_node(&self, _: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        Some(())
+    }
+}
+
+pub(super) struct Gains<P> {
+    pub half: [u32; 2],
+    pub plane: Slot<P, f32>,
+    pub adjustment: UniformSlot<P, Adjustment>,
+    pub crop: Option<(image_region::Prepared, Slot<P, [f32; 3]>)>,
+}
+
+impl<P> Gains<P> {
+    pub(super) fn declare(
+        b: &mut Builder<P>,
+        extent: [u32; 2],
+        step: u32,
+        crop: Option<image_region::Prepared>,
+        name: &'static str,
+    ) -> Self {
+        let half = extent.map(|n| n.div_ceil(step));
+        Self {
+            half,
+            plane: b.plane(name, Unspecified, Fixed(half)),
+            adjustment: b.uniform(),
+            crop: crop.map(|op| {
+                (
+                    op,
+                    b.plane("Full RGB before crop", Unspecified, Fixed(extent)),
+                )
+            }),
+        }
+    }
+}
+enum Work {
+    Copy(Option<image_region::Prepared>),
+    Adjust(Gains<RangePorts>, UniformSlot<RangePorts, GuideSampling>),
+}
+pub(crate) struct RangePorts {
+    work: Option<Work>,
+    pub image: Transform<Self, Linear>,
+    pub guide: In<Self, BrightnessGuide>,
+}
+
+impl PreparedNode for Ranges {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = RangePorts;
+    type Output = Image<Linear>;
+    fn node_label(&self) -> &'static str {
+        "submit tonal range exposure"
+    }
+    fn describe_ports(&self, b: &mut Builder<RangePorts>) -> RangePorts {
+        let cell = GUIDE_SCALE;
+        let support = if self.sampling.is_some() {
+            Halo {
+                radius: cell,
+                alignment: cell,
+            }
+        } else {
+            Pointwise
+        };
+        let image = b.transform(
+            "tonal-ranges.rgb",
+            Linear(self.space),
+            self.window.geometry(),
+            support,
+            Window::Keeps,
+            self.passes_through(),
+        );
+        let guide = match self.sampling {
+            None => b.input(
+                BrightnessGuide,
+                Halo {
+                    radius: cell,
+                    alignment: 1,
+                },
+                Window::Keeps,
+            ),
+            Some(mapping) => b.input_grid(
+                BrightnessGuide,
+                Fixed(mapping.extent()),
+                Global,
+                Window::Whole,
+            ),
+        };
+        let work = b.over_grid(|b, extent| {
+            let crop = self.window.crop(extent)?;
+            Ok(if self.controls.is_neutral() {
+                Work::Copy(crop)
+            } else {
+                Work::Adjust(
+                    Gains::declare(b, extent, GUIDE_SCALE, crop, "HDR range gains"),
+                    b.uniform(),
+                )
+            })
+        });
+        RangePorts { image, guide, work }
+    }
+    fn execute(&self, ctx: &mut Run<RangePorts>, ports: RangePorts) -> Result<Self::Output> {
+        self.controls.validate()?;
+        if ctx.extent.contains(&0)
+            || self
+                .sampling
+                .is_some_and(|s| s.cell_step() != GUIDE_SCALE || s.gain_step() != GUIDE_SCALE)
+            || !self.pivot.is_finite()
+        {
+            return Err("invalid HDR input geometry or pivot".into());
+        }
+        let (input, output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
+        };
+        let (gains, sampling) = match ports.work.ok_or("missing tonal range geometry")? {
+            Work::Adjust(g, s) => (g, s),
+            Work::Copy(crop) => {
+                let mut result = ctx.output(output)?;
+                if let Some(crop) = crop {
+                    crop.copy(ctx.gpu, input.buffer(), result.write());
+                } else {
+                    ctx.gpu
+                        .copy(input.buffer(), result.write(), input.buffer().size());
+                }
+                return Ok(result);
+            }
+        };
+        let [w, h] = ctx.extent;
+        let half = gains.half;
+        let adjustment = &ctx.upload_uniform(
+            gains.adjustment,
+            &Adjustment {
+                shape: [w, h, half[0], half[1]],
+                amounts: self.controls.amounts(),
+                luma: luminance(self.space)?.map(|v| v * NOMINAL_WHITE / self.white),
+                pivot: [self.pivot, GUIDE_SCALE as f32, 0., 0.],
+            },
+        )?;
+        let mut gain = ctx.acquire(gains.plane)?;
+        shader::CalculateGain {
+            rgb: input.binding(),
+            brightness_mask: ctx.read(ports.guide).binding(),
+            adjustment,
+            output_gain: gain.write(),
+            guide_sampling: &ctx.upload_uniform(sampling, &self.sampling.unwrap_or_default())?,
+        }
+        .dispatch_over(ctx.gpu, half);
+        apply_gain(ctx, input, output, adjustment, &gain, gains.crop)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct Adjustment {
+    pub shape: [u32; 4],
+    pub amounts: [f32; 4],
+    pub luma: [f32; 4],
+    pub pivot: [f32; 4],
+}
+
+pub(super) fn apply_gain<P>(
+    ctx: &mut Run<P>,
+    input: Read<Linear>,
+    output: Out<P, Linear>,
+    adjustment: &Uniform<Adjustment>,
+    gain: &Scratch<f32>,
+    crop: Option<(image_region::Prepared, Slot<P, [f32; 3]>)>,
+) -> Result<Image<Linear>> {
+    let mut full = match crop {
+        Some((region, slot)) => Some((region, ctx.acquire(slot)?.flatten())),
+        None => None,
+    };
+    let mut result = ctx.output(output)?;
+    let output_rgb = match &mut full {
+        Some((_, buffer)) => buffer.write(),
+        None => result.binding(),
+    };
+    shader::ApplyRanges {
+        rgb: input.binding(),
+        adjustment,
+        output_rgb,
+        gains: gain.read(),
+    }
+    .dispatch(ctx);
+    if let Some((crop, buffer)) = full {
+        crop.copy(ctx.gpu, buffer.buffer(), result.write());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+pub(crate) fn build_guide(
+    gpu: &crate::gpu::Context,
+    input: &crate::gpu::ReadGuard,
+    guide: Guide,
+) -> Result<crate::gpu::ReadGuard> {
+    let image = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "ToneMask",
+        &ToneMask {
+            guide,
+            space: ColorSpace::Srgb,
+        },
+        guide.extent(),
+        &[(input, guide.extent())],
+        &[true],
     );
-    gpu.dispatch(
-        Kernel::ToneEqualizerApply,
-        &mut [
-            (0, Read(input)),
-            (6, Read(&uniform)),
-            (7, Write(output.write())),
-            (11, Read(&gains)),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    Ok(image.buffer().clone())
 }
 
 #[cfg(test)]

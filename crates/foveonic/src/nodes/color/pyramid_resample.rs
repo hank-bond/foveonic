@@ -1,11 +1,9 @@
 //! Resamples RGB by one half or two using the reference triangular pyramid kernels.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Scratch, Slot, UniformSlot,
     },
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -76,54 +74,61 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    let [out_width, out_height] = prepared.output_extent();
-    if input.size() != u64::from(width) * u64::from(height) * 12 {
-        return Err("RGB pyramid input does not match its extent".into());
-    }
-    let mut horizontal = gpu.storage(
-        "Horizontal RGB pyramid",
-        u64::from(out_width) * u64::from(height) * 12,
-    )?;
-    let mut output = gpu.storage(
-        "Resampled RGB pyramid",
-        u64::from(out_width) * u64::from(out_height) * 12,
-    )?;
-    let mut vertical_params = *prepared;
-    vertical_params.controls[1] = 1;
-    let horizontal_params = gpu.uniform(prepared)?;
-    let vertical_params = gpu.uniform(&vertical_params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        Kernel::PyramidResample,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&horizontal_params)),
-            (2, Write(horizontal.write())),
-        ],
-        [out_width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::PyramidResample,
-        &mut [
-            (0, Read(&horizontal)),
-            (1, Read(&vertical_params)),
-            (2, Write(output.write())),
-        ],
-        [out_width.div_ceil(8), out_height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+mod shader {
+    use super::Prepared as Params;
+    crate::gpu::bindings!(color::pyramid_resample);
 }
-
+pub(super) struct Work<P> {
+    horizontal: Slot<P, [f32; 3]>,
+    horizontal_params: UniformSlot<P, Prepared>,
+    vertical_params: UniformSlot<P, Prepared>,
+}
+impl Prepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        use foveonic_engine::Geometry::Fixed;
+        Work {
+            horizontal: b.plane("Horizontal RGB pyramid", Zeroed, Fixed(self.intermediate())),
+            horizontal_params: b.uniform(),
+            vertical_params: b.uniform(),
+        }
+    }
+    fn intermediate(&self) -> [u32; 2] {
+        [self.output_extent()[0], self.extent()[1]]
+    }
+}
+impl<P> Work<P> {
+    pub(super) fn resample(
+        self,
+        ctx: &mut Run<P>,
+        source: ReadBinding<f32>,
+        prepared: &Prepared,
+        output: &mut Scratch<f32>,
+    ) -> Result<()> {
+        let [width, height] = prepared.extent();
+        source.check_size([width, height, 3])?;
+        let extent = prepared.output_extent();
+        let intermediate = prepared.intermediate();
+        let mut horizontal = ctx.acquire(self.horizontal)?.flatten();
+        output.read().check_size([extent[0], extent[1], 3])?;
+        let mut vertical = *prepared;
+        vertical.controls[1] = 1;
+        let horizontal_params = ctx.upload_uniform(self.horizontal_params, prepared)?;
+        let vertical_params = ctx.upload_uniform(self.vertical_params, &vertical)?;
+        shader::PyramidResample {
+            source,
+            params: &horizontal_params,
+            destination: horizontal.write(),
+        }
+        .dispatch_over(ctx.gpu, intermediate);
+        shader::PyramidResample {
+            source: horizontal.read(),
+            params: &vertical_params,
+            destination: output.write(),
+        }
+        .dispatch_over(ctx.gpu, extent);
+        Ok(())
+    }
+}
 #[cfg(test)]
 #[path = "pyramid_resample_test.rs"]
 mod tests;

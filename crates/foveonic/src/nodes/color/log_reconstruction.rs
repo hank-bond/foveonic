@@ -4,14 +4,23 @@
 //! implementation uses Float64. Zero gradient variance uses a finite limiting sigmoid input.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, LinearCodeRgb,
+            NormalizedCodeRgb, Out, PreparedNode, Run, Scratch, Slot, TableSlot, UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::{RetainedBytes, Shared},
+    recipe::{NodeParameters, ParameterVisitor, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::log_reconstruction);
+}
+
 // Log signal uses a recovered quantized inverse-exponential table. Keep its
 // literal scale identical to the shader, rather than recomputing it from ln(2).
 const LOG_TABLE_LEN: usize = 245760;
@@ -26,7 +35,7 @@ pub(crate) fn output_gain(matrix_green_sum: f32, digital_gain: f32) -> f32 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     shape: [u32; 4],
     controls: [f32; 4],
     extra: [f32; 4],
@@ -85,16 +94,6 @@ impl Prepared {
         self.scale = grid.scale;
         Ok(self)
     }
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.extent)
-            .with(&self.native_extent)
-            .with(&self.scale.divisor())
-            .slice(&self.controls)
-            .join(self.tables.key())
-    }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.tables.account(retained);
-    }
     fn params(
         &self,
         extent: [u32; 2],
@@ -122,239 +121,287 @@ impl Prepared {
             .exp()
     }
 }
-fn image(gpu: &Context, label: &str, extent: [u32; 2], channels: u32) -> Result<ReadGuard> {
-    gpu.storage(
-        label,
-        u64::from(extent[0]) * u64::from(extent[1]) * u64::from(channels) * 4,
-    )
+
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&self.extent);
+        visitor.scalar(&self.native_extent);
+        visitor.scalar(&self.scale.divisor());
+        visitor.scalar(&self.controls);
+        visitor.shared(&self.tables);
+    }
 }
 
-/// Recursive passes keep complete rows in queue order. Camera identity never enters the worker.
+struct EdgeWorkspace {
+    gradient: Scratch<f32>,
+    stats: Scratch<f32>,
+    deviation: Scratch<f32>,
+}
+
+pub(crate) struct Ports {
+    tables: TableSlot<Self, f32>,
+    params: UniformSlot<Self, Params>,
+    power: Slot<Self, [f32; 3]>,
+    residual: Slot<Self, [f32; 3]>,
+    gradient: Slot<Self, f32>,
+    stats: Slot<Self, [f32; 4]>,
+    deviation: Slot<Self, [f32; 4]>,
+    edges: [UniformSlot<Self, Params>; 2],
+    forward: Slot<Self, [f32; 4]>,
+    transpose: Slot<Self, [f32; 3]>,
+    guide: Slot<Self, f32>,
+    transposed: Slot<Self, f32>,
+    smooth: Slot<Self, f32>,
+    power_pass: [UniformSlot<Self, Params>; 2],
+    residual_pass: [UniformSlot<Self, Params>; 2],
+    guide_pass: [UniformSlot<Self, Params>; 2],
+    pub original: In<Self, NormalizedCodeRgb>,
+    pub filtered: In<Self, CalibratedLayers>,
+    pub output: Out<Self, LinearCodeRgb>,
+}
+
 fn recursive(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: &ReadGuard,
+    ctx: &mut Run<Ports>,
+    input: &Scratch<f32>,
+    guide: &Scratch<f32>,
+    slot: UniformSlot<Ports, Params>,
     params: Params,
-    seed: Option<&ReadGuard>,
-    scratch: &mut ReadGuard,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let extent = [params.shape[0], params.shape[1]];
-    let channels = params.shape[2];
-    let mut output = image(gpu, "Recursive filtered transpose", extent, channels)?;
-    if let Some(seed) = seed {
-        gpu.copy(
-            seed,
-            output.write(),
-            u64::from(extent[0]) * u64::from(extent[1]) * u64::from(channels) * 4,
-        );
+    output: &mut Scratch<f32>,
+    scratch: &mut Scratch<f32>,
+) -> Result<()> {
+    let rows = [params.shape[1], 1];
+    let params = ctx.upload_uniform(slot, &params)?;
+    shader::Forward {
+        source: input.read(),
+        reference: guide.read(),
+        params: &params,
+        scratch: scratch.write(),
     }
-    let uniform = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        Kernel::LogForward,
-        &mut [
-            (0, Read(input)),
-            (1, Read(guide)),
-            (2, Read(&uniform)),
-            (6, Write(scratch.write())),
-        ],
-        [extent[1].div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::LogBackward,
-        &mut [
-            (0, Read(input)),
-            (1, Read(guide)),
-            (2, Read(&uniform)),
-            (4, Write(output.write())),
-            (6, Read(scratch)),
-        ],
-        [extent[1].div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    .dispatch_over(ctx.gpu, rows);
+    shader::Backward {
+        source: input.read(),
+        reference: guide.read(),
+        params: &params,
+        destination: output.write(),
+        scratch: scratch.read(),
+    }
+    .dispatch_over(ctx.gpu, rows);
+    Ok(())
 }
-fn edge(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    slope: f32,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = p.extent;
-    let mut gradient = image(gpu, "RGB gradient", p.extent, 1)?;
-    let mut stats = gpu.storage("Compensated gradient row statistics", u64::from(h) * 16)?;
-    let mut guide = image(gpu, "Sigmoid edge guidance", p.extent, 1)?;
-    let mut deviation = gpu.storage("Gradient standard deviation", 16)?;
-    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., slope))?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 4);
-    gpu.dispatch(
-        Kernel::LogGradient,
-        &mut [
-            (0, Read(input)),
-            (2, Read(&uniform)),
-            (4, Write(gradient.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::LogStats,
-        &mut [
-            (0, Read(&gradient)),
-            (2, Read(&uniform)),
-            (7, Write(stats.write())),
-        ],
-        [h.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::LogReduce,
-        &mut [
-            (2, Read(&uniform)),
-            (4, Write(deviation.write())),
-            (7, Read(&stats)),
-        ],
-        [1, 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::LogGuide,
-        &mut [
-            (0, Read(&gradient)),
-            (2, Read(&uniform)),
-            (4, Write(guide.write())),
-            (7, Read(&deviation)),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(guide)
+
+impl EdgeWorkspace {
+    fn accumulate(
+        &mut self,
+        ctx: &mut Run<Ports>,
+        input: &Scratch<f32>,
+        guide: &mut Scratch<f32>,
+        slot: UniformSlot<Ports, Params>,
+        params: Params,
+    ) -> Result<()> {
+        let Self {
+            gradient,
+            stats,
+            deviation,
+        } = self;
+        let rows = [ctx.extent[1], 1];
+        let params = &ctx.upload_uniform(slot, &params)?;
+        shader::Gradient {
+            source: input.read(),
+            params,
+            destination: gradient.write(),
+        }
+        .dispatch(ctx);
+        shader::RowStatistics {
+            source: gradient.read(),
+            params,
+            statistics: stats.write(),
+        }
+        .dispatch_over(ctx.gpu, rows);
+        shader::ReduceStatistics {
+            params,
+            destination: deviation.write(),
+            statistics: stats.read(),
+        }
+        .dispatch_over(ctx.gpu, [1, 1]);
+        shader::EdgeGuide {
+            source: gradient.read(),
+            params,
+            destination: guide.write(),
+            statistics: deviation.read(),
+        }
+        .dispatch(ctx);
+        Ok(())
+    }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    original: &ReadGuard,
-    filtered: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = p.extent;
-    let groups = [w.div_ceil(8), h.div_ceil(8)];
-    let tables = gpu.upload("Log reconstruction numerical tables", &p.tables)?;
-    let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., 0.))?;
-    let mut power = image(gpu, "Power-domain reference RGB", p.extent, 3)?;
-    let mut residual = image(gpu, "Log RGB residual", p.extent, 3)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::LogPrepare,
-        &mut [
-            (0, Read(original)),
-            (1, Read(filtered)),
-            (2, Read(&uniform)),
-            (3, Read(&tables)),
-            (4, Write(power.write())),
-            (5, Write(residual.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    let guide0 = edge(gpu, &power, p, p.controls[5], profile)?;
-    // Recursive pairs run sequentially on the ordered queue. Each forward pass
-    // overwrites every scratch element consumed by its backward pass.
-    let mut recursive_scratch = image(gpu, "Recursive forward sums and weights", p.extent, 4)?;
-    let temp = recursive(
-        gpu,
-        &power,
-        &guide0,
-        p.params([w, h], 3, 2, p.decay(0), 0.),
-        None,
-        &mut recursive_scratch,
-        profile,
-    )?;
-    let smooth = recursive(
-        gpu,
-        &temp,
-        &guide0,
-        p.params([h, w], 3, 2, p.decay(0), 0.),
-        Some(&power),
-        &mut recursive_scratch,
-        profile,
-    )?;
-    let guide1 = edge(gpu, &smooth, p, p.controls[6], profile)?;
-    let mut guide = image(gpu, "Combined edge guidance", p.extent, 1)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::LogCombine,
-        &mut [
-            (0, Read(&guide0)),
-            (1, Read(&guide1)),
-            (2, Read(&uniform)),
-            (4, Write(guide.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    let temp = recursive(
-        gpu,
-        &residual,
-        &guide,
-        p.params([w, h], 3, 1, p.decay(2), 0.),
-        None,
-        &mut recursive_scratch,
-        profile,
-    )?;
-    let residual = recursive(
-        gpu,
-        &temp,
-        &guide,
-        p.params([h, w], 3, 5, p.decay(2), 0.),
-        None,
-        &mut recursive_scratch,
-        profile,
-    )?;
-    let temp = recursive(
-        gpu,
-        &guide,
-        &guide,
-        p.params([w, h], 1, 0, p.decay(1), 0.),
-        None,
-        &mut recursive_scratch,
-        profile,
-    )?;
-    let guide = recursive(
-        gpu,
-        &temp,
-        &guide,
-        p.params([h, w], 1, 0, p.decay(1), 0.),
-        None,
-        &mut recursive_scratch,
-        profile,
-    )?;
-    let mut output = image(gpu, "Log-residual reconstructed signed RGB", p.extent, 3)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::LogFinalize,
-        &mut [
-            (0, Read(original)),
-            (1, Read(filtered)),
-            (2, Read(&uniform)),
-            (3, Read(&tables)),
-            (4, Write(output.write())),
-            (5, Read(&guide)),
-            (6, Read(&residual)),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<LinearCodeRgb>;
+
+    fn node_label(&self) -> &'static str {
+        "submit logarithmic guided reconstruction"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent);
+        Ports {
+            tables: b.table_slot("Log reconstruction numerical tables", self.tables.len()),
+            params: b.uniform(),
+            power: b.plane("Power-domain reference RGB", Zeroed, Inherited),
+            residual: b.plane("Log RGB residual", Zeroed, Inherited),
+            gradient: b.plane("RGB gradient", Zeroed, Inherited),
+            stats: b.plane(
+                "Compensated gradient row statistics",
+                Zeroed,
+                Fixed([self.extent[1], 1]),
+            ),
+            deviation: b.plane("Gradient standard deviation", Zeroed, Fixed([1, 1])),
+            edges: [b.uniform(), b.uniform()],
+            forward: b.plane("Recursive forward sums and weights", Zeroed, Inherited),
+            transpose: b.plane("Recursive filtered transpose", Zeroed, Inherited),
+            guide: b.plane("Combined edge guidance", Zeroed, Inherited),
+            transposed: b.plane("Transposed edge guidance", Zeroed, Inherited),
+            smooth: b.plane("Smoothed edge guidance", Zeroed, Inherited),
+            power_pass: [b.uniform(), b.uniform()],
+            residual_pass: [b.uniform(), b.uniform()],
+            guide_pass: [b.uniform(), b.uniform()],
+            original: b.input(NormalizedCodeRgb, SupportRule::Global, Window::Whole),
+            filtered: b.input(CalibratedLayers, SupportRule::Global, Window::Whole),
+            output: b.output("reconstruction.codes", LinearCodeRgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        const GUIDED: u32 = 1;
+        const SKIP_LAST_ROW: u32 = 2;
+        const TRANSPOSE_GUIDE: u32 = 4;
+
+        let [w, h] = ctx.extent;
+        let source = ctx.read(ports.original).binding();
+        let reference = ctx.read(ports.filtered).binding();
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
+        let tables = tables.binding();
+        let params = &ctx.upload_uniform(ports.params, &self.params(ctx.extent, 3, 0, 0., 0.))?;
+        let mut power = ctx.acquire(ports.power)?.flatten();
+        let mut residual = ctx.acquire(ports.residual)?.flatten();
+        shader::Prepare {
+            source,
+            reference,
+            params,
+            tables,
+            destination: power.write(),
+            guidance: residual.write(),
+        }
+        .dispatch(ctx);
+        let [first, second] = ports.edges;
+        let mut guide = ctx.acquire(ports.guide)?;
+        let mut edges = EdgeWorkspace {
+            gradient: ctx.acquire(ports.gradient)?,
+            stats: ctx.acquire(ports.stats)?.flatten(),
+            deviation: ctx.acquire(ports.deviation)?.flatten(),
+        };
+        edges.accumulate(
+            ctx,
+            &power,
+            &mut guide,
+            first,
+            self.params(ctx.extent, 3, 0, 0., self.controls[5]),
+        )?;
+        let mut scratch = ctx.acquire(ports.forward)?.flatten();
+        let mut rgb = ctx.acquire(ports.transpose)?.flatten();
+
+        // The first transpose leaves zeros in the last column. Writing the second
+        // back into power preserves its original samples in that column.
+        let [horizontal, vertical] = ports.power_pass;
+        let decay = self.decay(0);
+        recursive(
+            ctx,
+            &power,
+            &guide,
+            horizontal,
+            self.params([w, h], 3, SKIP_LAST_ROW, decay, 0.),
+            &mut rgb,
+            &mut scratch,
+        )?;
+        recursive(
+            ctx,
+            &rgb,
+            &guide,
+            vertical,
+            self.params([h, w], 3, SKIP_LAST_ROW, decay, 0.),
+            &mut power,
+            &mut scratch,
+        )?;
+        edges.accumulate(
+            ctx,
+            &power,
+            &mut guide,
+            second,
+            self.params(ctx.extent, 3, 0, 0., self.controls[6]),
+        )?;
+        drop((power, edges));
+
+        let [horizontal, vertical] = ports.residual_pass;
+        let decay = self.decay(2);
+        recursive(
+            ctx,
+            &residual,
+            &guide,
+            horizontal,
+            self.params([w, h], 3, GUIDED, decay, 0.),
+            &mut rgb,
+            &mut scratch,
+        )?;
+        recursive(
+            ctx,
+            &rgb,
+            &guide,
+            vertical,
+            self.params([h, w], 3, GUIDED | TRANSPOSE_GUIDE, decay, 0.),
+            &mut residual,
+            &mut scratch,
+        )?;
+        drop(rgb);
+
+        let [horizontal, vertical] = ports.guide_pass;
+        let decay = self.decay(1);
+        let mut transposed = ctx.acquire(ports.transposed)?;
+        let mut smooth = ctx.acquire(ports.smooth)?;
+        recursive(
+            ctx,
+            &guide,
+            &guide,
+            horizontal,
+            self.params([w, h], 1, 0, decay, 0.),
+            &mut transposed,
+            &mut scratch,
+        )?;
+        recursive(
+            ctx,
+            &transposed,
+            &guide,
+            vertical,
+            self.params([h, w], 1, 0, decay, 0.),
+            &mut smooth,
+            &mut scratch,
+        )?;
+        drop((scratch, guide, transposed));
+        let mut output = ctx.zeroed(ports.output, "Log-residual reconstructed signed RGB")?;
+        shader::Finalize {
+            source,
+            reference,
+            params,
+            tables,
+            destination: output.binding(),
+            guidance: smooth.read(),
+            scratch: residual.read(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
+
 #[cfg(test)]
 #[path = "log_reconstruction_test.rs"]
 mod tests;

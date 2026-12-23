@@ -5,7 +5,7 @@ kind: explanation
 
 # Wide-rendering experiments
 
-This is a historical record. The [render scheduler](../plans/render-scheduler.md) replaced the experimental worker, its feature flags and its width environment variable.
+This is a historical record. The [render scheduler](../plans/archived/render-scheduler.md) replaced the experimental worker, its feature flags and its width environment variable.
 
 ## Scope
 

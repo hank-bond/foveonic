@@ -1,18 +1,20 @@
 //! Builds typed dependency-ordered graphs and validates connections between operation ports.
 
 use crate::{color_space::ColorSpace, source::Result};
+use foveonic_engine::Geometry;
+pub(crate) mod boundary;
+pub(crate) mod contract;
 mod operation;
+pub(crate) use operation::on_nodes;
+mod ports;
+pub(crate) use ports::{Ports, RenderNode};
 mod reach;
 mod regions;
 pub use operation::Operation;
-pub(crate) use reach::{Footprint, Storage, Window};
-pub(crate) use regions::Demand;
+pub(crate) use reach::{SupportRule, Window};
 #[cfg(test)]
 pub(crate) use regions::{input_demand, lcm};
-
-/// Outputs with no layout of their own, such as evidence tables, are planned
-/// at the widest image layout: RGBA32 float.
-const UNDESCRIBED_BYTES_PER_PIXEL: u64 = 16;
+pub(crate) use regions::{Demand, StoredRegion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataType {
@@ -43,6 +45,7 @@ pub enum DataType {
     /// Cumulative native band offsets, indexed by tile, block and support.
     BandEstimates,
     PatternSeedTiles,
+    EdgeTiles,
     RatioTiles,
     BlackLevels,
     Histogram,
@@ -68,64 +71,93 @@ pub enum DataType {
     EncodedRgb16(crate::render::TiffColorSpace),
 }
 
+enum Storage {
+    Image(crate::image::Space),
+    Fixed(u64),
+    PerPixel(u64),
+    DefectMap,
+    HighlightMask,
+    BrightnessGuide,
+}
+
 impl DataType {
+    fn storage(self) -> Storage {
+        use crate::{
+            image::Space,
+            nodes::{finish::adaptive_tone, sensor::calibration},
+        };
+        use Storage::Image;
+
+        match self {
+            Self::CorrectedSensorRgb => Image(Space::CorrectedSensorRgb),
+            Self::CorrectedSensorBlue => Image(Space::CorrectedSensorBlue),
+            Self::SensorRgb => Image(Space::SensorRgb),
+            Self::SensorBlue => Image(Space::SensorBlue),
+            Self::SensorLayers => Image(Space::SensorLayers),
+            Self::ScalarField => Image(Space::ScalarField),
+            Self::SensorMask => Image(Space::SensorMask),
+            Self::Monochrome => Image(Space::Monochrome),
+            Self::LuminanceRatio => Image(Space::LuminanceRatio),
+            Self::SignedDetail => Image(Space::SignedDetail),
+            Self::CalibratedLayers => Image(Space::CalibratedLayers),
+            Self::NormalizedCodeRgb => Image(Space::NormalizedCodeRgb),
+            Self::LinearCodeRgb => Image(Space::LinearCodeRgb),
+            Self::SignedCodeRgb => Image(Space::SignedCodeRgb),
+            Self::UnsignedCodeRgb => Image(Space::UnsignedCodeRgb),
+            Self::LinearRgb(space) => Image(Space::LinearRgb(space)),
+            Self::ToneMappedRgb(space) => Image(Space::ToneMappedRgb(space)),
+            Self::EncodedRgb16(space) => Image(Space::EncodedRgb16(space)),
+            Self::BlackLevels => Storage::Fixed(calibration::BLACK_LEVELS_BYTES),
+            Self::Histogram => Storage::Fixed(calibration::HISTOGRAM_BYTES),
+            Self::AdaptiveToneFit => Storage::Fixed(adaptive_tone::FIT_BYTES),
+            Self::RowTable | Self::ShadowColorGuide => {
+                Storage::PerPixel(size_of::<[f32; 4]>() as u64)
+            }
+            Self::PhaseCells => Storage::PerPixel(size_of::<[f32; 6]>() as u64),
+            Self::DefectMap => Storage::DefectMap,
+            Self::HighlightMask => Storage::HighlightMask,
+            Self::PackedLabCodes
+            | Self::FilteredTiles
+            | Self::ConditionedTiles
+            | Self::BandEstimates => Storage::PerPixel(12),
+            Self::EdgeTiles | Self::PatternSeedTiles | Self::RatioTiles => Storage::PerPixel(4),
+            Self::HighlightEvidence => Storage::PerPixel(
+                crate::nodes::sensor::highlight_restoration::EVIDENCE_BYTES_PER_CELL,
+            ),
+            Self::DehazeAnalysis => Storage::Fixed(crate::nodes::finish::dehaze::ANALYSIS_BYTES),
+            Self::BrightnessGuide => Storage::BrightnessGuide,
+        }
+    }
+
     /// Image outputs carry physical dimensions and a canonical buffer layout.
     /// Tables, packed cells and reconstruction tiles are not displayable images.
     pub(crate) fn image_description(self, extent: [u32; 2]) -> Option<crate::image::Description> {
-        use crate::image::{Description, Space};
-        let space = match self {
-            Self::PhaseCells
-            | Self::DefectMap
-            | Self::HighlightMask
-            | Self::HighlightEvidence
-            | Self::PackedLabCodes => return None,
-            Self::CorrectedSensorRgb => Space::CorrectedSensorRgb,
-            Self::CorrectedSensorBlue => Space::CorrectedSensorBlue,
-            Self::SensorRgb => Space::SensorRgb,
-            Self::SensorBlue => Space::SensorBlue,
-            Self::SensorLayers => Space::SensorLayers,
-            Self::ScalarField => Space::ScalarField,
-            Self::SensorMask => Space::SensorMask,
-            Self::Monochrome => Space::Monochrome,
-            Self::LuminanceRatio => Space::LuminanceRatio,
-            Self::SignedDetail => Space::SignedDetail,
-            Self::CalibratedLayers => Space::CalibratedLayers,
-            Self::NormalizedCodeRgb => Space::NormalizedCodeRgb,
-            Self::LinearCodeRgb => Space::LinearCodeRgb,
-            Self::SignedCodeRgb => Space::SignedCodeRgb,
-            Self::UnsignedCodeRgb => Space::UnsignedCodeRgb,
-            Self::LinearRgb(space) => Space::LinearRgb(space),
-            Self::ToneMappedRgb(space) => Space::ToneMappedRgb(space),
-            Self::EncodedRgb16(space) => Space::EncodedRgb16(space),
-            Self::BrightnessGuide
-            | Self::BlackLevels
-            | Self::Histogram
-            | Self::RowTable
-            | Self::ShadowColorGuide
-            | Self::DehazeAnalysis
-            | Self::AdaptiveToneFit
-            | Self::FilteredTiles
-            | Self::ConditionedTiles
-            | Self::BandEstimates
-            | Self::PatternSeedTiles
-            | Self::RatioTiles => return None,
+        let Storage::Image(space) = self.storage() else {
+            return None;
         };
-        Some(Description::new(extent, space))
+        Some(crate::image::Description::new(extent, space))
     }
 
-    /// Bytes the planner reserves for an output of this type at `extent`.
-    pub(crate) fn planned_bytes(self, extent: [u32; 2]) -> Option<u64> {
+    /// Logical storage at this extent.
+    /// Returns None on overflow.
+    pub(crate) fn byte_len(self, extent: [u32; 2]) -> Option<u64> {
         use crate::nodes::sensor::{byte_mask, defect_set};
-        if let Some(description) = self.image_description(extent) {
-            return Some(description.byte_len());
-        }
-        match self {
-            Self::DefectMap => Some(defect_set::map_bytes(extent)),
-            Self::HighlightMask => Some(byte_mask::bytes(extent)),
-            _ => u64::from(extent[0])
-                .checked_mul(u64::from(extent[1]))?
-                .checked_mul(UNDESCRIBED_BYTES_PER_PIXEL),
-        }
+
+        let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+        let bytes = match self.storage() {
+            Storage::Image(space) => {
+                crate::image::Description::new(extent, space).checked_byte_len()?
+            }
+            Storage::Fixed(bytes) => bytes,
+            Storage::PerPixel(bytes) => pixels.checked_mul(bytes)?,
+            Storage::DefectMap => defect_set::map_bytes(extent),
+            Storage::HighlightMask => byte_mask::bytes(extent),
+            Storage::BrightnessGuide => {
+                use crate::nodes::finish::tone_equalizer::{guide_storage_bytes, GUIDE_SCALE};
+                guide_storage_bytes(extent, GUIDE_SCALE)?
+            }
+        };
+        Some(bytes)
     }
 }
 
@@ -155,18 +187,15 @@ impl From<crate::image::Space> for DataType {
     }
 }
 
-pub struct Node {
-    pub operation: Operation,
-    pub inputs: Vec<usize>,
-    pub outputs: Vec<usize>,
-}
+pub type Node = foveonic_engine::Node<Operation>;
 
 pub struct Output {
     pub producer: usize,
     pub data: DataType,
     pub name: &'static str,
+    // Inherited here means the source grid, even through a chain of inputs.
+    geometry: Geometry,
     cache_scope: String,
-    pub dependencies: Vec<usize>,
     pub(crate) view: Option<crate::image::View>,
 }
 
@@ -209,7 +238,6 @@ impl Graph {
         }
         for output in &self.outputs {
             retained.add_bytes(output.cache_scope.capacity());
-            retained.add_bytes(output.dependencies.capacity() * std::mem::size_of::<usize>());
         }
         complete.then_some(())
     }
@@ -251,69 +279,53 @@ impl Graph {
         self.retain_for_session(output);
     }
 
+    pub(crate) fn dependencies(&self, id: usize) -> &[usize] {
+        &self.nodes[self.outputs[id].producer].inputs
+    }
+
+    fn input_geometry(&self, inputs: &[usize]) -> Geometry {
+        inputs
+            .first()
+            .map_or(Geometry::Inherited, |&id| self.outputs[id].geometry)
+    }
+
     /// Requiring existing inputs prevents cycles and keeps execution order clear.
-    pub fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
-        let validation = (|| -> Result<DataType> {
-            if matches!(operation, Operation::LinearCodeRgb { white: 0, .. }) {
+    fn insert_node(
+        &mut self,
+        operation: Operation,
+        inputs: &[usize],
+        scope: &str,
+    ) -> Result<&[usize]> {
+        let validation = (|| -> Result<_> {
+            if matches!(
+                operation,
+                Operation::LinearCodeRgb(crate::graph::boundary::LinearCodeRgb { white: 0, .. })
+            ) {
                 return Err("linear RGB requires a nonzero nominal white".into());
             }
-            if matches!(operation, Operation::TransferLinearGain { data, .. } | Operation::LinearBasis { data, .. } if !matches!(data, DataType::LinearRgb(_) | DataType::LinearCodeRgb))
-            {
-                return Err("linear edit baking requires a linear sample base".into());
-            }
-            let (expected, output) = operation.types();
-            if inputs.len() != expected.len() {
-                return Err("wrong number of node inputs".into());
-            }
-            let reach = operation.reach();
-            if reach.inputs.len() != expected.len()
-                || reach.sides.len() != operation.side_outputs().len()
-                || reach
-                    .sides
-                    .iter()
-                    .flatten()
-                    .any(|(slot, _)| *slot >= expected.len())
-            {
-                return Err("operation reach does not match its ports".into());
-            }
-            for (&input, expected) in inputs.iter().zip(expected) {
-                let output = self.outputs.get(input).ok_or("node input does not exist")?;
-                if output.data != expected {
-                    return Err(format!(
-                        "incompatible node input: expected {expected:?}, received {:?}",
-                        output.data
-                    )
-                    .into());
-                }
-            }
-            Ok(output)
+            let ports = operation.ports();
+            foveonic_engine::validate(inputs, &ports, operation.region_requirements(), |id| {
+                self.outputs.get(id).map(|o| o.data)
+            })?;
+            Ok(ports.outputs)
         })();
-        let output = validation.map_err(|error| crate::support::reported_error("graph.add", error, crate::support::OperationContext {
+        let declared = validation.map_err(|error| crate::support::reported_error("graph.add", error, crate::support::OperationContext {
             component: Some("graph".into()), phase: Some("validate-node-inputs".into()),
             settings: Some(serde_json::json!({"operation":operation.kind(),"label":operation.label(),
                 "inputs":inputs,"input_types":inputs.iter().map(|&id|self.outputs.get(id).map(|output|format!("{:?}",output.data))).collect::<Vec<_>>()})),
             ..Default::default()
         }))?;
-        let id = self.outputs.len();
         let producer = self.nodes.len();
-        self.outputs.push(Output {
-            producer,
-            data: output,
-            name: operation.output_name(),
-            cache_scope: String::new(),
-            dependencies: inputs.to_vec(),
-            view: None,
-        });
-        let mut outputs = vec![id];
-        let reads = operation.reach().sides;
-        for ((name, data), slots) in operation.side_outputs().into_iter().zip(reads) {
+        let mut outputs = Vec::with_capacity(declared.len());
+        let inherited = self.input_geometry(inputs);
+        for output in declared {
             outputs.push(self.outputs.len());
             self.outputs.push(Output {
                 producer,
-                data,
-                name,
-                cache_scope: String::new(),
-                dependencies: slots.iter().map(|(slot, _)| inputs[*slot]).collect(),
+                data: output.data,
+                name: output.name,
+                geometry: output.geometry.relative_to(inherited),
+                cache_scope: scope.to_owned(),
                 view: None,
             });
         }
@@ -322,23 +334,23 @@ impl Graph {
             inputs: inputs.to_vec(),
             outputs,
         });
-        Ok(id)
+        Ok(&self.nodes[producer].outputs)
     }
 
-    /// Distinguish repeated numerical operations at different recipe boundaries.
-    /// Public inspection names stay independent of their stable cache scope.
+    // Tests construct arbitrary graphs, including invalid connections.
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
+        self.add_scoped(operation, inputs, "")
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_scoped(
         &mut self,
         operation: Operation,
         inputs: &[usize],
         scope: &str,
     ) -> Result<usize> {
-        let id = self.add(operation, inputs)?;
-        let producer = self.outputs[id].producer;
-        for output in &self.nodes[producer].outputs {
-            self.outputs[*output].cache_scope = scope.to_owned();
-        }
-        Ok(id)
+        Ok(self.insert_node(operation, inputs, scope)?[0])
     }
 
     /// Append an independently authored branch with separate cache identities.
@@ -380,12 +392,12 @@ impl Graph {
                     producer,
                     data: output.data,
                     name: output.name,
+                    geometry: output.geometry,
                     cache_scope: if output.cache_scope.is_empty() {
                         scope.to_owned()
                     } else {
                         format!("{scope}/{}", output.cache_scope)
                     },
-                    dependencies: output.dependencies.iter().map(|id| mapping[*id]).collect(),
                     view: output.view,
                 });
             }
@@ -407,6 +419,7 @@ impl Graph {
         mapping
     }
 
+    #[cfg(test)]
     /// Finds a named output of the node that produced `output`.
     /// Names are local to that producer, so repeated operation names stay unambiguous.
     pub fn named_output(&self, output: usize, name: &str) -> Result<usize> {
@@ -423,8 +436,116 @@ impl Graph {
             .ok_or_else(|| format!("node output {name:?} does not exist").into())
     }
 
-    /// A node may run without keeping every side output. Track which outputs
-    /// are needed so a cached main result does not hide a missing side result.
+    /// Resolve identities before planning. Recipes transfer every external
+    /// output ID here so a removed stage leaves no separate cache identity.
+    pub(crate) fn resolve_identities<'a>(
+        &mut self,
+        input_extent: [u32; 2],
+        roots: impl Iterator<Item = &'a mut usize>,
+    ) {
+        if !self
+            .nodes
+            .iter()
+            .any(|node| node.operation.passes_through())
+        {
+            return;
+        }
+        let mut source: Vec<_> = (0..self.outputs.len()).collect();
+        for node in &mut self.nodes {
+            if !node.operation.passes_through() {
+                continue;
+            }
+            let [output] = node.outputs[..] else {
+                unreachable!("identity has a single output")
+            };
+            let input = source[node.inputs[0]];
+            // A malformed repair must still validate every input, including its map.
+            let grid = self.outputs[output].geometry.resolve(input_extent);
+            if node
+                .inputs
+                .iter()
+                .any(|&id| self.outputs[source[id]].geometry.resolve(input_extent) != grid)
+            {
+                continue;
+            }
+            let view = self.outputs[input].view;
+            let out = &mut self.outputs[output];
+            if out.view.is_none() || out.view == view {
+                source[output] = input;
+            } else {
+                // The recipe assigned a new frame here. Preserve that metadata
+                // without keeping the other inputs of the neutral operation.
+                node.operation = crate::graph::boundary::ImageAlias {
+                    data: out.data,
+                    output: out.name,
+                    dehaze_basis: None,
+                }
+                .into();
+                node.inputs.truncate(1);
+            }
+        }
+
+        let roots: Vec<_> = roots.collect();
+        let mut live = vec![false; self.outputs.len()];
+        for id in &roots {
+            live[source[**id]] = true;
+        }
+        // Keep complete port lists on surviving nodes. Per-output demand is
+        // resolved later, when the graph knows which values are cached.
+        for node in self.nodes.iter().rev() {
+            if node.outputs.iter().any(|&id| live[id]) {
+                for &id in &node.inputs {
+                    live[source[id]] = true;
+                }
+                for &id in &node.outputs {
+                    live[id] = true;
+                }
+            }
+        }
+
+        self.compact(&source, &live, roots);
+    }
+
+    fn compact(&mut self, source: &[usize], live: &[bool], roots: Vec<&mut usize>) {
+        let mut compact = vec![None; live.len()];
+        for (new, old) in (0..live.len()).filter(|&id| live[id]).enumerate() {
+            compact[old] = Some(new);
+        }
+        let map = |id: usize| compact[source[id]];
+        let mut keep = live.iter();
+        self.outputs.retain(|_| *keep.next().unwrap());
+        let mut producer = 0;
+        self.nodes.retain_mut(|node| {
+            if compact[node.outputs[0]].is_none() {
+                return false;
+            }
+            for id in &mut node.inputs {
+                *id = map(*id).unwrap();
+            }
+            for id in &mut node.outputs {
+                *id = map(*id).unwrap();
+                self.outputs[*id].producer = producer;
+            }
+            producer += 1;
+            true
+        });
+        for group in [
+            &mut self.session_outputs,
+            &mut self.sensor_data_outputs,
+            &mut self.patch_inputs,
+        ] {
+            for id in std::mem::take(group).into_iter().filter_map(map) {
+                if !group.contains(&id) {
+                    group.push(id);
+                }
+            }
+        }
+        for id in roots {
+            *id = map(*id).unwrap();
+        }
+    }
+
+    /// A cached result does not satisfy requests for other outputs of its node.
     pub fn required(&self, roots: &[usize]) -> Result<Vec<bool>> {
         self.required_until(roots, &vec![false; self.outputs.len()])
     }
@@ -441,7 +562,7 @@ impl Graph {
             if !required[id] {
                 required[id] = true;
                 if !cached[id] {
-                    pending.extend_from_slice(&output.dependencies);
+                    pending.extend_from_slice(&self.nodes[output.producer].inputs);
                 }
             }
         }

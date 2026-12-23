@@ -5,15 +5,23 @@
 //! whole-frame comparisons measure the resulting integer-code error explicitly.
 //! The doubled route's physical margins use the nonnegative resized guide and
 //! unit residual, independently of native allocation aliases.
+use super::{histogram_bilateral, scalar_bilateral};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In, InitialContents::Unspecified, LuminanceRatio,
+            NodeIdentity, Out, PreparedNode, ReadBinding, Run, Scratch, Sensor, Slot, TableSlot,
+            UniformSlot, UnsignedCodeRgb,
+        },
+        SupportRule::Global,
+        Window::Whole,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
+use std::sync::Arc;
+
 // Kept in the parameter key so same-size and doubled reconstruction never alias.
 // Shader entry points are selected on the host. The flag is not a camera mode.
 const SAME_SIZE_OUTPUT: f32 = 1.;
@@ -32,17 +40,23 @@ struct Params {
     noise: [f32; 4],
     noise_low: [f32; 4],
 }
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::blue_guided_reconstruct);
+}
+
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    spatial: Vec<[f32; 2]>,
+    spatial: Shared<[f32; 2]>,
     blue_filter: Option<BlueFilter>,
 }
 
 #[derive(Clone, Debug)]
 enum BlueFilter {
-    Histogram(super::histogram_bilateral::Prepared),
-    Scalar(super::scalar_bilateral::Prepared),
+    Histogram(histogram_bilateral::Prepared),
+    Scalar(scalar_bilateral::Prepared),
 }
 impl BlueFilter {
     fn with_extent(self, extent: [u32; 2]) -> Result<Self> {
@@ -51,21 +65,34 @@ impl BlueFilter {
             Self::Scalar(filter) => Self::Scalar(filter.with_extent(extent)?),
         })
     }
-    fn apply(&self, gpu: &Context, input: &ReadGuard, profile: &mut Profile) -> Result<ReadGuard> {
+    fn declare(&self, b: &mut Builder<Ports>) -> FilterWork {
         match self {
-            Self::Histogram(filter) => {
-                super::histogram_bilateral::apply(gpu, input, filter, profile)
-            }
-            Self::Scalar(filter) => super::scalar_bilateral::apply(gpu, input, filter, profile),
+            Self::Histogram(filter) => FilterWork::Histogram(filter.declare(b)),
+            Self::Scalar(filter) => FilterWork::Scalar(filter.declare(b)),
         }
     }
 }
+
+enum FilterWork {
+    Histogram(histogram_bilateral::Work<Ports>),
+    Scalar(scalar_bilateral::Work<Ports>),
+}
+
+impl FilterWork {
+    fn apply(self, ctx: &mut Run<Ports>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
+        match self {
+            Self::Histogram(filter) => filter.apply(ctx, input),
+            Self::Scalar(filter) => filter.apply(ctx, input),
+        }
+    }
+}
+
 impl Prepared {
     pub(crate) fn new(
         extent: [u32; 2],
         suppression: f32,
         noise: [f64; 3],
-        blue_filter: Option<super::histogram_bilateral::Prepared>,
+        blue_filter: Option<histogram_bilateral::Prepared>,
     ) -> Result<Self> {
         let [w, h] = extent;
         if w < MIN_SIDE
@@ -106,7 +133,7 @@ impl Prepared {
                     0.,
                 ],
             },
-            spatial,
+            spatial: spatial.into(),
             blue_filter: blue_filter.map(BlueFilter::Histogram),
         })
     }
@@ -115,7 +142,7 @@ impl Prepared {
     pub(crate) fn same_size(
         extent: [u32; 2],
         noise: [f64; 3],
-        filter: Option<super::histogram_bilateral::Prepared>,
+        filter: Option<histogram_bilateral::Prepared>,
     ) -> Result<Self> {
         if filter
             .as_ref()
@@ -132,7 +159,7 @@ impl Prepared {
     pub(crate) fn native_size(
         extent: [u32; 2],
         noise: [f64; 3],
-        filter: Option<super::scalar_bilateral::Prepared>,
+        filter: Option<scalar_bilateral::Prepared>,
     ) -> Result<Self> {
         if filter.as_ref().is_some_and(|f| f.extent() != extent) {
             return Err("native reconstruction filter extent mismatch".into());
@@ -181,173 +208,197 @@ impl Prepared {
             .transpose()?;
         Ok(self)
     }
-    pub(crate) fn key(&self) -> Key {
-        let key = Key::pod(&self.params).slice(&self.spatial);
+}
+
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        let key = Key::pod(&self.params).with_shared(&self.spatial);
         match &self.blue_filter {
             Some(BlueFilter::Histogram(filter)) => key.with(&1_u32).join(filter.key()),
             Some(BlueFilter::Scalar(filter)) => key.with(&2_u32).join(filter.key()),
             None => key.with(&0_u32),
         }
     }
-}
-pub(crate) struct Output {
-    pub rgb: ReadGuard,
-    pub residual: ReadGuard,
-}
-pub(crate) fn apply(
-    gpu: &Context,
-    guide: &ReadGuard,
-    preprocessed: &ReadGuard,
-    color: &ReadGuard,
-    blue: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [w, h] = prepared.extent();
-    let low = u64::from(w) * u64::from(h);
-    let high = low * 4;
-    if guide.size() != low * 12
-        || preprocessed.size() != low * 12
-        || color.size() != low * 12
-        || blue.size()
-            != if prepared.params.controls[3] == NATIVE_SIZE_OUTPUT {
-                low * 4
-            } else {
-                high * 4
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |p, bytes| {
+            p.spatial.account(bytes);
+            match &p.blue_filter {
+                Some(BlueFilter::Histogram(filter)) => filter.account(bytes),
+                Some(BlueFilter::Scalar(filter)) => filter.account(bytes),
+                None => {}
             }
-    {
-        return Err("blue-guided reconstruction input geometry mismatch".into());
+        });
+        Some(())
     }
-    if !prepared.doubles_output() {
-        return apply_same_size(gpu, guide, color, blue, prepared, profile);
-    }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let spatial = gpu.upload("Quarter-cell spatial weights", &prepared.spatial)?;
-    let mut vertical = gpu.storage("Double-word resized vertical guide", low * 2 * 3 * 8)?;
-    let mut signed = gpu.storage("Signed code guide", high * 12)?;
-    let mut repaired = gpu.storage("Blue outlier correction", high * 4)?;
-    let mut residual = gpu.storage("Reconstructed residual gain", high * 4)?;
-    let mut trace = gpu.trace(
-        profile.mode.gpu(),
-        if prepared.blue_filter.is_some() { 3 } else { 4 },
-    );
-    gpu.dispatch(
-        Kernel::BlueGuideVertical,
-        &mut [
-            (0, Read(&uniform)),
-            (1, Read(preprocessed)),
-            (5, Write(vertical.write())),
-        ],
-        [w.div_ceil(8), (h * 2).div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::BlueOutliers,
-        &mut [
-            (0, Read(&uniform)),
-            (4, Read(blue)),
-            (7, Write(repaired.write())),
-        ],
-        [(w * 2).div_ceil(8), (h * 2).div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::BlueGuideHorizontal,
-        &mut [
-            (0, Read(&uniform)),
-            (4, Read(&repaired)),
-            (5, Read(&vertical)),
-            (6, Write(signed.write())),
-        ],
-        [(w * 2).div_ceil(8), (h * 2).div_ceil(8)],
-        &mut trace,
-    );
-    // The signed guide follows repaired original blue. Filtering changes only
-    // the restoration residual, so retain both immutable blue histories.
-    let filtered = if let Some(filter) = &prepared.blue_filter {
-        gpu.finish_trace(&trace, profile)?;
-        let output = filter.apply(gpu, &repaired, profile)?;
-        trace = gpu.trace(profile.mode.gpu(), 1);
-        Some(output)
-    } else {
-        None
-    };
-    let restoration_blue = filtered.as_ref().unwrap_or(&repaired);
-    // The vertical guide's double-word lanes occupy exactly one full-resolution RGB plane.
-    // Its last read was submitted by the horizontal guide pass.
-    let mut rgb = vertical;
-    gpu.dispatch(
-        Kernel::BlueGuidedRestore,
-        &mut [
-            (0, Read(&uniform)),
-            (1, Read(guide)),
-            (2, Read(color)),
-            (3, Read(&spatial)),
-            (4, Read(restoration_blue)),
-            (6, Read(&signed)),
-            (8, Write(rgb.write())),
-            (9, Write(residual.write())),
-        ],
-        [(w * 2).div_ceil(8), (h * 2).div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(Output { rgb, residual })
-}
-fn apply_same_size(
-    gpu: &Context,
-    guide: &ReadGuard,
-    color: &ReadGuard,
-    blue: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [w, h] = prepared.extent();
-    let n = u64::from(w) * u64::from(h);
-    let uniform = gpu.uniform(&prepared.params)?;
-    let mut rgb = gpu.storage("Same-resolution code RGB", n * 12)?;
-    let mut residual = gpu.storage("Same-resolution detail residual", n * 4)?;
-    let mean = if prepared.params.controls[3] == NATIVE_SIZE_OUTPUT {
-        blue.clone()
-    } else {
-        let mut mean = gpu.storage("Averaged calibrated blue", n * 4)?;
-        let mut trace = gpu.trace(profile.mode.gpu(), 1);
-        gpu.dispatch(
-            Kernel::ReducedBlue,
-            &mut [
-                (0, Read(&uniform)),
-                (4, Read(blue)),
-                (7, Write(mean.write())),
-            ],
-            [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
-        );
-        gpu.finish_trace(&trace, profile)?;
-        mean
-    };
-    let filtered = prepared
-        .blue_filter
-        .as_ref()
-        .map(|f| f.apply(gpu, &mean, profile))
-        .transpose()?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ReducedRestore,
-        &mut [
-            (0, Read(&uniform)),
-            (1, Read(guide)),
-            (2, Read(color)),
-            (4, Read(filtered.as_ref().unwrap_or(&mean))),
-            (8, Write(rgb.write())),
-            (9, Write(residual.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(Output { rgb, residual })
 }
 
+enum Reconstruction {
+    Doubled {
+        spatial: TableSlot<Ports, [f32; 2]>,
+        signed: Slot<Ports, [f32; 3]>,
+        repaired: Slot<Ports, f32>,
+    },
+    Reduced {
+        averaged: Option<Slot<Ports, f32>>,
+    },
+}
+
+pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    reconstruction: Reconstruction,
+    filter: Option<FilterWork>,
+    pub guide: In<Self, Sensor>,
+    pub preprocessed: In<Self, Sensor>,
+    pub color: In<Self, Sensor>,
+    pub blue: In<Self, CorrectedSensorBlue>,
+    pub rgb: Out<Self, UnsignedCodeRgb>,
+    pub residual: Out<Self, LuminanceRatio>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = (Image<UnsignedCodeRgb>, Image<LuminanceRatio>);
+
+    fn node_label(&self) -> &'static str {
+        if self.doubles_output() {
+            "reconstruct full-resolution color"
+        } else {
+            "reconstruct same-resolution color"
+        }
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let grid = Fixed(self.output_extent());
+        let rgb = b.output("reconstruction.rgb", UnsignedCodeRgb, grid);
+        let residual = b.output("reconstruction.residual", LuminanceRatio, grid);
+        b.always_written(&rgb);
+        b.always_written(&residual);
+        let reconstruction = if self.doubles_output() {
+            Reconstruction::Doubled {
+                spatial: b.table_slot("Quarter-cell spatial weights", self.spatial.len()),
+                signed: b.plane("Signed code guide", Unspecified, grid),
+                repaired: b.plane("Blue outlier correction", Unspecified, grid),
+            }
+        } else {
+            Reconstruction::Reduced {
+                averaged: (self.blue_extent() != self.extent())
+                    .then(|| b.plane("Averaged calibrated blue", Unspecified, grid)),
+            }
+        };
+        // Filtering affects only the residual. The signed guide reads repaired blue.
+        let filter = self
+            .blue_filter
+            .as_ref()
+            .filter(|_| b.needed(&residual))
+            .map(|filter| filter.declare(b));
+        Ports {
+            params: b.uniform(),
+            reconstruction,
+            filter,
+            guide: b.input(Sensor, Global, Whole),
+            preprocessed: b.input(Sensor, Global, Whole),
+            color: b.input(Sensor, Global, Whole),
+            blue: b.input_grid(
+                CorrectedSensorBlue,
+                Fixed(self.blue_extent()),
+                Global,
+                Whole,
+            ),
+            rgb,
+            residual,
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let source = ctx.read(ports.guide).binding();
+        let color = ctx.read(ports.color).binding();
+        let blue = ctx.read(ports.blue).binding();
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        match ports.reconstruction {
+            Reconstruction::Reduced { averaged } => {
+                let mut mean;
+                let mut blue = blue;
+                if let Some(slot) = averaged {
+                    mean = ctx.acquire(slot)?;
+                    shader::ReducedBlue {
+                        params,
+                        blue,
+                        repaired: mean.write(),
+                    }
+                    .dispatch(ctx);
+                    blue = mean.read();
+                }
+
+                if let Some(filter) = ports.filter {
+                    mean = filter.apply(ctx, blue)?;
+                    blue = mean.read();
+                }
+                let mut rgb = ctx.output(ports.rgb)?;
+                let mut residual = ctx.output(ports.residual)?;
+                shader::ReducedRestore {
+                    params,
+                    source,
+                    color,
+                    blue,
+                    rgb: rgb.binding(),
+                    residual: residual.binding(),
+                }
+                .dispatch(ctx);
+                Ok((rgb, residual))
+            }
+            Reconstruction::Doubled {
+                spatial,
+                signed,
+                repaired,
+            } => {
+                let extent = self.output_extent();
+                let spatial = ctx.upload_declared(spatial, &self.spatial)?;
+                // Two words per sample at half width occupy exactly one full RGB plane.
+                let mut rgb = ctx.output(ports.rgb)?;
+                let mut signed = ctx.acquire(signed)?.flatten();
+                let mut repaired = ctx.acquire(repaired)?;
+                shader::BlueGuideVertical {
+                    params,
+                    source: ctx.read(ports.preprocessed).binding(),
+                    vertical: rgb.binding(),
+                }
+                .dispatch_over(ctx.gpu, [ctx.extent[0], extent[1]]);
+                shader::BlueOutliers {
+                    params,
+                    blue,
+                    repaired: repaired.write(),
+                }
+                .dispatch_over(ctx.gpu, extent);
+                shader::BlueGuideHorizontal {
+                    params,
+                    blue: repaired.read(),
+                    vertical: rgb.read(),
+                    signed_guide: signed.write(),
+                }
+                .dispatch_over(ctx.gpu, extent);
+                if let Some(filter) = ports.filter {
+                    repaired = filter.apply(ctx, repaired.read())?;
+                }
+                let mut residual = ctx.output(ports.residual)?;
+                shader::BlueGuidedRestore {
+                    params,
+                    source,
+                    color,
+                    spatial: spatial.binding(),
+                    blue: repaired.read(),
+                    signed_guide: signed.read(),
+                    rgb: rgb.binding(),
+                    residual: residual.binding(),
+                }
+                .dispatch_over(ctx.gpu, extent);
+                Ok((rgb, residual))
+            }
+        }
+    }
+}
 #[cfg(test)]
 #[path = "blue_guided_reconstruct_test.rs"]
 mod tests;

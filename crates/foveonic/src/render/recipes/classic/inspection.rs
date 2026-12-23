@@ -13,7 +13,10 @@ pub(super) fn outputs(metadata: Option<&Metadata>, settings: &Settings) -> Vec<&
     if route.repair {
         names.push("repair.layers");
     }
-    if route.red_detail().unwrap_or(false) {
+    if route
+        .red_detail_strength()
+        .is_ok_and(|strength| strength.is_some())
+    {
         names.push("red-detail.layers");
     }
     if route.highlights().unwrap_or(false) {

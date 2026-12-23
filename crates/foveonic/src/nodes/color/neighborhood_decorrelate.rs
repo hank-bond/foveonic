@@ -4,12 +4,11 @@
 //! Each GPU destination replays its contributing centers in that same order.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Slot, TableSlot, UniformSlot,
+        WriteBinding,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -23,8 +22,8 @@ struct Params {
 pub(crate) struct Prepared {
     params: Params,
     model: [[f32; 2]; 9],
-    intensity: Vec<f32>,
-    range: Vec<f32>,
+    intensity: Shared<f32>,
+    range: Shared<f32>,
 }
 
 impl Prepared {
@@ -60,8 +59,8 @@ impl Prepared {
                 let high = v as f32;
                 [high, (v - f64::from(high)) as f32]
             }),
-            intensity,
-            range,
+            intensity: intensity.into(),
+            range: range.into(),
         })
     }
 
@@ -69,59 +68,80 @@ impl Prepared {
         [self.params.shape[0], self.params.shape[1]]
     }
 
+    pub(super) fn account(&self, bytes: &mut RetainedBytes) {
+        self.intensity.account(bytes);
+        self.range.account(bytes);
+    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
             .slice(&self.model)
-            .slice(&self.intensity)
-            .slice(&self.range)
+            .with_shared(&self.intensity)
+            .with_shared(&self.range)
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    let pixels = u64::from(width) * u64::from(height);
-    if input.size() != pixels * 12 {
-        return Err("neighborhood noise input does not match its extent".into());
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::neighborhood_decorrelate);
+    crate::gpu::bindings!(color::neighborhood_decorrelate_stats);
+}
+
+pub(super) struct Work<P> {
+    params: UniformSlot<P, Params>,
+    model: TableSlot<P, [f32; 2]>,
+    intensity: TableSlot<P, f32>,
+    range: TableSlot<P, f32>,
+    stats: Slot<P, [f32; 7]>,
+}
+
+impl Prepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            params: b.uniform(),
+            model: b.table_slot("Neighborhood variance coefficients", self.model.len()),
+            intensity: b.table_slot("Neighborhood intensity weights", self.intensity.len()),
+            range: b.table_slot("Neighborhood range weights", self.range.len()),
+            stats: b.plane(
+                "Neighborhood noise statistics",
+                Zeroed,
+                foveonic_engine::Geometry::Inherited,
+            ),
+        }
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let model = gpu.upload("Neighborhood variance coefficients", &prepared.model)?;
-    let intensity = gpu.upload("Neighborhood intensity weights", &prepared.intensity)?;
-    let range = gpu.upload("Neighborhood range weights", &prepared.range)?;
-    let mut stats = gpu.storage("Neighborhood noise statistics", pixels * 28)?;
-    let mut output = gpu.storage("Decorrelated RGB", pixels * 12)?;
-    let groups = [width.div_ceil(8), height.div_ceil(8)];
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        Kernel::NeighborhoodNoiseStats,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&model)),
-            (3, Read(&intensity)),
-            (4, Write(stats.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::NeighborhoodDecorrelate,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&stats)),
-            (3, Read(&range)),
-            (4, Write(output.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    pub(super) fn apply<P>(
+        &self,
+        ctx: &mut Run<P>,
+        work: Work<P>,
+        source: ReadBinding<f32>,
+        destination: WriteBinding<f32>,
+    ) -> Result<()> {
+        let [width, height] = self.extent();
+        source.check_size([width, height, 3])?;
+        let params = &ctx.upload_uniform(work.params, &self.params)?;
+        let model = ctx.upload_declared(work.model, &self.model)?;
+        let intensity = ctx.upload_declared(work.intensity, &self.intensity)?;
+        let range = ctx.upload_declared(work.range, &self.range)?;
+
+        let mut stats = ctx.acquire(work.stats)?.flatten();
+        shader::NeighborhoodNoiseStats {
+            source,
+            params,
+            model: model.binding(),
+            intensity: intensity.binding(),
+            stats: stats.write(),
+        }
+        .dispatch(ctx);
+        shader::NeighborhoodDecorrelate {
+            source,
+            params,
+            stats: stats.read(),
+            range_weights: range.binding(),
+            destination,
+        }
+        .dispatch(ctx);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

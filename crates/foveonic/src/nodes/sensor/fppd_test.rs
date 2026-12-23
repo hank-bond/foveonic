@@ -1,22 +1,17 @@
 //! Checks sparse gain and paired interpolation context and branches.
 use super::*;
+use crate::{gpu::Context, graph::contract::check_allocation};
 #[test]
 fn rejects_unowned_patch_context() {
-    assert!(Prepared::new([40, 40], [10, 11, 16, 32], [1, 1], vec![1.; 2], true).is_err());
-    assert!(Prepared::new([40, 40], [11, 11, 16, 32], [1, 1], vec![1.; 2], true).is_ok());
+    assert!(Mono::new([40, 40], [10, 11, 16, 32], [1, 1], vec![1.; 2]).is_err());
+    assert!(Mono::new([40, 40], [11, 11, 16, 32], [1, 1], vec![1.; 2]).is_ok());
 }
 #[test]
 #[ignore = "gpu"]
 fn sparse_chroma_and_all_paired_luma_branches() {
     let gpu = Context::test();
-    let p = Prepared::new(
-        [19, 17],
-        [2, 3, 8, 8],
-        [2, 2],
-        vec![1.5, 0.5, 2., 3., 4., 5.],
-        false,
-    )
-    .unwrap();
+    let extent = [19, 17];
+    let p = Color::new(extent, [2, 3, 8, 8], [2, 2], vec![1.5, 0.5, 2., 3., 4., 5.]).unwrap();
     let values = (0..19 * 17 * 3)
         .map(|v| v as f32 + 0.125)
         .collect::<Vec<_>>();
@@ -30,10 +25,21 @@ fn sparse_chroma_and_all_paired_luma_branches() {
         }
     }
     let input = gpu.upload("Sparse chroma fixture", &values).unwrap();
-    let out = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let out = check_allocation(
+        gpu.executor(),
+        "FppdColor",
+        &Arc::new(p),
+        extent,
+        &[(&input, extent)],
+        &[true],
+    );
     assert_eq!(
-        gpu.readback(&out).unwrap(),
+        gpu.readback(out.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&expected)
+    );
+    assert_eq!(
+        gpu.readback(&input).unwrap(),
+        bytemuck::cast_slice::<_, u8>(&values)
     );
     // Source-derived fixtures independently checked against the complete native
     // luma wrapper. Each targets a different branch of the paired interpolation.
@@ -73,6 +79,7 @@ fn sparse_chroma_and_all_paired_luma_branches() {
             false,
         ),
     ];
+    let extent = [40, 40];
     for (index, (pattern, masked)) in patterns.iter().enumerate() {
         let mut values = vec![100.; 40 * 40];
         for row in 0..4 {
@@ -89,13 +96,24 @@ fn sparse_chroma_and_all_paired_luma_branches() {
         } else {
             vec![]
         };
-        let p = Prepared::new([40, 40], [16, 16, 16, 32], [1, 1], vec![1.1, 0.9], true)
+        let p = Mono::new(extent, [16, 16, 16, 32], [1, 1], vec![1.1, 0.9])
             .unwrap()
             .with_defects(defects.clone())
             .unwrap();
         let input = gpu.upload("Paired luma fixture", &values).unwrap();
-        let out = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&out).unwrap();
+        let out = check_allocation(
+            gpu.executor(),
+            "FppdMono",
+            &Arc::new(p),
+            extent,
+            &[(&input, extent)],
+            &[true],
+        );
+        let bytes = gpu.readback(out.buffer()).unwrap();
+        assert_eq!(
+            gpu.readback(&input).unwrap(),
+            bytemuck::cast_slice::<_, u8>(&values)
+        );
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = scalar_pair(&values, 40, 16, 16, &defects, [1.1, 0.9]);
         assert_eq!(

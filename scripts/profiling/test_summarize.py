@@ -43,6 +43,34 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(stage['samples_per_profile']['median'], 2.)
         self.assertEqual(result['activity_per_profile'][0]['counts']['dispatches']['median'], 2.)
 
+    def test_partial_gpu_diagnostic_preserves_only_host_totals(self):
+        profile = {'host': [{'stage': 'encode', 'milliseconds': 2.}],
+                   'gpu': [{'stage': 'solve', 'milliseconds': 3.}]}
+        untimed = {'stage': 'solve', 'milliseconds': None}
+        for sample in (profile, {'host': profile['host']}, {**profile, 'gpu': [*profile['gpu'], untimed]}):
+            rows = [event('processing', {'profile': sample, 'activity': {'dispatches': 2}}, 'gpu')]
+            result = summarize(rows)['modes']['gpu']
+            self.assertEqual([stage['domain'] for stage in result['stages']], ['host'])
+            self.assertEqual(result['incomplete_gpu_profiles'], 1)
+
+    def test_wall_keeps_activity_without_requesting_a_gpu_timing(self):
+        row = event('processing', {'profile': {'gpu': [{'stage': 'tone', 'milliseconds': None}]},
+                                   'activity': {'dispatches': 1}}, 'wall')
+        result = summarize([row])['modes']['wall']
+        self.assertEqual(result['incomplete_gpu_profiles'], 0)
+        self.assertEqual(result['stages'], [])
+
+    def test_cli_profile_without_activity_keeps_available_export_timings(self):
+        timing = {'kernel': 'tone', 'stage': 'tone', 'clock_id': 1, 'submission': 2,
+                  'dispatch': 0, 'milliseconds': 0.}
+        rows = [event('session', {'profile': {'gpu': []}}, 'gpu'),
+                event('export', {'profile': {'gpu': [timing]}}, 'gpu')]
+        result = summarize(rows)['modes']['gpu']
+        self.assertEqual(result['incomplete_gpu_profiles'], 0)
+        self.assertEqual(result['stages'][0]['per_profile_total_ms']['median'], 0.)
+        rows.append(event('export', {'profile': {'gpu': [{**timing, 'milliseconds': None}]}}, 'gpu'))
+        self.assertEqual(summarize(rows)['modes']['gpu']['incomplete_gpu_profiles'], 1)
+
     def test_native_windows_join_upstream_records_and_exclude_warmup_and_cancellation(self):
         profile = lambda milliseconds: {'host': [{'stage': 'prepare', 'milliseconds': milliseconds}], 'gpu': []}
         rows = [event('processing', {'revision': 4, 'profile': profile(500.)}, external_ns=500_000_000),

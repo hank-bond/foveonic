@@ -1,6 +1,7 @@
 //! Checks original-source mono recipes, selective inspection, mode-switch cache identity, and export boundaries.
 
 use super::*;
+use crate::gpu::shader;
 use crate::{
     image::{Layout, Space},
     inspection::Artifact,
@@ -68,6 +69,82 @@ fn neutral(bytes: &[u8]) {
     }
 }
 
+fn check_regions(
+    engine: &Engine,
+    session: &mut NativePhoto,
+    mut settings: Settings,
+    middle_x: fn(u32) -> u32,
+) -> Profile {
+    let mut profile = Profile::new(Mode::Wall);
+    let full = engine
+        .render(session.source(), &settings, &mut profile)
+        .unwrap();
+    let expected = engine.readback_image(&full).unwrap();
+    let [width, height] = full.view().extent;
+    for [x, y] in [
+        [0, 0],
+        [middle_x(width), height / 2],
+        [width - 480, height - 320],
+    ] {
+        settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
+        let tile = session_image(engine, session, &settings);
+        assert_eq!(tile.view().extent, [480, 320]);
+        // The patch is stored on its planned rectangle and shows its
+        // crop of it.
+        let [left, top, ..] = tile.view().crop.map(|v| v as usize);
+        let stored = tile.description().extent[0] as usize;
+        let bytes = engine.readback_image(&tile).unwrap();
+        for row in 0..320 {
+            let at = ((top + row) * stored + left) * 12;
+            let start = (((y as usize + row) * width as usize + x as usize) * 3) * 4;
+            assert_eq!(
+                &bytes[at..at + 480 * 12],
+                &expected[start..start + 480 * 12],
+                "regional render at {x},{y}"
+            );
+        }
+    }
+    settings.parameters.preview_region = None;
+    let completed = session_image(engine, session, &settings);
+    same(
+        &engine.readback_image(&completed).unwrap(),
+        &expected,
+        "full render after regional requests",
+    );
+    profile
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn box_contrast_regional_matches_full_at_the_right_edge() {
+    let engine = Engine::test_executor();
+    let mut source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+    // Select box contrast and keep the right edge in sensor coordinates.
+    let metadata = Arc::make_mut(&mut source.metadata);
+    metadata.record.extent.orientation = 0;
+    metadata
+        .calibration
+        .matrices
+        .get_mut("CaptureISO")
+        .unwrap()
+        .values[0] = 800.;
+    let mut session = NativePhoto::new(source);
+    for (rendering, sharpen) in [
+        (Rendering::Color, true),
+        (Rendering::Color, false),
+        (Rendering::Monochrome, true),
+    ] {
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.rendering = rendering;
+        settings.sharpening_enabled = sharpen;
+        let profile = check_regions(&engine, &mut session, settings, |width| width - 480);
+        assert!(profile
+            .nodes
+            .iter()
+            .any(|node| node.operation == "BoxContrast" && node.executed));
+    }
+}
+
 fn mixed_resolution_regional_matches_full(path: &Path) {
     let engine = Engine::test_executor();
     for rotation in [0, 90, 180, 270] {
@@ -82,37 +159,7 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
             settings.rendering = Rendering::Monochrome;
             settings.monochrome.noise = noise;
             settings.monochrome.mix = [0.2, 0.3, 0.5];
-            let full = engine
-                .render(session.source(), &settings, &mut Profile::default())
-                .unwrap();
-            let expected = engine.readback_image(&full).unwrap();
-            let [width, height] = full.view().extent;
-            for [x, y] in [[0, 0], [width / 2, height / 2], [width - 480, height - 320]] {
-                settings.parameters.preview_region = Some([x, y, x + 480, y + 320]);
-                let tile = session_image(&engine, &mut session, &settings);
-                assert_eq!(tile.view().extent, [480, 320]);
-                // The patch is stored on its planned rectangle and shows its
-                // crop of it.
-                let [left, top, ..] = tile.view().crop.map(|v| v as usize);
-                let stored = tile.description().extent[0] as usize;
-                let bytes = engine.readback_image(&tile).unwrap();
-                for row in 0..320 {
-                    let at = ((top + row) * stored + left) * 12;
-                    let start = (((y as usize + row) * width as usize + x as usize) * 3) * 4;
-                    assert_eq!(
-                        &bytes[at..at + 480 * 12],
-                        &expected[start..start + 480 * 12],
-                        "regional monochrome at {x},{y}, noise {noise}"
-                    );
-                }
-            }
-            settings.parameters.preview_region = None;
-            let completed = session_image(&engine, &mut session, &settings);
-            same(
-                &engine.readback_image(&completed).unwrap(),
-                &expected,
-                "monochrome Full continuation",
-            );
+            check_regions(&engine, &mut session, settings, |width| width / 2);
         }
     }
 }
@@ -155,7 +202,8 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     assert!(!p
         .gpu
         .iter()
-        .any(|t| t.stage.contains("monochrome") && t.stage != "monochrome layer mixing"));
+        .any(|t| t.stage.contains("monochrome")
+            && t.stage != shader::monochrome::mono::MIXING.label()));
     let before = engine.readback_image(&mixed).unwrap();
     let scopes = engine
         .scopes(&mixed, None, &mut Profile::default())
@@ -181,10 +229,14 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     let values = bytemuck::cast_slice::<u8, f32>(&bytes);
     assert!(values.iter().all(|v| v.is_finite()));
     assert!(values.iter().any(|v| *v < 0.) && values.iter().any(|v| *v > 0.));
-    assert!(!p.gpu.iter().any(|t| matches!(
-        t.stage,
-        "tone" | "color matrix" | "residual detail mixing" | "monochrome gain replication"
-    )));
+    assert!(!p.gpu.iter().any(|t| [
+        shader::finish::tone::MAIN,
+        shader::color::matrix::MAIN,
+        shader::color::residual_finish::RESIDUAL_SHARP,
+        shader::monochrome::mono::EXPAND
+    ]
+    .iter()
+    .any(|k| k.label() == t.stage)));
     assert_eq!(engine.readback_image(&mixed).unwrap(), before);
     s.monochrome.noise = 0;
     let mut p = Profile::new(Mode::Gpu);
@@ -193,11 +245,11 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     assert!(!p
         .gpu
         .iter()
-        .any(|t| t.stage == "monochrome histogram filtering"));
+        .any(|t| t.stage == shader::monochrome::mono::HISTOGRAM.label()));
     assert!(p
         .gpu
         .iter()
-        .any(|t| t.stage == "monochrome column correction"));
+        .any(|t| t.stage == shader::monochrome::mono::COLUMN.label()));
     assert_eq!(engine.readback_image(&mixed).unwrap(), before);
 }
 
@@ -485,6 +537,11 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
     s.monochrome.mix = [0., 0., 1.];
     let mut session = NativePhoto::new(source.clone());
     let mut last = None;
+    s.monochrome.texture = Default::default();
+    assert!(matches!(
+        engine.render_artifacts(&source, &s, &["mono.texture"], &mut Profile::default()),
+        Err(error) if error.to_string().contains("unavailable output mono.texture")
+    ));
     for (sensitivity, fine, mix) in [
         (0., 1., [0., 0., 1.]),
         (0.3, 1., [0., 0., 1.]),

@@ -1,6 +1,45 @@
 //! Checks haze estimation, signed correction, neutral bypass, persistence and retained GPU inputs.
 
 use super::*;
+use crate::gpu::{shader::finish::dehaze_test as shader, Binding::Write};
+
+fn estimate(gpu: &Context, input: &ReadGuard, params: Estimate) -> ReadGuard {
+    let [w, h, ..] = params.shape;
+    let image = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "DehazeEstimate",
+        &Analysis {
+            params,
+            space: ColorSpace::Srgb,
+        },
+        [w, h],
+        &[(input, [w, h])],
+        &[true],
+    );
+    image.buffer().clone()
+}
+
+fn apply(
+    gpu: &Context,
+    input: &ReadGuard,
+    analysis: &ReadGuard,
+    params: Params,
+    extent: [u32; 2],
+) -> ReadGuard {
+    let node = Correction {
+        params,
+        space: ColorSpace::Srgb,
+    };
+    let image = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "Dehaze",
+        &node,
+        extent,
+        &[(input, extent), (analysis, extent)],
+        &[true],
+    );
+    image.buffer().clone()
+}
 
 // These arithmetic fixtures explicitly use sRGB coordinates and brightness weights.
 // Camera recipes supply their own calibrated basis and raw brightness proxy.
@@ -107,7 +146,7 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
             [0, 0, 64, 48],
             ProcessingQuality::Speed,
         );
-        let analysis = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let analysis = estimate(&gpu, &input, params);
         let stats = floats(&gpu, &analysis);
         assert_eq!(stats[3] > 0., rgb[0] > 0. && rgb[1] < 0.25);
         if stats[3] > 0. {
@@ -115,9 +154,9 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
                 assert!((stats[c] - rgb[c]).abs() < 0.00002, "{stats:?}");
             }
         }
-        let patch = estimate(
+        let patch = pick(
             &gpu,
-            &input,
+            ReadBinding::new(&input),
             Estimate::patch(
                 extent,
                 test_basis(ColorSpace::Srgb),
@@ -126,7 +165,6 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
                 [0, 0],
                 [0, 0, 64, 48],
             ),
-            &mut Profile::default(),
         )
         .unwrap();
         assert_eq!(floats(&gpu, &patch)[3] > 0., rgb[0] > 0.);
@@ -146,9 +184,7 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
                     },
                 ),
                 extent,
-                &mut Profile::default(),
-            )
-            .unwrap();
+            );
             let actual = floats(&gpu, &output);
             assert!(actual.iter().all(|v| v.is_finite()));
             if amount == 0. || stats[3] == 0. {
@@ -187,9 +223,7 @@ fn dehaze_removes_or_adds_haze_preserves_headroom_and_monochrome() {
                 },
             ),
             [4, 1],
-            &mut Profile::default(),
-        )
-        .unwrap();
+        );
         let actual = floats(&gpu, &result);
         assert!(actual.iter().all(|v| v.is_finite()));
         let expected = if amount > 0. {
@@ -243,9 +277,7 @@ fn dehaze_removes_or_adds_haze_preserves_headroom_and_monochrome() {
             },
         ),
         [4, 1],
-        &mut Profile::default(),
-    )
-    .unwrap();
+    );
     for pixel in floats(&gpu, &mono).as_chunks::<3>().0 {
         assert_eq!(pixel[0], pixel[1]);
         assert_eq!(pixel[1], pixel[2]);
@@ -281,7 +313,7 @@ fn dehaze_candidate_heap_matches_independent_spatial_selection() {
         [0, 0, width as u32, height as u32],
         ProcessingQuality::Speed,
     );
-    let result = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+    let result = estimate(&gpu, &input, params);
     let actual = floats(&gpu, &result);
     let radius = 16;
     let mut candidates = Vec::new();
@@ -376,9 +408,7 @@ fn dehaze_tiny_chromatic_gates_preserve_saturated_colors() {
                 },
             ),
             [3, 1],
-            &mut Profile::default(),
-        )
-        .unwrap();
+        );
         for (actual, expected) in floats(&gpu, &result).iter().zip(expected) {
             assert!(
                 (actual - expected).abs() < 0.00002,
@@ -420,9 +450,7 @@ fn dehaze_tiny_chromatic_gates_preserve_saturated_colors() {
                     },
                 ),
                 [1, 1],
-                &mut Profile::default(),
-            )
-            .unwrap();
+            );
             let actual = floats(&gpu, &result);
             let rgb = transform(
                 [actual[0] / white, actual[1] / white, actual[2] / white],
@@ -490,9 +518,7 @@ fn camera_coordinates_control_candidate_selection_and_color_transport() {
             [0, 0, 128, 96],
             ProcessingQuality::Speed,
         ),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    );
     let stats = floats(&gpu, &analysis);
     assert!(stats[3] > 0.);
     for (actual, expected) in stats[..3].iter().zip([0.1, 0.25, 0.3]) {
@@ -514,9 +540,7 @@ fn camera_coordinates_control_candidate_selection_and_color_transport() {
                 },
             ),
             [128, 96],
-            &mut Profile::default(),
-        )
-        .unwrap();
+        );
         let pixels = floats(&gpu, &output);
         assert!(pixels.iter().all(|v| v.is_finite()));
         if shadow.is_none() {
@@ -536,9 +560,7 @@ fn camera_coordinates_control_candidate_selection_and_color_transport() {
                     },
                 ),
                 [128, 96],
-                &mut Profile::default(),
-            )
-            .unwrap();
+            );
             assert_eq!(pixels, floats(&gpu, &manual));
         }
     }
@@ -622,9 +644,7 @@ fn camera_coordinate_response_matches_measured_points_and_retains_signed_samples
                 },
             ),
             [5, 1],
-            &mut Profile::default(),
-        )
-        .unwrap();
+        );
         let expected = protected_samples(&values, &expected, 1.);
         for (actual, expected) in floats(&gpu, &output).iter().zip(expected) {
             assert!(
@@ -659,10 +679,10 @@ fn manual_dehaze_skips_color_selection_and_retains_identical_brightness_calibrat
             crop,
             quality,
         );
-        let automatic = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let automatic = estimate(&gpu, &input, params);
         let manual_params = params.with_color_estimation(false);
         assert!(!manual_params.estimates_color());
-        let manual = estimate(&gpu, &input, manual_params, &mut Profile::default()).unwrap();
+        let manual = estimate(&gpu, &input, manual_params);
         let automatic = gpu.readback(&automatic).unwrap();
         let manual = gpu.readback(&manual).unwrap();
         let manual_values: &[f32] = bytemuck::cast_slice(&manual);
@@ -768,9 +788,7 @@ fn shadow_protector_eases_channel_loss_with_one_rgb_weight_and_preserves_bypasse
                 &analysis,
                 Params::new([6, 1], test_basis(ColorSpace::Srgb), white, false, controls),
                 [6, 1],
-                &mut Profile::default(),
-            )
-            .unwrap();
+            );
             let guarded = floats(&gpu, &guarded);
             if amount <= 0. {
                 for (a, b) in raw.iter().zip(&guarded) {
@@ -813,9 +831,7 @@ fn shadow_protector_eases_channel_loss_with_one_rgb_weight_and_preserves_bypasse
                 },
             ),
             [6, 1],
-            &mut Profile::default(),
-        )
-        .unwrap();
+        );
         for pixel in floats(&gpu, &mono).as_chunks::<3>().0 {
             assert_eq!(pixel[0], pixel[1]);
             assert_eq!(pixel[1], pixel[2]);
@@ -854,9 +870,7 @@ fn shadow_protector_stays_continuous_when_an_input_channel_crosses_zero() {
         &analysis,
         Params::new([3, 1], basis, 1., false, controls),
         [3, 1],
-        &mut Profile::default(),
-    )
-    .unwrap();
+    );
     let protected = floats(&gpu, &protected);
     // This camera basis previously proposed blue below -0.0019 at zero input.
     assert!(protected[5].abs() < 0.000002);
@@ -870,21 +884,32 @@ fn shadow_protector_stays_continuous_when_an_input_channel_crosses_zero() {
 
 fn estimate_serial(gpu: &Context, input: &ReadGuard, p: Estimate) -> ReadGuard {
     assert!(p.selection[2] <= 1000);
-    let uniform = gpu.uniform(&p).unwrap();
+    let uniform = Uniform::new(gpu, &p).unwrap();
     let mut output = gpu.storage("Dehaze estimate", 32).unwrap();
-    let mut trace = gpu.trace(false, 0);
-    let pixels = prepare_analysis_pixels(gpu, input, p, &uniform, &mut trace).unwrap();
-    let dark = neighborhood_minimum(gpu, &pixels, p, &uniform, None, &mut trace).unwrap();
+    let extent = p.analysis_extent();
+    let work = ColorWork::declare(&mut Builder::kernel(extent), p, None);
+    let mut copies = Vec::new();
+    let ctx = Run::kernel(gpu, extent, &mut copies);
+    let pixels = prepare_analysis_pixels(
+        gpu,
+        ReadBinding::new(input),
+        extent,
+        &uniform,
+        ctx.acquire(work.pixels).unwrap(),
+    );
+    let dark = work
+        .minimum
+        .run(&ctx, pixels.read(), extent, &uniform)
+        .unwrap();
     gpu.dispatch(
-        Kernel::DehazeEstimate,
+        shader::DEHAZE_ESTIMATE,
         &mut [
-            (1, Read(&uniform)),
-            (2, Read(&pixels)),
-            (4, Read(&dark)),
+            (1, (&uniform).into()),
+            (2, pixels.read().into()),
+            (4, dark.read().into()),
             (5, Write(output.write())),
         ],
         [1, 1],
-        &mut trace,
     );
     output
 }
@@ -940,7 +965,7 @@ fn partitioned_estimate_matches_serial_for_ties_empty_and_saturation() {
                     let partitions = if auto { &[16, 32, 64][..] } else { &[16][..] };
                     for &partitions in partitions {
                         p.partitions[0] = partitions;
-                        let b = estimate(&gpu, &input, p, &mut Profile::default()).unwrap();
+                        let b = estimate(&gpu, &input, p);
                         assert_eq!(
                             expected,
                             gpu.readback(&b).unwrap(),
@@ -987,7 +1012,7 @@ fn partitioned_selection_resolves_equal_score_and_intensity_by_pixel_index() {
     }
     for partitions in [16, 32, 64] {
         params.partitions[0] = partitions;
-        let result = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let result = estimate(&gpu, &input, params);
         assert_eq!(expected, gpu.readback(&result).unwrap());
     }
 }
@@ -1158,7 +1183,7 @@ fn dense_quality_selection_matches_sorted_cpu_truth_beyond_the_old_heap_capacity
         let mut params = params;
         params.selection[2] = k;
         params.partitions[1] = 0;
-        let actual = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let actual = estimate(&gpu, &input, params);
         let expected = scalar_estimate_truth(
             &samples,
             extent[0] as usize,
@@ -1198,7 +1223,7 @@ fn dense_selection_accumulates_more_than_one_u32_of_channel_codes_without_overfl
     params.partitions[1] = 0;
     for partitions in [16, 32, 64] {
         params.partitions[0] = partitions;
-        let result = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let result = estimate(&gpu, &input, params);
         assert_eq!(&floats(&gpu, &result)[..4], &[1.; 4]);
     }
 }
@@ -1291,13 +1316,11 @@ fn quality_tail_average_matches_sorted_group_oracle_for_empty_and_extreme_bins()
                     let expected = scalar_tail_color(&samples, params);
                     let mut exact_params = params;
                     exact_params.partitions[1] = 0;
-                    let exact =
-                        estimate(&gpu, &input, exact_params, &mut Profile::default()).unwrap();
+                    let exact = estimate(&gpu, &input, exact_params);
                     let exact = floats(&gpu, &exact);
                     for partitions in [1, 16, 64] {
                         params.partitions[0] = partitions;
-                        let actual =
-                            estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+                        let actual = estimate(&gpu, &input, params);
                         let actual = floats(&gpu, &actual);
                         for (actual, expected) in actual[..4].iter().zip(expected) {
                             assert!((f64::from(*actual) - expected).abs() < 0.000002,
@@ -1339,7 +1362,7 @@ fn quality_tail_sums_carry_past_32_bits_under_concurrent_lanes() {
     let expected = scalar_tail_color(&samples, params);
     for partitions in [1, 16, 64] {
         params.partitions[0] = partitions;
-        let actual = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let actual = estimate(&gpu, &input, params);
         let actual = floats(&gpu, &actual);
         for (actual, expected) in actual[..4].iter().zip(expected) {
             assert!(
@@ -1383,13 +1406,13 @@ fn quality_tail_boundary_intentionally_averages_fine_score_intensity_and_index_r
     params.selection[0] = 0;
     params.selection[2] = 37;
     let expected = scalar_tail_color(&samples, params);
-    let actual = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+    let actual = estimate(&gpu, &input, params);
     let actual = floats(&gpu, &actual);
     for (actual, expected) in actual[..4].iter().zip(expected) {
         assert!((f64::from(*actual) - expected).abs() < 0.000002);
     }
     params.partitions[1] = 0;
-    let exact = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+    let exact = estimate(&gpu, &input, params);
     let exact = floats(&gpu, &exact);
     assert!((actual[1] - exact[1]).abs() > 0.001);
     assert_eq!(&actual[4..], &exact[4..]);
@@ -1412,11 +1435,11 @@ fn quality_tail_integer_sums_carry_before_fractional_boundary_weighting() {
     );
     params.selection[1] = 65535;
     params.selection[2] = 70000;
-    let baseline = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+    let baseline = estimate(&gpu, &input, params);
     let expected = gpu.readback(&baseline).unwrap();
     for partitions in [1, 3, 16, 17, 31, 64, 256] {
         params.partitions[0] = partitions;
-        let actual = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let actual = estimate(&gpu, &input, params);
         assert_eq!(expected, gpu.readback(&actual).unwrap());
         for component in &floats(&gpu, &actual)[..4] {
             assert!((component - 1.).abs() < 0.000002);
@@ -1528,11 +1551,11 @@ fn quality_tail_partition_counts_preserve_all_estimate_bits_against_sixteen() {
         );
         params.selection[2] = 37;
         params.partitions[0] = 16;
-        let baseline = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+        let baseline = estimate(&gpu, &input, params);
         let expected = gpu.readback(&baseline).unwrap();
         for partitions in [1, 3, 17, 31, 64, 128, 256] {
             params.partitions[0] = partitions;
-            let actual = estimate(&gpu, &input, params, &mut Profile::default()).unwrap();
+            let actual = estimate(&gpu, &input, params);
             assert_eq!(
                 expected,
                 gpu.readback(&actual).unwrap(),
@@ -1604,19 +1627,23 @@ fn expanded_dark_minima_match_rectangular_cpu_truth_at_edges_and_partial_steps()
                     ProcessingQuality::Quality,
                 );
                 p.selection[0] = radius;
-                let uniform = gpu.uniform(&p).unwrap();
+                let uniform = Uniform::new(&gpu, &p).unwrap();
                 let expected = square_minimum_truth(&pixels, extent, radius);
                 for expanded in [false, true] {
-                    let actual = neighborhood_minimum(
-                        &gpu,
-                        &input,
-                        p,
-                        &uniform,
-                        expanded.then(|| minimum_offsets(radius)).as_deref(),
-                        &mut gpu.trace(false, 0),
-                    )
-                    .unwrap();
-                    let bytes = gpu.readback(&actual).unwrap();
+                    let work = Minimum::declare(
+                        &mut Builder::kernel(extent),
+                        extent,
+                        expanded.then_some(radius),
+                    );
+                    let actual = work
+                        .run(
+                            &Run::kernel(&gpu, extent, &mut Vec::new()),
+                            ReadBinding::new(&input),
+                            extent,
+                            &uniform,
+                        )
+                        .unwrap();
+                    let bytes = gpu.readback(actual.buffer()).unwrap();
                     assert_eq!(
                         bytemuck::cast_slice::<u8, u32>(&bytes),
                         expected,
@@ -1661,8 +1688,19 @@ fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies(
                     32
                 }
             );
-            let baseline = estimate_color(&gpu, &input, p, None, &mut Profile::default()).unwrap();
-            let candidate = estimate(&gpu, &input, p, &mut Profile::default()).unwrap();
+            let mut baseline =
+                Scratch::plane(&gpu, "Dehaze estimate", Zeroed, [RESULT_ROWS, 1]).unwrap();
+            let work = ColorWork::declare(&mut Builder::kernel(extent), p, None);
+            work.estimate(
+                &Run::kernel(&gpu, extent, &mut Vec::new()),
+                ReadBinding::new(&input),
+                p,
+                &Uniform::new(&gpu, &p).unwrap(),
+                baseline.write(),
+            )
+            .unwrap();
+            let baseline = baseline.buffer().clone();
+            let candidate = estimate(&gpu, &input, p);
             assert_eq!(
                 gpu.readback(&baseline).unwrap(),
                 gpu.readback(&candidate).unwrap(),
@@ -1673,24 +1711,8 @@ fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies(
                 shadow: None,
             };
             let params = Params::new(extent, basis, 1., mono, controls);
-            let baseline = apply(
-                &gpu,
-                &input,
-                &baseline,
-                params,
-                extent,
-                &mut Profile::default(),
-            )
-            .unwrap();
-            let candidate = apply(
-                &gpu,
-                &input,
-                &candidate,
-                params,
-                extent,
-                &mut Profile::default(),
-            )
-            .unwrap();
+            let baseline = apply(&gpu, &input, &baseline, params, extent);
+            let candidate = apply(&gpu, &input, &candidate, params, extent);
             assert_eq!(
                 gpu.readback(&baseline).unwrap(),
                 gpu.readback(&candidate).unwrap()
@@ -1698,4 +1720,34 @@ fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies(
         }
     }
     assert_eq!(floats(&gpu, &input), values);
+}
+
+#[test]
+fn correction_checks_the_rgb_shape_and_whole_photo_result_length() {
+    use crate::graph::contract::InputGrid;
+    let extent = [5, 3];
+    let node = Correction {
+        space: ColorSpace::Srgb,
+        params: Params::new(extent, Basis::monochrome(), 1., false, Controls::default()),
+    };
+    let bind = |stored, bytes| {
+        node.bind(extent, &|_| true, &|slot| {
+            if slot == 0 {
+                InputGrid {
+                    planned: extent,
+                    stored,
+                    bytes: 180,
+                }
+            } else {
+                InputGrid {
+                    planned: [17, 9],
+                    stored: [17, 9],
+                    bytes,
+                }
+            }
+        })
+    };
+    assert!(bind(extent, 32).is_ok());
+    assert!(bind([3, 5], 32).is_err());
+    assert!(bind(extent, 28).is_err());
 }

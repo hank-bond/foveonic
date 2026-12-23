@@ -37,9 +37,20 @@ A missing primitive shows as a loop that repeats what one submission could do, a
 
 Test a primitive with a use it was not built for. A small headless host, a new camera family or a new recipe source should use it unchanged. If a new use needs the primitive to learn about it, the boundary is in the wrong place. Keep primitives readable: simple and general, not dense.
 
+## Discover a contract across real uses
+
+Start a redesign with an outcome someone can observe. Survey the range of behaviours before settling on primitives. For each, trace a real caller through the handoff and ask what the next owner actually needs. Separate required behaviour, a policy we can change, and an accident of the current implementation. Try removing the accidental work.
+
+1. Find the few facts only the caller knows. Give each one a single owner. List what the shared code could compute from those facts and what it would still have to observe or estimate at runtime.
+2. During tick, try two to four materially different ways to divide those responsibilities. Include the simplest working approach. Run an ordinary case and the hardest known failures through each. Compare the decisions, work and resource lifetimes alongside the results.
+3. Set aside a different real use to try once the contract works. Can it compose the same operations without a new mode, another list to keep in sync or knowledge of the caller in the shared code? Trace the first point where it cannot. Reconsider both sides before generalising.
+4. Record what became derivable, which choices disappeared, what remains exceptional and which uncertainty could change the decision. During migration, track how often a new use forces a change to the contract and why. Use that evidence at the [next handoff](../../plans/refactor.md#migration-loop).
+
+For example, nodes describe their ports and required input regions. The graph can work backwards from a requested output to the pixels each upstream node must supply. It can do this for a loupe without knowing what a loupe is. Whether a previous result is still resident is a separate observation.
+
 ## Align each slice with the three goals
 
-Review maintainability, latency and future execution flexibility together, using the [agreed goals](../specs/render-orchestration.md#agreed-goals). Explain which responsibility becomes clearer, which coordination or waiting cost is removed or made measurable, and how application contracts remain independent of how many photographs the [Scheduler](../specs/render-scheduling.md) runs together. A simpler boundary can be worthwhile before it produces a measured speedup. Measure the benefit of running wider rather than assuming it.
+Review maintainability, latency and future execution flexibility together, using the [agreed goals](../specs/render-orchestration.md#agreed-goals). Explain which responsibility becomes clearer, which coordination or waiting cost is removed or made measurable, and how application contracts remain independent of how many photographs the [Scheduler](../specs/render-scheduling.md) runs together. Follow the [refactor priorities](./design.md#choosing-a-refactor-design) when weighing the results. Measure the benefit of running wider rather than assuming it.
 
 ## Optimize the interaction
 
@@ -48,6 +59,12 @@ Judge progress by how quickly someone can cull and edit a collection. Avoid unne
 ## Give each decision one owner
 
 Requested edits, work coordination, numerical validity and displayed results have different responsibilities. Each needs a clear authority. A derived summary or cache must not become another writable copy of requested state. Share decisions at their owning boundary so callers do not reconstruct policy through scattered conditions.
+
+## Make meaningful choices explicit at their owner
+
+When a choice affects correctness, performance or ownership, require the code that owns it to state the choice. Prefer a required typed argument when callers own the decision. Adding that argument lets the compiler identify every caller that needs review. If the implementation already knows the answer, keep the decision there.
+
+Use a default when one natural choice works in every context, such as starting an empty collection. For [scratch planes](../specs/render-nodes.md), the node knows whether it needs zeros. The allocator knows whether it needs to clear a recycled buffer to meet that requirement.
 
 ## Use few concepts with explicit boundaries
 
@@ -59,9 +76,55 @@ Known consumers can use typed messages and explicit handler calls. Use library c
 
 Source identity, processing reuse and permission to display a result answer different questions. Disk readiness does not mean processing is prepared. Cancelling obsolete work differs from yielding still-useful work. Keep these distinctions where consumers need them, with names the owner understands.
 
+## Judge a boundary by what has to change
+
+Organise crates around responsibilities. Name the decision a crate owns and which dependencies the compiler should rule out. File layout helps navigation. A successful extraction lets a contributor change the decision in one place.
+
+Separate the amount of work from the difficulty of isolation. Updating dozens of callers to use the same declaration can be routine. Moving a single field can expose a hidden assumption if the move forces a change to scheduling, caching or how a photo looks.
+
+When that happens, pause the move. Identify the assumption and the smallest case that exposes it. Test both explanations. The current owner may be taking on another responsibility, or the proposed boundary may separate decisions that belong together. Try a different division of work before adding an adapter, a second owner or a special case. Bring any change of scope to the owner.
+
+## Test an abstraction by simplifying its callers
+
+A migration is an opportunity to redesign the code being moved. Start with the responsibility the new contract assigns it. Given that contract, how would we deliver the required behaviour today? Prefer that simpler implementation when it preserves the required results and performance, even if several callers share the old pattern.
+
+Try an ordinary case and one that looks awkward. Trace the unusual behaviour to a consumer, a correctness requirement or a measured benefit. [Check who depends on a result](./design.md#choosing-a-refactor-design) before removing it. Agree on any change to supported behaviour with the owner. If the old implementation creates the edge case, remove its cause there.
+
+For example, an early migration of [Merrill column correction](../../crates/foveonic/src/nodes/color/reconstruction.rs) budgeted two scratch planes even when correction was disabled. The node now declares both planes only when it runs the correction. The allocator needs no rule for disabled corrections.
+
+Before expanding a shared contract, show which requirement still fails with the simpler caller and why the shared owner should handle it. Check the change against the callers the contract already serves.
+
+Revise or discard the abstraction if callers still have to reproduce the decisions it should own, or if the complexity just moves into shared code. Keep a genuine outlier local when possible. If it needs a separate redesign, record what makes it different and when to revisit it.
+
+For example, zoom and the loupe can both ask for pixels in a region. Try expressing both requests with the same content and geometry. The editor still decides how to position the loupe and which textures to composite. A shared request that makes the engine interpret those display choices would move the complexity across the boundary.
+
+## Prevent invalid states at the source
+
+Before designing a fix, trace how a supported caller or an external event can produce the condition. An injected state shows what would happen if it existed. If only the test can create it, stop there.
+
+For an invalid state, change the operation that creates it so every consumer can rely on the same guarantee. Test that operation through its callers. For a legitimate failure such as a GPU refusing an allocation, inject the failure at that boundary and exercise the real recovery path.
+
+## Stop when the simple approach works well
+
+Start with the simplest mechanism that captures most of the benefit. Add complexity only when a representative workflow shows a meaningful improvement for the user. Include the cost of making the decision and any extra work it causes. If the simpler version meets the requirements and the difference is small or inconsistent, keep it. Record what would justify revisiting the choice.
+
+For example, keeping a useful input can make a slider responsive. Giving it up to run more photos together can force another decode. Measure how soon the last photo updates across a sequence of edits. A wider batch or a more accurate estimate alone does not justify a new policy.
+
+## Justify each design choice
+
+When moving from tick to tock, point to a real case that gets better with each proposed mechanism. Evidence can be a mistake the compiler now catches, a decision a new caller no longer has to repeat, a failing test that now passes or a measured cost that falls. Compare against the simplest working approach. Include the cost of creating, maintaining and removing any extra state. If the benefit depends on a future use, record what would make it worth revisiting.
+
+Give a coding agent one obvious way to perform each common operation. When an agent makes a mistake, reproduce it and identify the choice that allowed it. Fix the instance and remove that choice for future callers where practical. For example, if the planner and a node disagree about an output size, have both use the port declaration. Keep the rule in the stable layer that owns it.
+
+Use the tick to find the simplest effective fix. Compare removing a decision with using an existing type, engine check, lint or behavioural test. Weigh the likelihood and impact of recurrence against the code, maintenance and routine work each option adds. A hypothetical mistake alone does not justify a new mechanism. Replay the observed failure to verify the fix covers the class of error.
+
+For a failure visible only in measurements, a diagnostic or profile can provide enforcement if a [required release check](../releases.md#compare-performance-before-publication) runs it and blocks publication on an unresolved regression. An optional report helps investigation but cannot prevent a recurrence from shipping.
+
+For example, a [rendering trial](../../plans/refactor.md#output-geometry-and-memory-estimates) timed repeated queries against a precomputed table of output sizes. Admission computes the plan once. Judge the table by the cost of building, using and retaining it for that one query.
+
 ## Build one understandable change
 
-Start each unit with a conceptual pass: define meanings and owners, identify existing synonyms or overloaded terms, and review the proposed names. Use the agreed vocabulary consistently in contracts, code, tests and documentation. Implement the smallest complete production slice, explain the result, obtain owner review and revise the next step. Keep one supported implementation after a migration. An isolated experiment may compare alternatives without making both production policies.
+Start each unit with a conceptual pass: define meanings and owners, identify existing synonyms or overloaded terms, and review the proposed names. Use the agreed vocabulary consistently in contracts, code, tests and documentation. Implement the smallest complete production slice, explain the result, obtain owner review and revise the next step. Use [tick and tock](../../AGENTS.md#tick-and-tock) to explore alternatives and leave one supported implementation.
 
 ## Let implementation correct the plan
 

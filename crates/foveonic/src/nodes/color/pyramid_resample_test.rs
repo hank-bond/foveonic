@@ -1,6 +1,7 @@
 //! Checks triangular RGB pyramid geometry, constant preservation and odd-grid restoration.
 
 use super::*;
+use crate::gpu::Context;
 
 #[test]
 fn rejects_empty_levels_and_keeps_explicit_ratio_geometry() {
@@ -29,8 +30,22 @@ fn half_sampling_preserves_constants_and_filters_alternating_pixels() {
         .collect();
     let input = gpu.upload("Alternating RGB", &pixels).unwrap();
     let prepared = Prepared::new([8, 8], Ratio::Half).unwrap();
-    let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let mut copies = Vec::new();
+    let ctx = &mut Run::kernel(&gpu, prepared.extent(), &mut copies);
+    let mut b = Builder::kernel(prepared.extent());
+    let mut output = ctx
+        .acquire(b.plane::<[f32; 3]>(
+            "Test result",
+            Zeroed,
+            foveonic_engine::Geometry::Fixed(prepared.output_extent()),
+        ))
+        .unwrap()
+        .flatten();
+    prepared
+        .declare(&mut b)
+        .resample(ctx, ReadBinding::new(&input), &prepared, &mut output)
+        .unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     for y in 0..4 {
         for x in 1..3 {

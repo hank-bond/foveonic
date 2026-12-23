@@ -1,7 +1,7 @@
 //! Pools the photograph's corrected signed sensor codes into whole cells for reduced Classic renders.
 
 use crate::{
-    graph::{Graph, Operation},
+    graph::Graph,
     nodes::sensor::{calibration::EncodeParams, pool},
     render::{Scale, WorkingGrid},
     source::Result,
@@ -17,12 +17,7 @@ pub(super) struct Grid {
     pub divisor: u32,
 }
 impl Grid {
-    pub fn new(
-        mut encode: EncodeParams,
-        scale: Scale,
-        output_size: Option<[u32; 2]>,
-        halo: u32,
-    ) -> Result<Self> {
+    pub fn new(mut encode: EncodeParams, scale: Scale, halo: u32) -> Result<Self> {
         let native = encode;
         let divisor = scale.divisor();
         let [left, top, right, bottom] = native.crop;
@@ -39,7 +34,7 @@ impl Grid {
         } else {
             cells
         };
-        encode.output[..2].copy_from_slice(&output_size.unwrap_or(shown));
+        encode.output[..2].copy_from_slice(&shown);
         Ok(Self {
             native,
             window: [left, top, left + size[0], top + size[1]],
@@ -67,35 +62,20 @@ impl Grid {
             [self.native.source[0], self.native.source[1]],
             self.window,
             self.divisor,
+            self.grid.scale,
             pool::Signal::Rgb,
         )?
         .with_signed_codes()
         .with_extent(self.grid.extent)?
-        .with_origin(self.grid.origin)
-        .with_working_scale(self.grid.scale);
-        input = graph.add_scoped(
-            Operation::ReduceLayers {
-                prepared,
-                data: crate::graph::DataType::CalibratedLayers,
-            },
-            &[input],
+        .with_origin(self.grid.origin);
+        let pooled = graph.connect(
+            prepared.layers(crate::graph::DataType::CalibratedLayers)?,
             &format!("sensor-grid/{scope}/{}", self.divisor),
+            |p| Ok([p.image.input().from(input)]),
         )?;
+        input = pooled.id(pooled.ports.image.output())?.index();
         graph.retain_as_sensor_data(input);
         Ok(input)
-    }
-
-    /// The size a request names for the photograph's cells, in stored
-    /// orientation. When it equals the cells' own size nothing is resized.
-    pub fn resize(&self) -> super::super::handover::Resize {
-        let mut output = [self.encode.output[0], self.encode.output[1]];
-        if matches!(self.native.source[2], 90 | 270) {
-            output.swap(0, 1);
-        }
-        super::super::handover::Resize {
-            output,
-            window: self.window,
-        }
     }
 }
 

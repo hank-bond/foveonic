@@ -7,7 +7,7 @@ summary: "GPU monochrome rendering, a triangular layer mixer, mode-specific edit
 
 ## Closure
 
-The owner accepted the implemented photographic and interface results and authorized closing review-only plans. This implementation slice is complete. Downstream raw-editor appearance and editing-latitude checks remain unperformed and tracked in the active [DNG export plan](../dng-export.md). No broader camera, high-ISO, or cross-platform coverage is claimed.
+The owner accepted the implemented photographic and interface results and authorized closing review-only plans. This implementation slice is complete. Downstream raw-editor appearance and editing-latitude checks remain unperformed and tracked in the active [DNG export plan](./dng-export.md). No broader camera, high-ISO, or cross-platform coverage is claimed.
 
 Requirements: [monochrome rendering](../../docs/specs/monochrome-rendering.md), [processing graphs](../../docs/specs/processing-graphs.md), [render resources](../../docs/specs/render-resources.md), [interactive rendering](../../docs/specs/interactive-rendering.md), [output strategies](../../docs/specs/output-strategies.md), and [editing sidecars](../../docs/specs/editing-sidecars.md).
 
@@ -45,7 +45,7 @@ The interactive cache retains continuation boundaries, not every finished result
 
 ## Validation
 
-The final workspace passes 79 ordinary processor, three CLI, 113 GUI, and 18 documentation-tool checks. The complete serial GPU suite passes 69 processor and eight GUI/worker checks. Strict all-target Clippy, formatting, generated indexes, and whitespace checks pass. An earlier color comparison failed intermittently and passed on rerun. The [mismatch investigation](../gpu-output-mismatch.md) remains unresolved.
+The final workspace passes 79 ordinary processor, three CLI, 113 GUI, and 18 documentation-tool checks. The complete serial GPU suite passes 69 processor and eight GUI/worker checks. Strict all-target Clippy, formatting, generated indexes, and whitespace checks pass. An earlier color comparison failed intermittently and passed on rerun. The [mismatch investigation](./gpu-output-mismatch.md) remains unresolved.
 
 Tests cover pure layers, noise and banding presets, sharpening, selective inspection, scopes, textures, retained ownership, fresh/session equality, repeated stages, hidden settings, mode switches, and TIFF/DNG boundaries. All seven originals produce finite, nonblack, neutral monochrome output. The all-enabled Sunlight/Vivid color render retains digest `57dfda91a95f6e08` and exact float/TIFF goldens.
 

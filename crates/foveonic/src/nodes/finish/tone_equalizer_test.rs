@@ -1,6 +1,56 @@
 //! Checks neutral bypass, tonal selectivity, guided texture preservation and regional mask consistency.
 
 use super::*;
+use crate::gpu::{Context, ReadGuard};
+
+struct Response {
+    sampling: Option<GuideSampling>,
+    controls: Controls,
+    pivot: f32,
+    space: ColorSpace,
+}
+fn apply_with_white(
+    gpu: &Context,
+    input: &ReadGuard,
+    mask: &ReadGuard,
+    extent: [u32; 2],
+    response: Response,
+    white: f32,
+) -> Result<ReadGuard> {
+    let node = Ranges {
+        sampling: response.sampling,
+        window: Default::default(),
+        controls: response.controls,
+        pivot: response.pivot,
+        white,
+        space: response.space,
+    };
+    let grid = response.sampling.map_or(extent, GuideSampling::extent);
+    let image = crate::graph::contract::run_for_test_with_grids(
+        gpu.executor(),
+        "TonalRanges",
+        &node,
+        extent,
+        &[(input, extent), (mask, grid)],
+        &mut Default::default(),
+    )?;
+    Ok(image.buffer().clone())
+}
+fn expand_mask(gpu: &Context, input: &ReadGuard, guide: Guide) -> ReadGuard {
+    let extent = guide.extent();
+    let image = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "ExpandBrightnessGuide",
+        &Expand {
+            guide,
+            output: "test.mask",
+        },
+        extent,
+        &[(input, extent)],
+        &[true],
+    );
+    image.buffer().clone()
+}
 
 fn apply(
     gpu: &Context,
@@ -8,9 +58,8 @@ fn apply(
     mask: &ReadGuard,
     extent: [u32; 2],
     response: Response,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    apply_with_white(gpu, input, mask, extent, response, NOMINAL_WHITE, profile)
+    apply_with_white(gpu, input, mask, extent, response, NOMINAL_WHITE)
 }
 
 #[test]
@@ -68,7 +117,6 @@ fn gpu_tonal_ranges_match_native_response_and_preserve_signed_samples() {
             pivot: 0.,
             space: ColorSpace::Srgb,
         },
-        &mut Profile::default(),
     )
     .unwrap();
     assert_eq!(same.identity(), input.identity());
@@ -121,7 +169,6 @@ fn gpu_tonal_ranges_match_native_response_and_preserve_signed_samples() {
                 pivot: 0.,
                 space: ColorSpace::Srgb,
             },
-            &mut Profile::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -144,7 +191,7 @@ fn gpu_tonal_ranges_match_native_response_and_preserve_signed_samples() {
         .flat_map(|i| [i as f32 - 40., 4095., 16000.])
         .collect();
     let input = gpu.upload("HDR signed headroom", &signed).unwrap();
-    let field = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
+    let field = build_guide(&gpu, &input, guide).unwrap();
     for amount in [-1., 1.] {
         let output = apply(
             &gpu,
@@ -162,7 +209,6 @@ fn gpu_tonal_ranges_match_native_response_and_preserve_signed_samples() {
                 pivot: -2.,
                 space: ColorSpace::Srgb,
             },
-            &mut Profile::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -240,7 +286,6 @@ fn gpu_hdr_preserves_native_control_coupling_and_detail_direction() {
                 pivot: 0.,
                 space: ColorSpace::Srgb,
             },
-            &mut Profile::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -277,7 +322,7 @@ fn gpu_spatial_mask_smooths_texture_and_keeps_strong_edges() {
         .collect();
     let input = gpu.upload("Textured brightness step", &data).unwrap();
     let guide = Guide::new(extent, 10, ColorSpace::AdobeRgb).unwrap();
-    let spatial = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
+    let spatial = build_guide(&gpu, &input, guide).unwrap();
     let s = gpu.readback(&spatial).unwrap();
     let s: &[f32] = bytemuck::cast_slice(&s);
     let at = |x: usize, y: usize| (y / 2) * 128 + x / 2;
@@ -287,7 +332,7 @@ fn gpu_spatial_mask_smooths_texture_and_keeps_strong_edges() {
     let constant = gpu
         .upload("Black mask fixture", &vec![0_f32; 256 * 128 * 3])
         .unwrap();
-    let black = build_guide(&gpu, &constant, guide, &mut Profile::default()).unwrap();
+    let black = build_guide(&gpu, &constant, guide).unwrap();
     let bytes = gpu.readback(&black).unwrap();
     assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
         .iter()
@@ -309,7 +354,7 @@ fn gpu_regional_mask_matches_full_with_aligned_support() {
         .collect();
     let input = gpu.upload("Full mask field", &data).unwrap();
     let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
-    let full = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
+    let full = build_guide(&gpu, &input, guide).unwrap();
     let region_extent = [196, 144];
     let mut region = Vec::new();
     for y in 24..168 {
@@ -320,7 +365,6 @@ fn gpu_regional_mask_matches_full_with_aligned_support() {
         &gpu,
         &input,
         Guide::new(region_extent, 8, ColorSpace::Srgb).unwrap(),
-        &mut Profile::default(),
     )
     .unwrap();
     let full = gpu.readback(&full).unwrap();
@@ -355,7 +399,6 @@ fn gpu_hdr_matches_across_declared_linear_code_units() {
             &gpu,
             &a,
             Guide::new(extent, 8, space).unwrap().with_white(1.),
-            &mut Profile::default(),
         )
         .unwrap();
         let response = || Response {
@@ -368,16 +411,7 @@ fn gpu_hdr_matches_across_declared_linear_code_units() {
             pivot: -2.,
             space,
         };
-        let oa = apply_with_white(
-            &gpu,
-            &a,
-            &ma,
-            extent,
-            response(),
-            1.,
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let oa = apply_with_white(&gpu, &a, &ma, extent, response(), 1.).unwrap();
         let aa = gpu.readback(&oa).unwrap();
         for white in [4095., 4096., 16384.] {
             let codes: Vec<f32> = normalized.iter().map(|v| v * white).collect();
@@ -386,19 +420,9 @@ fn gpu_hdr_matches_across_declared_linear_code_units() {
                 &gpu,
                 &b,
                 Guide::new(extent, 8, space).unwrap().with_white(white),
-                &mut Profile::default(),
             )
             .unwrap();
-            let ob = apply_with_white(
-                &gpu,
-                &b,
-                &mb,
-                extent,
-                response(),
-                white,
-                &mut Profile::default(),
-            )
-            .unwrap();
+            let ob = apply_with_white(&gpu, &b, &mb, extent, response(), white).unwrap();
             let bb = gpu.readback(&ob).unwrap();
             for (a, b) in bytemuck::cast_slice::<u8, f32>(&aa)
                 .iter()
@@ -427,18 +451,32 @@ fn gpu_compact_guide_expands_exactly_over_odd_edges() {
             })
             .collect();
         let input = gpu.upload("Compact guide odd-edge fixture", &data).unwrap();
-        let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
-        let compact = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
-        assert_eq!(compact.size(), guide_storage_bytes(extent, 2));
-        let expanded = expand_mask(&gpu, &compact, guide, &mut Profile::default()).unwrap();
-        assert_eq!(expanded.size(), u64::from(width) * u64::from(height) * 4);
-        let compact = gpu.readback(&compact).unwrap();
-        let expanded = gpu.readback(&expanded).unwrap();
-        for y in 0..height {
-            for x in 0..width {
-                let cell = ((y / 2) * width.div_ceil(2) + x / 2) as usize * 4;
-                let pixel = (y * width + x) as usize * 4;
-                assert_eq!(&expanded[pixel..pixel + 4], &compact[cell..cell + 4]);
+        for radius in [8, 48] {
+            let guide = Guide::new(extent, radius, ColorSpace::Srgb).unwrap();
+            let compact = build_guide(&gpu, &input, guide).unwrap();
+            let adaptive = crate::graph::contract::check_allocation(
+                gpu.executor(),
+                "AdaptiveToneGuide",
+                &AdaptiveGuide {
+                    guide,
+                    space: ColorSpace::Srgb,
+                },
+                extent,
+                &[(&input, extent)],
+                &[true],
+            );
+            assert_eq!(Some(compact.size()), guide_storage_bytes(extent, 2));
+            let expanded = expand_mask(&gpu, &compact, guide);
+            assert_eq!(expanded.size(), u64::from(width) * u64::from(height) * 4);
+            let compact = gpu.readback(&compact).unwrap();
+            assert_eq!(gpu.readback(adaptive.buffer()).unwrap(), compact);
+            let expanded = gpu.readback(&expanded).unwrap();
+            for y in 0..height {
+                for x in 0..width {
+                    let cell = ((y / 2) * width.div_ceil(2) + x / 2) as usize * 4;
+                    let pixel = (y * width + x) as usize * 4;
+                    assert_eq!(&expanded[pixel..pixel + 4], &compact[cell..cell + 4]);
+                }
             }
         }
     }
@@ -458,7 +496,7 @@ fn gpu_mapped_hdr_guide_preserves_identity_and_overlapping_sections() {
         .collect();
     let input = gpu.upload("Mapped HDR input", &data).unwrap();
     let guide = Guide::new(extent, 16, ColorSpace::Srgb).unwrap();
-    let mask = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
+    let mask = build_guide(&gpu, &input, guide).unwrap();
     let sampling = GuideSampling::new(
         extent,
         [0, 0, 80, 64],
@@ -478,24 +516,8 @@ fn gpu_mapped_hdr_guide_preserves_identity_and_overlapping_sections() {
         pivot: -2.,
         space: ColorSpace::Srgb,
     };
-    let whole = apply(
-        &gpu,
-        &input,
-        &mask,
-        extent,
-        response(None),
-        &mut Profile::default(),
-    )
-    .unwrap();
-    let mapped = apply(
-        &gpu,
-        &input,
-        &mask,
-        extent,
-        response(Some(sampling)),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let whole = apply(&gpu, &input, &mask, extent, response(None)).unwrap();
+    let mapped = apply(&gpu, &input, &mask, extent, response(Some(sampling))).unwrap();
     let whole = gpu.readback(&whole).unwrap();
     assert_eq!(
         whole,
@@ -503,7 +525,7 @@ fn gpu_mapped_hdr_guide_preserves_identity_and_overlapping_sections() {
         "identity guide changed HDR"
     );
     for bounds in [[16, 16, 64, 48], [24, 16, 72, 48]] {
-        let prepared = image_region::Prepared::new(extent, bounds, 3).unwrap();
+        let prepared = image_region::Prepared::rgb(extent, bounds).unwrap();
         let local = image_region::apply(&gpu, &input, &prepared).unwrap();
         let local_extent = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
         let result = apply(
@@ -512,7 +534,6 @@ fn gpu_mapped_hdr_guide_preserves_identity_and_overlapping_sections() {
             &mask,
             local_extent,
             response(Some(sampling.with_input_origin([bounds[0], bounds[1]]))),
-            &mut Profile::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&result).unwrap();
@@ -565,15 +586,7 @@ fn gpu_scaled_hdr_guide_clamps_padding_and_keeps_fractional_phase() {
         pivot: -2.,
         space: ColorSpace::Srgb,
     };
-    let whole = apply(
-        &gpu,
-        &input,
-        &mask,
-        extent,
-        response(sampling),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let whole = apply(&gpu, &input, &mask, extent, response(sampling)).unwrap();
     let whole = gpu.readback(&whole).unwrap();
     for y in 0..6 {
         for x in 0..7 {
@@ -583,22 +596,14 @@ fn gpu_scaled_hdr_guide_clamps_padding_and_keeps_fractional_phase() {
         }
     }
     let padded = gpu.upload("Inactive HDR padding", &cells).unwrap();
-    let result = apply(
-        &gpu,
-        &input,
-        &padded,
-        extent,
-        response(sampling),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let result = apply(&gpu, &input, &padded, extent, response(sampling)).unwrap();
     assert_eq!(
         whole,
         gpu.readback(&result).unwrap(),
         "inactive padding affected HDR"
     );
     let bounds = [4, 4, 20, 16];
-    let prepared = image_region::Prepared::new(extent, bounds, 3).unwrap();
+    let prepared = image_region::Prepared::rgb(extent, bounds).unwrap();
     let local = image_region::apply(&gpu, &input, &prepared).unwrap();
     let local_extent = [16, 12];
     let result = apply(
@@ -607,7 +612,6 @@ fn gpu_scaled_hdr_guide_clamps_padding_and_keeps_fractional_phase() {
         &mask,
         local_extent,
         response(sampling.with_input_origin([4, 4])),
-        &mut Profile::default(),
     )
     .unwrap();
     let bytes = gpu.readback(&result).unwrap();
@@ -630,9 +634,9 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
     let full = create(radius_for_scale(1.));
     assert_eq!(full.storage_extent(), [129, 97]);
     assert_eq!(full.cell_step(), 2);
-    assert_eq!(guide_storage_bytes([257, 193], 2), 129 * 97 * 4);
+    assert_eq!(guide_storage_bytes([257, 193], 2), Some(129 * 97 * 4));
     assert_eq!(
-        full.stages(),
+        full.stages().collect::<Vec<_>>(),
         vec![
             (2, 0),
             (6, 2),
@@ -645,7 +649,7 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
         ]
     );
     assert_eq!(
-        create(radius_for_scale(0.5)).stages(),
+        create(radius_for_scale(0.5)).stages().collect::<Vec<_>>(),
         vec![
             (2, 0),
             (6, 2),
@@ -657,10 +661,12 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
         ]
     );
     assert_eq!(
-        create(radius_for_scale(1. / 128.)).stages(),
+        create(radius_for_scale(1. / 128.))
+            .stages()
+            .collect::<Vec<_>>(),
         vec![(2, 0), (4, 2)]
     );
-    assert_eq!(create(1).stages(), vec![(2, 0)]);
+    assert_eq!(create(1).stages().collect::<Vec<_>>(), vec![(2, 0)]);
     assert!(full.with_input_bounds([3, 5, 31, 29]).is_err());
     assert_eq!(
         full.with_input_bounds([8, 16, 31, 29])
@@ -669,10 +675,10 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
         [12, 7]
     );
     for (radius, residual) in full.stages() {
-        let fine = full.at_scale(false, radius, residual, 0, false);
+        let fine = full.at_scale(false, radius, residual, false);
         assert_eq!(fine.sampling[2], 2);
-        assert_eq!(fine.filter[0], (radius / 2) as f32);
-        assert_eq!(fine.filter[2], (residual / 2) as f32);
+        assert_eq!(fine.smoothing[0], (radius / 2) as f32);
+        assert_eq!(fine.smoothing[2], (residual / 2) as f32);
     }
 }
 
@@ -690,7 +696,7 @@ fn gpu_half_grid_guide_matches_direct_two_dimensional_moments() {
         .collect();
     let input = gpu.upload("Half-grid guide moment fixture", &rgb).unwrap();
     let guide = Guide::new(extent, 1, ColorSpace::Srgb).unwrap();
-    let result = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
+    let result = build_guide(&gpu, &input, guide).unwrap();
     let bytes = gpu.readback(&result).unwrap();
     let actual: &[f32] = bytemuck::cast_slice(&bytes);
     // Average linear brightness before taking its logarithm. Clamp each
@@ -744,7 +750,7 @@ fn gpu_half_grid_guide_matches_direct_two_dimensional_moments() {
             );
         }
     }
-    let expanded = expand_mask(&gpu, &result, guide, &mut Profile::default()).unwrap();
+    let expanded = expand_mask(&gpu, &result, guide);
     let expanded = gpu.readback(&expanded).unwrap();
     let expanded: &[f32] = bytemuck::cast_slice(&expanded);
     for y in 0..5 {
@@ -782,7 +788,6 @@ fn gpu_half_grid_gain_interpolates_anchors_and_clamps_odd_edges() {
             pivot: 0.,
             space: ColorSpace::Srgb,
         },
-        &mut Profile::default(),
     )
     .unwrap();
     let bytes = gpu.readback(&result).unwrap();
@@ -860,15 +865,7 @@ fn gpu_half_grid_mapped_guide_matches_pixel_center_affines_and_ignores_padding()
             pivot: -2.,
             space: ColorSpace::Srgb,
         };
-        let direct = apply(
-            &gpu,
-            &input,
-            &expected,
-            extent,
-            response(None),
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let direct = apply(&gpu, &input, &expected, extent, response(None)).unwrap();
         let direct = gpu.readback(&direct).unwrap();
         for padding in [100., -100.] {
             for y in 0..13 {
@@ -881,15 +878,7 @@ fn gpu_half_grid_mapped_guide_matches_pixel_center_affines_and_ignores_padding()
             let mask = gpu
                 .upload("Half-grid guide with inactive padding", &cells)
                 .unwrap();
-            let mapped = apply(
-                &gpu,
-                &input,
-                &mask,
-                extent,
-                response(Some(sampling)),
-                &mut Profile::default(),
-            )
-            .unwrap();
+            let mapped = apply(&gpu, &input, &mask, extent, response(Some(sampling))).unwrap();
             let mapped = gpu.readback(&mapped).unwrap();
             for (a, b) in bytemuck::cast_slice::<u8, f32>(&mapped)
                 .iter()
@@ -919,7 +908,7 @@ fn gpu_half_grid_cascade_matches_whole_with_an_aligned_crop_origin() {
         .upload("Whole half-grid cascade fixture", &values)
         .unwrap();
     let guide = Guide::new(extent, 48, ColorSpace::Srgb).unwrap();
-    let whole = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
+    let whole = build_guide(&gpu, &input, guide).unwrap();
     let cropped: Vec<f32> = (bounds[1]..bounds[3])
         .flat_map(|y| {
             values[((y * extent[0] + bounds[0]) * 3) as usize
@@ -932,7 +921,7 @@ fn gpu_half_grid_cascade_matches_whole_with_an_aligned_crop_origin() {
         .upload("Aligned half-grid cascade backing", &cropped)
         .unwrap();
     let local_guide = guide.with_input_bounds(bounds).unwrap();
-    let local = build_guide(&gpu, &cropped, local_guide, &mut Profile::default()).unwrap();
+    let local = build_guide(&gpu, &cropped, local_guide).unwrap();
     let whole = gpu.readback(&whole).unwrap();
     let local = gpu.readback(&local).unwrap();
     let whole: &[f32] = bytemuck::cast_slice(&whole);
@@ -957,10 +946,16 @@ fn guide_workspace_keeps_one_scalar_base_and_three_moment_images() {
     for extent in [[1, 1], [25, 3], [257, 193], [4800, 3200]] {
         for radius in [1, 30, 32, radius_for_scale(1.)] {
             let guide = Guide::new(extent, radius, ColorSpace::Srgb).unwrap();
-            let storage = GuideStorage::new(guide);
+            let node = ToneMask {
+                guide,
+                space: ColorSpace::Srgb,
+            };
             let cells = u64::from(guide.storage_extent()[0]) * u64::from(guide.storage_extent()[1]);
-            assert_eq!(storage.mask, cells * 4);
-            assert_eq!(storage.moments, cells * 16);
+            assert_eq!(
+                crate::graph::DataType::BrightnessGuide.byte_len(extent),
+                Some(cells * 4)
+            );
+            assert_eq!(guide.storage_extent(), extent.map(|n| n.div_ceil(2)));
             let coarse = if radius > 30 {
                 let coarse_cells =
                     u64::from(extent[0].div_ceil(8)) * u64::from(extent[1].div_ceil(8));
@@ -968,11 +963,15 @@ fn guide_workspace_keeps_one_scalar_base_and_three_moment_images() {
             } else {
                 None
             };
-            assert_eq!(storage.coarse_moments, coarse);
-            let allocated =
-                storage.mask + 3 * storage.moments + storage.coarse_moments.unwrap_or(0);
-            assert_eq!(allocated, cells * 52 + coarse.unwrap_or(0));
-            assert!(!guide.stages().is_empty());
+            let uniforms = 1 + 3 * guide.stages().len() as u64;
+            assert_eq!(
+                node.declared_scratch_bytes(
+                    extent,
+                    &[true],
+                    &crate::graph::contract::test_outputs(&node, extent)
+                ),
+                Some(3 * cells * 16 + coarse.unwrap_or(0) + uniforms * 64)
+            );
         }
     }
     assert!(Guide::new([1, 1], 0, ColorSpace::Srgb).is_err());
@@ -986,12 +985,14 @@ fn every_pass_of_a_stage_covers_the_same_extent() {
     for extent in [[640, 480], [1203, 801], [37, 5000]] {
         let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
         let stages = guide.stages();
-        for (index, &(radius, residual)) in stages.iter().enumerate() {
-            let largest = index + 1 == stages.len();
+        let count = stages.len();
+        for (index, (radius, residual)) in stages.enumerate() {
+            let largest = index + 1 == count;
             for coarse in [false, true] {
                 let covered = |phase| {
                     guide
-                        .at_scale(coarse, radius, residual, phase, largest)
+                        .at_scale(coarse, radius, residual, largest)
+                        .with_phase(phase)
                         .sampling[..2]
                         .to_vec()
                 };
@@ -1000,4 +1001,40 @@ fn every_pass_of_a_stage_covers_the_same_extent() {
             }
         }
     }
+}
+
+#[test]
+fn neutral_ranges_keep_only_an_unchanged_window_and_check_the_guide_grid() {
+    use crate::graph::contract::InputGrid;
+    let node = Ranges {
+        sampling: None,
+        window: Default::default(),
+        white: NOMINAL_WHITE,
+        controls: Controls::default(),
+        pivot: 0.,
+        space: ColorSpace::Srgb,
+    };
+    let extent = [5, 3];
+    let bind = |grid| {
+        node.bind(extent, &|_| true, &|slot| InputGrid {
+            planned: extent,
+            stored: if slot == 0 { extent } else { grid },
+            bytes: if slot == 0 { 180 } else { 24 },
+        })
+    };
+    assert!(bind([3, 5]).is_err());
+    assert!(bind(extent).unwrap().rewrite.is_some());
+    let bounds = [1, 1, 4, 3];
+    let (mut compact, _) = node.prepare_region(bounds);
+    assert!(!compact.passes_through());
+    assert_eq!(
+        compact.declared_scratch_bytes(
+            extent,
+            &[true],
+            &crate::graph::contract::test_outputs(&compact, extent)
+        ),
+        Some(0)
+    );
+    compact.set_input_bounds(bounds);
+    assert!(compact.passes_through());
 }

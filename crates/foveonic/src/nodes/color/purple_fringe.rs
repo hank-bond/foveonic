@@ -1,26 +1,35 @@
 //! Corrects spatial green fringes through three immutable, brightness-preserving RGB passes.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, In, InitialContents::Zeroed, NodeIdentity, Out, PreparedNode,
+            ReadBinding, Run, Sensor, Slot, TableSlot, UniformSlot, WriteBinding,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::purple_fringe);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
     shape: [u32; 4],
-    active: [u32; 4],
+    bounds: [u32; 4],
     gains: [f32; 4],
 }
 
 pub(crate) struct Prepared {
     params: Params,
-    tables: Vec<f32>,
+    tables: Shared<f32>,
     matrix: [[f32; 2]; 9],
 }
 
@@ -29,10 +38,10 @@ fn pair(value: f64) -> [f32; 2] {
     [high, (value - f64::from(high)) as f32]
 }
 
+// The horizontal and vertical passes each read one neighbour toward the centre.
+const SUPPORT: u32 = 1;
 // Spatial correction grows away from the optical center. The hue pass only
 // activates near the outside of that weight range.
-/// Each sample reads the horizontal neighbour on the side of the frame's centre.
-pub(crate) const SUPPORT: u32 = 1;
 const SPATIAL_DISTANCE_SQUARED_SCALE: f64 = 1_000_000.;
 const MAX_SPATIAL_WEIGHT: f32 = 0.2;
 const HUE_WEIGHT_START: f32 = 0.120_000_005;
@@ -97,10 +106,10 @@ impl Prepared {
         Ok(Self {
             params: Params {
                 shape: [width, height, 0, 0],
-                active,
+                bounds: active,
                 gains: [gains[0], gains[1], gains[2], 0.],
             },
-            tables,
+            tables: tables.into(),
             matrix: matrix.map(pair),
         })
     }
@@ -108,52 +117,99 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
-    pub(crate) fn key(&self) -> Key {
+}
+
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
         Key::pod(&self.params)
-            .slice(&self.tables)
+            .with_shared(&self.tables)
             .with(&self.matrix)
+    }
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |prepared, bytes| prepared.tables.account(bytes));
+        Some(())
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    if input.size() != u64::from(width) * u64::from(height) * 12 {
-        return Err("spatial fringe input geometry differs".into());
+pub(crate) struct Ports {
+    pub input: In<Self, Sensor>,
+    pub output: Out<Self, Sensor>,
+    tables: TableSlot<Self, f32>,
+    matrix: TableSlot<Self, [f32; 2]>,
+    params: [UniformSlot<Self, Params>; 3],
+    horizontal: Slot<Self, [f32; 3]>,
+    hue: Slot<Self, [f32; 3]>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+
+    fn node_label(&self) -> &'static str {
+        "correct spatial purple fringes"
     }
-    let tables = gpu.upload("Spatial fringe axes", &prepared.tables)?;
-    let matrix = gpu.upload("Spatial fringe projection", &prepared.matrix)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 3);
-    let mut dispatch = |pass: u32, source: &ReadGuard, baseline: &ReadGuard| -> Result<ReadGuard> {
-        let mut output = gpu.storage("Spatial fringe pass", input.size())?;
-        let mut params = prepared.params;
-        params.shape[2] = pass;
-        let uniform = gpu.uniform(&params)?;
-        gpu.dispatch(
-            Kernel::PurpleFringe,
-            &mut [
-                (0, Read(source)),
-                (1, Read(&uniform)),
-                (2, Read(&tables)),
-                (3, Read(&matrix)),
-                (4, Read(input)),
-                (5, Read(baseline)),
-                (6, Write(output.write())),
-            ],
-            [width.div_ceil(8), height.div_ceil(8)],
-            &mut trace,
-        );
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let halo = SupportRule::Halo {
+            radius: SUPPORT,
+            alignment: 1,
+        };
+        Ports {
+            input: b.input(Sensor, halo, Window::Whole),
+            output: b.output("purple-fringe.rgb", Sensor, Inherited),
+            tables: b.table_slot("Spatial fringe axes", self.tables.len()),
+            matrix: b.table_slot("Spatial fringe projection", self.matrix.len()),
+            params: std::array::from_fn(|_| b.uniform()),
+            horizontal: b.plane("Spatial fringe pass", Zeroed, Inherited),
+            hue: b.plane("Spatial fringe pass", Zeroed, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
+        let matrix = ctx.upload_declared(ports.matrix, &self.matrix)?;
+        let original = input.binding();
+        let dispatch = |ctx: &mut Run<Ports>,
+                        pass,
+                        slot,
+                        source: ReadBinding<f32>,
+                        baseline: ReadBinding<f32>,
+                        destination: WriteBinding<f32>|
+         -> Result<()> {
+            let mut params = self.params;
+            params.shape[2] = pass;
+            shader::PurpleFringe {
+                source,
+                params: &ctx.upload_uniform(slot, &params)?,
+                tables: tables.binding(),
+                matrix: matrix.binding(),
+                original,
+                baseline,
+                destination,
+            }
+            .dispatch(ctx);
+            Ok(())
+        };
+        let [horizontal, hue, vertical] = ports.params;
+        let mut first = ctx.acquire(ports.horizontal)?.flatten();
+        dispatch(ctx, 0, horizontal, original, original, first.write())?;
+        let mut second = ctx.acquire(ports.hue)?.flatten();
+        dispatch(ctx, 1, hue, first.read(), original, second.write())?;
+        let mut output = ctx.zeroed(ports.output, "Spatial fringe pass")?;
+        dispatch(
+            ctx,
+            2,
+            vertical,
+            second.read(),
+            first.read(),
+            output.binding(),
+        )?;
         Ok(output)
-    };
-    let first = dispatch(0, input, input)?;
-    let second = dispatch(1, &first, input)?;
-    let output = dispatch(2, &second, &first)?;
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    }
 }
 
 #[cfg(test)]

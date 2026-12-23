@@ -40,6 +40,7 @@ pub(super) fn prepare(metadata: &Metadata, color_hp_correction: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recipe::NodeParameters;
     use crate::source::{Matrix, MatrixEncoding};
 
     #[test]
@@ -67,19 +68,19 @@ mod tests {
         let preserve = prepare(&metadata, false).unwrap();
         let correct = prepare(&metadata, true).unwrap();
         assert_eq!(preserve.extent(), [2944, 1836]);
-        assert!(preserve.key() != correct.key());
+        assert!(preserve.parameter_key() != correct.parameter_key());
         // The same numerical model is seeded by the ordinary model-22 wrapper.
         for camera in 80..=83 {
             metadata
                 .calibration
                 .matrices
                 .insert("CAMERAID".into(), scalar(f64::from(camera)));
-            assert!(prepare(&metadata, false).unwrap().key() == preserve.key());
+            assert!(prepare(&metadata, false).unwrap().parameter_key() == preserve.parameter_key());
         }
         metadata
             .calibration
             .matrices
             .insert("SensorISO".into(), scalar(200.));
-        assert!(prepare(&metadata, false).unwrap().key() != preserve.key());
+        assert!(prepare(&metadata, false).unwrap().parameter_key() != preserve.parameter_key());
     }
 }

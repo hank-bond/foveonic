@@ -4,6 +4,7 @@ mod appearance;
 mod controls;
 mod dng_base;
 mod inspection;
+pub(in crate::render) mod layer_color;
 mod layer_noise;
 mod monochrome;
 mod native_layers;
@@ -11,6 +12,7 @@ mod photographic;
 mod preview;
 mod reconstruction;
 mod region;
+pub(in crate::render) mod repair;
 mod technical;
 
 #[cfg(test)]
@@ -73,7 +75,24 @@ impl FamilyRecipe for Merrill {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
-        photographic::build(engine, source, settings, names, profile, execution)
+        let targets = super::camera_targets(names);
+        if names.contains(&"mono.texture") && !settings.monochrome.has_texture_output() {
+            return Err("unavailable output mono.texture".into());
+        }
+        if !settings.sharpen_selected() {
+            if names.contains(&"sharpen.rgb") {
+                return Err("unavailable output sharpen.rgb".into());
+            }
+            // Color high-pass was available on its own only when requested
+            // directly from the camera. Monochrome always produces it.
+            if !settings.is_monochrome()
+                && names.contains(&"detail.signal")
+                && !targets.contains(&"detail.signal")
+            {
+                return Err("unavailable output detail.signal".into());
+            }
+        }
+        photographic::build(engine, source, settings, targets, profile, execution)
     }
 
     fn build_dng(
@@ -117,8 +136,8 @@ impl FamilyRecipe for Merrill {
             && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
     }
 
-    fn regional_available(&self, settings: &Settings, _: &Metadata) -> bool {
-        settings.parameters.output_size.is_none()
+    fn regional_available(&self, _: &Metadata) -> bool {
+        true
     }
 }
 

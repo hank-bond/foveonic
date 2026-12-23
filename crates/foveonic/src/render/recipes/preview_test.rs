@@ -9,7 +9,9 @@ use crate::{
 #[test]
 fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
     let mut graph = crate::graph::Graph::default();
-    let final_id = graph.add(crate::graph::Operation::Source, &[]).unwrap();
+    let final_id = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     let mut retained = crate::recipe::RetainedBytes::default();
     graph.account(&mut retained).unwrap();
     let graph_bytes = retained.bytes();
@@ -104,6 +106,136 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
             }
         }
     }
+}
+
+const DELIVERY_ORIGINALS: [&str; 3] = ["dp2-quattro.x3f", "blue-parking-sign.x3f", "sd15.x3f"];
+
+fn delivery_recipe(name: &str) -> (Source, Settings) {
+    let source = Source::open(crate::test_originals().join(name)).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = Settings::new(
+        family.default_white_balance(&source.metadata).unwrap(),
+        family.default_color_mode(&source.metadata),
+    );
+    family.normalize(&mut settings);
+    settings.parameters.working_scale = Scale::new(4).unwrap();
+    (source, settings)
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn delivery_size_preserves_the_edited_grid_and_resizes_only_at_encoding() {
+    let engine = Engine::test_executor();
+    for name in DELIVERY_ORIGINALS {
+        let (source, mut settings) = delivery_recipe(name);
+        settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        settings.photographic.local_contrast = 0.35;
+
+        let mut profile = Profile::default();
+        let mut whole = engine.render(&source, &settings, &mut profile).unwrap();
+        let size = [511, 337];
+        settings.parameters.output_size = Some(size);
+        let sized = engine.render(&source, &settings, &mut profile).unwrap();
+        assert_eq!(sized.description(), whole.description(), "{name}");
+        assert_eq!(sized.uncropped_view(), whole.uncropped_view(), "{name}");
+        assert_eq!(sized.view().extent, size, "{name}");
+        assert!(
+            engine.readback_image(&sized).unwrap() == engine.readback_image(&whole).unwrap(),
+            "delivery size changed the working pixels for {name}"
+        );
+
+        // Applying the same request to the completed photograph must give identical output.
+        whole.settings.parameters.output_size = Some(size);
+        let expected = engine.encode_image(&whole, &mut profile).unwrap();
+        let delivered = engine.encode_image(&sized, &mut profile).unwrap();
+        assert_eq!(delivered.extent, size, "{name}");
+        assert!(delivered.samples == expected.samples, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn whole_photo_delivery_preserves_photographic_cache_versions() {
+    let engine = Engine::test_executor();
+    for name in DELIVERY_ORIGINALS {
+        let (source, mut settings) = delivery_recipe(name);
+        let mut session = NativePhoto::new(source);
+        let mut cache_id = None;
+        let mut versions = |settings: &Settings| {
+            let artifacts = engine
+                .render_native_photo(
+                    &mut session,
+                    settings,
+                    &["final"],
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap()
+                .unwrap();
+            let image = artifacts[0].content.image().unwrap();
+            let expected = settings.rotation.view(
+                image.uncropped_view(),
+                settings.crop,
+                settings.parameters.output_size,
+            );
+            assert_eq!(image.view(), expected, "{name} framing");
+            assert_eq!(
+                image.settings().parameters.tiff_color_space,
+                settings.parameters.tiff_color_space,
+                "{name} destination"
+            );
+
+            // Version numbers restart if the entire cache is replaced.
+            let id = session.cache.diagnostic_id();
+            assert_eq!(*cache_id.get_or_insert(id), id, "{name} cache replaced");
+            // Named versions describe the current graph even for evicted buffers.
+            session
+                .checkpoints()
+                .versions
+                .into_iter()
+                .flat_map(|v| v.names.into_iter().map(move |name| (name, v.version)))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+
+        let original = versions(&settings);
+        let mut cropped = settings.clone();
+        cropped.crop.bounds = [0.1, 0.2, 0.8, 0.9];
+        assert_eq!(versions(&cropped), original, "{name} crop");
+        let mut rotated = settings.clone();
+        rotated.rotation.turns = 1;
+        assert_eq!(versions(&rotated), original, "{name} rotation");
+        rotated.rotation.degrees = 2.;
+        assert_eq!(versions(&rotated), original, "{name} straightening");
+        let mut sized = settings.clone();
+        sized.parameters.output_size = Some([511, 337]);
+        assert_eq!(versions(&sized), original, "{name} size");
+        let mut converted = settings.clone();
+        converted.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
+        assert_eq!(versions(&converted), original, "{name} destination");
+
+        settings.exposure += 0.5;
+        assert_ne!(versions(&settings), original, "{name} exposure");
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn explicit_delivery_size_uses_the_whole_photo_even_with_a_detail_request() {
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+    let family = crate::render::family_of(&source.metadata).unwrap();
+    let mut settings = Settings::new(
+        family.default_white_balance(&source.metadata).unwrap(),
+        family.default_color_mode(&source.metadata),
+    );
+    family.normalize(&mut settings);
+    settings.parameters.preview_region = Some([100, 100, 420, 340]);
+    let size = [678, 452];
+    settings.parameters.output_size = Some(size);
+    let image = Engine::test_executor()
+        .render(&source, &settings, &mut Profile::default())
+        .unwrap();
+    assert!(image.settings().parameters.preview_region.is_none());
+    assert_eq!(image.view().extent, size);
 }
 
 #[test]

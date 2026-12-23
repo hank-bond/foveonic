@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/docs-index", "crates/foveonic", "crates/foveonic-gui", "crates/foveonic-quicklook", "crates/xtask"]
+members = ["crates/docs-index", "crates/foveonic", "crates/foveonic-derive", "crates/foveonic-engine", "crates/foveonic-gui", "crates/foveonic-quicklook", "crates/xtask"]
 exclude = ["vendor/eframe", "vendor/egui-wgpu", "vendor/tiff", "vendor/wgpu-hal", "vendor/winit"]
 
 [patch.crates-io]

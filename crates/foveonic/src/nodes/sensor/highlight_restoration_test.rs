@@ -1,6 +1,31 @@
 //! Checks source highlight controls, directional reconstruction and green masks.
 use super::*;
+use crate::gpu::Binding::{Read, Write};
+use crate::gpu::{Context, ReadGuard};
+use crate::graph::contract::check_allocation;
+
+fn pooled(
+    gpu: &Context,
+    input: &ReadGuard,
+    prepared: &Prepared,
+    grid: crate::nodes::sensor::pool::Prepared,
+) -> Image<Clipping> {
+    check_allocation(
+        gpu.executor(),
+        "HighlightEvidence",
+        &prepared.evidence(grid).unwrap(),
+        grid.extent(),
+        &[(input, grid.extent())],
+        &[true],
+    )
+}
+
+use crate::gpu::shader::sensor::{
+    highlight_evidence as evidence, highlight_restoration as restoration,
+};
 use crate::nodes::sensor::byte_mask;
+use crate::profile::Profile;
+use crate::render::Scale;
 #[test]
 fn singular_source_inverse_is_rejected() {
     assert!(reference_inverse([0.; 9]).is_err());
@@ -28,8 +53,8 @@ fn directional_recovery_combines_both_axes() {
     pixels[center - 7] = [8000., 5000., 5000.];
     pixels[center + 7] = [6000., 7000., 5000.];
     let input = gpu.upload("Crossed anchors", &pixels).unwrap();
-    let output = apply(&gpu, &input, None, &prepared, &mut Profile::default()).unwrap();
-    let bytes = gpu.readback(&output.rgb).unwrap();
+    let output = apply(&gpu, &input, None, &prepared).unwrap();
+    let bytes = gpu.readback(output.rgb.buffer()).unwrap();
     let actual: &[[f32; 3]] = bytemuck::cast_slice(&bytes);
     let recovered = ((5000_f32.powi(2) + 7000_f32.powi(2)) * 0.5).sqrt();
     pixels[center] = [recovered, 6000., recovered];
@@ -65,18 +90,15 @@ fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
     let grid = crate::nodes::sensor::pool::Prepared::new(
         extent,
         1 << 31,
+        Scale::new(1 << 31).unwrap(),
         crate::nodes::sensor::pool::Signal::Rgb,
     )
     .unwrap()
     .with_extent([136, 136])
     .unwrap()
     .with_origin([64, 64]);
-    let output = prepared
-        .evidence(grid)
-        .unwrap()
-        .apply(&gpu, &input, &mut Profile::default())
-        .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let output = pooled(&gpu, &input, &prepared, grid);
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let values: &[[f32; 8]] = bytemuck::cast_slice(&bytes);
     for value in values {
         assert_eq!(&value[..4], &[3000., 3000., 3000., 0.]);
@@ -116,18 +138,14 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
     )
     .unwrap();
     for divisor in [256, 512] {
-        let base = Grid::new(extent, divisor, Signal::Rgb).unwrap();
+        let base = Grid::new(extent, divisor, Scale::new(divisor).unwrap(), Signal::Rgb).unwrap();
         let logical = base.logical_extent();
         let grid = base
             .with_extent(logical.map(|side| side + 6))
             .unwrap()
             .with_origin([3, 3]);
         let before = gpu.executor().activity();
-        let actual = prepared
-            .evidence(grid)
-            .unwrap()
-            .apply(&gpu, &input, &mut Profile::default())
-            .unwrap();
+        let actual = pooled(&gpu, &input, &prepared, grid);
         assert_eq!(
             gpu.executor().activity().since(before).dispatches,
             if divisor == 256 { 1 } else { 2 }
@@ -144,9 +162,8 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
             .upload("Single-pass matrices", &prepared.matrix)
             .unwrap();
         let uniform = gpu.uniform(&grid).unwrap();
-        let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
-            Kernel::HighlightEvidence,
+            evidence::HIGHLIGHT_EVIDENCE,
             &mut [
                 (0, Read(&input)),
                 (1, Read(&params)),
@@ -155,9 +172,8 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
                 (9, Read(&uniform)),
             ],
             [logical[0].div_ceil(8), logical[1].div_ceil(8)],
-            &mut trace,
         );
-        let actual = gpu.readback(&actual).unwrap();
+        let actual = gpu.readback(actual.buffer()).unwrap();
         let expected = gpu.readback(&expected).unwrap();
         assert_eq!(actual, expected, "divisor {divisor}");
         let values: &[[f32; 8]] = bytemuck::cast_slice(&actual);
@@ -180,7 +196,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
 #[ignore = "gpu"]
 fn repaired_speckles_do_not_regain_original_highlight_damage() {
     let gpu = Context::test();
-    let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
+    let grid = crate::render::WorkingGrid::new([64, 64], Scale::new(4).unwrap(), 8)
         .unwrap()
         .with_halo(4)
         .unwrap();
@@ -217,16 +233,15 @@ fn repaired_speckles_do_not_regain_original_highlight_damage() {
                 unfiltered: &original,
             }),
             &prepared,
-            &mut Profile::default(),
         )
         .unwrap();
-        let bytes = gpu.readback(&output.rgb).unwrap();
+        let bytes = gpu.readback(output.rgb.buffer()).unwrap();
         assert_eq!(
             bytemuck::cast_slice::<u8, f32>(&bytes),
             repaired,
             "mode{mode}"
         );
-        let bytes = gpu.readback(&output.mask).unwrap();
+        let bytes = gpu.readback(output.mask.buffer()).unwrap();
         assert_eq!(bytes.len() as u64, byte_mask::bytes([w, h]));
         assert!(bytes.iter().all(|v| *v == 0));
     }
@@ -259,15 +274,14 @@ fn pooled_detector_coverage_matches_native_classification() {
     let mut work = gpu
         .storage(
             "Native detector work",
-            u64::from(cells) * WORK_FLOATS_PER_PIXEL * size_of::<f32>() as u64,
+            u64::from(cells) * size_of::<[f32; WORK_FLOATS_PER_PIXEL]>() as u64,
         )
         .unwrap();
     let mut mask = gpu
         .storage("Native green detection", byte_mask::bytes(extent))
         .unwrap();
-    let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
-        Kernel::HighlightPrepare,
+        restoration::HIGHLIGHT_PREPARE,
         &mut [
             (0, Read(&input)),
             (1, Read(&params)),
@@ -278,10 +292,9 @@ fn pooled_detector_coverage_matches_native_classification() {
             (10, Read(&input)),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
     );
     gpu.dispatch(
-        Kernel::HighlightClassify,
+        restoration::HIGHLIGHT_CLASSIFY,
         &mut [
             (0, Read(&input)),
             (1, Read(&params)),
@@ -290,7 +303,6 @@ fn pooled_detector_coverage_matches_native_classification() {
             (10, Read(&input)),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
     );
     let bytes = gpu.readback(&work).unwrap();
     let work: &[f32] = bytemuck::cast_slice(&bytes);
@@ -302,17 +314,14 @@ fn pooled_detector_coverage_matches_native_classification() {
         let grid = crate::nodes::sensor::pool::Prepared::new(
             extent,
             divisor,
+            Scale::new(divisor).unwrap(),
             crate::nodes::sensor::pool::Signal::Rgb,
         )
         .unwrap()
         .with_extent(output_extent)
         .unwrap();
-        let output = prepared
-            .evidence(grid)
-            .unwrap()
-            .apply(&gpu, &input, &mut Profile::default())
-            .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = pooled(&gpu, &input, &prepared, grid);
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[[f32; 8]] = bytemuck::cast_slice(&bytes);
         for y in 0..output_extent[1] {
             for x in 0..output_extent[0] {
@@ -358,7 +367,7 @@ fn evidence_rejects_grid_origins_outside_output() {
         [2., 0., 0., 0., 2., 0., 0., 0., 2.],
     )
     .unwrap();
-    let grid = Grid::new(extent, 4, Signal::Rgb).unwrap();
+    let grid = Grid::new(extent, 4, Scale::new(4).unwrap(), Signal::Rgb).unwrap();
     assert!(prepared.evidence(grid).is_ok());
     assert!(prepared.evidence(grid.with_origin([1, 0])).is_err());
     assert!(prepared.evidence(grid.with_origin([0, u32::MAX])).is_err());
@@ -390,18 +399,15 @@ fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
         let grid = crate::nodes::sensor::pool::Prepared::new(
             extent,
             divisor,
+            Scale::new(divisor).unwrap(),
             crate::nodes::sensor::pool::Signal::Rgb,
         )
         .unwrap()
         .with_extent(out)
         .unwrap()
         .with_origin([3; 2]);
-        let output = prepared
-            .evidence(grid)
-            .unwrap()
-            .apply(&gpu, &input, &mut Profile::default())
-            .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = pooled(&gpu, &input, &prepared, grid);
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[[f32; 8]] = bytemuck::cast_slice(&bytes);
         for y in 0..out[1] {
             for x in 0..out[0] {
@@ -461,7 +467,7 @@ fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
 #[ignore = "gpu"]
 fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
+    let grid = crate::render::WorkingGrid::new([64, 64], Scale::new(4).unwrap(), 8)
         .unwrap()
         .with_halo(4)
         .unwrap();
@@ -499,11 +505,11 @@ fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
             unfiltered: &input,
         }),
         &prepared,
-        &mut Profile::default(),
     )
     .unwrap();
     let flags = byte_mask::unpack(
-        &gpu.readback(&output.recovery_mask.unwrap()).unwrap(),
+        &gpu.readback(output.recovery_mask.unwrap().buffer())
+            .unwrap(),
         [w, h],
     );
     assert_eq!(
@@ -522,11 +528,10 @@ fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
         gpu.readback(&peaks).unwrap(),
         bytemuck::cast_slice::<[f32; 8], u8>(&evidence)
     );
-    let bytes = gpu.readback(&output.rgb).unwrap();
+    let bytes = gpu.readback(output.rgb.buffer()).unwrap();
     assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
         .iter()
         .all(|v| v.is_finite()));
-    assert!(apply(&gpu, &input, None, &prepared, &mut Profile::default()).is_err());
 }
 
 #[test]
@@ -551,9 +556,10 @@ fn partial_color_cells_keep_edge_recovery_and_original_samples() {
         .unwrap()
         .with_channel_limits([14000.; 3], 13000., true)
         .unwrap();
-        let output = apply(&gpu, &input, None, &prepared, &mut Default::default()).unwrap();
+        let output = apply(&gpu, &input, None, &prepared).unwrap();
         let masks = byte_mask::unpack(
-            &gpu.readback(&output.recovery_mask.unwrap()).unwrap(),
+            &gpu.readback(output.recovery_mask.unwrap().buffer())
+                .unwrap(),
             [width as u32, height as u32],
         );
         for y in 0..height {
@@ -561,7 +567,7 @@ fn partial_color_cells_keep_edge_recovery_and_original_samples() {
                 assert_eq!(masks[y * width + x], if x == width - 1 { 4 } else { 0 });
             }
         }
-        let bytes = gpu.readback(&output.rgb).unwrap();
+        let bytes = gpu.readback(output.rgb.buffer()).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
             .iter()
             .all(|v| v.is_finite()));
@@ -569,5 +575,134 @@ fn partial_color_cells_keep_edge_recovery_and_original_samples() {
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&source)
         );
+    }
+}
+
+struct EvidenceInput<'a> {
+    controls: &'a ReadGuard,
+    unfiltered: &'a ReadGuard,
+}
+fn apply(
+    gpu: &Context,
+    input: &ReadGuard,
+    evidence: Option<EvidenceInput<'_>>,
+    prepared: &Prepared,
+) -> Result<Output> {
+    use crate::graph::contract::{ordered_inputs, run_for_test};
+    let ports = prepared.handles();
+    let inputs = if let Some(evidence) = evidence {
+        let clipping = ports.clipping.unwrap();
+        ordered_inputs([
+            ports.input.from(input),
+            clipping.controls.from(evidence.controls),
+            clipping.unfiltered.from(evidence.unfiltered),
+        ])?
+        .to_vec()
+    } else {
+        vec![input]
+    };
+    run_for_test(
+        gpu.executor(),
+        "HighlightRestoration",
+        prepared,
+        prepared.extent(),
+        &inputs,
+        &mut Profile::default(),
+    )
+}
+
+#[test]
+#[ignore = "gpu"]
+fn restoration_counts_all_destinations_for_each_request() {
+    use crate::graph::RenderNode;
+
+    let gpu = Context::test();
+    let extent = [35, 33];
+    let input = gpu
+        .upload("Clipped channels", &[[1000_f32, 15000., 3000.]; 35 * 33])
+        .unwrap();
+    let directional = Prepared::new(
+        extent,
+        [1, 1, 34, 32],
+        1.,
+        [1.; 3],
+        [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    )
+    .unwrap();
+    for node in [
+        directional.clone(),
+        directional
+            .clone()
+            .with_channel_limits([14000.; 3], 13000., false)
+            .unwrap(),
+        directional
+            .with_channel_limits([14000.; 3], 13000., true)
+            .unwrap(),
+    ] {
+        let outputs = node.ports().outputs.len();
+        for subset in 1..(1 << outputs) {
+            let required: Vec<_> = (0..outputs).map(|slot| subset & (1 << slot) != 0).collect();
+            check_allocation(
+                gpu.executor(),
+                "HighlightRestoration",
+                &node,
+                extent,
+                &[(&input, extent)],
+                &required,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn pooled_restoration_checks_the_grid_of_each_input() {
+    use crate::graph::contract::{ordered_inputs, run_for_test_with_grids};
+
+    let gpu = Context::test();
+    let native = [64, 96];
+    let grid = crate::render::WorkingGrid::new(native, Scale::new(4).unwrap(), 8).unwrap();
+    let prepared = Prepared::new(
+        native,
+        [1, 1, 63, 95],
+        1.,
+        [1.; 3],
+        [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    )
+    .unwrap()
+    .on_grid(grid)
+    .unwrap();
+    let [w, h] = grid.extent;
+    assert_ne!(w, h);
+    let cells = (w * h) as usize;
+    let rgb = gpu
+        .upload("Restoration RGB", &vec![[1000_f32; 3]; cells])
+        .unwrap();
+    let evidence = gpu
+        .upload("Restoration evidence", &vec![[0_f32; 8]; cells])
+        .unwrap();
+    let ports = prepared.handles();
+    let clipping = ports.clipping.unwrap();
+    let inputs = ordered_inputs([
+        ports.input.from((&rgb, grid.extent)),
+        clipping.controls.from((&evidence, grid.extent)),
+        clipping.unfiltered.from((&rgb, grid.extent)),
+    ])
+    .unwrap();
+    let run = |inputs: &[(&ReadGuard, [u32; 2])]| {
+        run_for_test_with_grids(
+            gpu.executor(),
+            "HighlightRestoration",
+            &prepared,
+            grid.extent,
+            inputs,
+            &mut Profile::default(),
+        )
+    };
+    run(&inputs).unwrap();
+    for slot in 0..inputs.len() {
+        let mut wrong = inputs;
+        wrong[slot].1 = [h, w];
+        assert!(run(&wrong).is_err(), "accepted transposed input {slot}");
     }
 }

@@ -1,0 +1,87 @@
+//! Assembles the finish shaders and their shared WGSL for kernel discovery.
+
+use super::{Compilation, Module};
+
+pub(super) fn modules() -> Vec<Module> {
+    let precise = include_str!("../../gpu/shaders/precise.wgsl");
+    let sample = include_str!("../../gpu/shaders/sample.wgsl");
+    let boundary = include_str!("../boundary.wgsl");
+    let adaptive_apply = include_str!("adaptive_apply.wgsl");
+    let adaptive_common = include_str!("adaptive_common.wgsl");
+    let brightness_guide = include_str!("brightness_guide.wgsl");
+    let color_editor_selection = include_str!("color_editor_selection.wgsl");
+    let dehaze_common = include_str!("dehaze_common.wgsl");
+    let hdr_response = include_str!("hdr_response.wgsl");
+    let oklab = include_str!("oklab.wgsl");
+    let perceptual_color = include_str!("perceptual_color.wgsl");
+    let perceptual_saturation = include_str!("perceptual_saturation.wgsl");
+    let saturation_guard = include_str!("saturation_guard.wgsl");
+    let sharpen_common = include_str!("sharpen_common.wgsl");
+    let byte_mask = include_str!("../sensor/byte_mask.wgsl");
+    vec![
+        shader!(
+            adaptive_gain,
+            brightness_guide,
+            hdr_response,
+            adaptive_common,
+            adaptive_apply
+        ),
+        shader!(
+            adaptive_gain_same_grid,
+            brightness_guide,
+            hdr_response,
+            adaptive_common,
+            adaptive_apply
+        ),
+        shader!(
+            adaptive_tone,
+            brightness_guide,
+            hdr_response,
+            adaptive_common
+        )
+        .part(include_str!("adaptive_tone_regions.wgsl")),
+        shader!(
+            advanced_color,
+            color_editor_selection,
+            perceptual_color,
+            perceptual_saturation
+        ),
+        shader!(box_contrast_apply, precise),
+        shader!(box_contrast_horizontal),
+        shader!(code_channel_map, precise),
+        shader!(code_crop),
+        shader!(code_response),
+        shader!(
+            color_editor,
+            boundary,
+            color_editor_selection,
+            perceptual_color,
+            perceptual_saturation
+        )
+        .part(include_str!("color_editor_response.wgsl")),
+        shader!(color_editor_pick, color_editor_selection),
+        shader!(color_sharpen),
+        shader!(dehaze),
+        shader!(dehaze_estimate, dehaze_common),
+        shader!(dehaze_minimum),
+        shader!(dehaze_test, dehaze_common).compile(Compilation::Test),
+        shader!(encode, sample),
+        shader!(linear_basis),
+        shader!(linear_gain),
+        shader!(mask_image, byte_mask),
+        shader!(perceptual_grade, perceptual_color, perceptual_saturation),
+        shader!(proportional_sharpen, precise),
+        shader!(reference_saturation, saturation_guard),
+        shader!(resample),
+        shader!(resize, sample, boundary),
+        shader!(root_detail),
+        shader!(shadow_neutralize, boundary, oklab),
+        shader!(sharp_signal, sharpen_common),
+        shader!(sharpen, sharpen_common),
+        shader!(signed_response, saturation_guard),
+        shader!(tone),
+        shader!(tone_equalizer, boundary, brightness_guide, hdr_response),
+        shader!(wavelet_contrast, precise),
+        shader!(white_balance_pick),
+    ]
+}

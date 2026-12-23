@@ -7,7 +7,7 @@ implementation: incomplete
 
 # Render orchestration
 
-The owner agreed the goals below and the request/job/result/handler vocabulary. Concrete boundaries and APIs remain provisional, so the overall specification remains draft until the relevant interfaces are reviewed. This revision replaces the earlier detailed type sketch. It does not authorize a full runtime rewrite. The [migration plan](../../plans/archived/render-runtime.md) records its review units and evidence. Execution continues in the [render scheduler plan](../../plans/render-scheduler.md). The [implemented map](../interactive-rendering-architecture.md) describes today's code.
+The owner agreed the goals below and the request/job/result/handler vocabulary. Concrete boundaries and APIs remain provisional, so the overall specification remains draft until the relevant interfaces are reviewed. This revision replaces the earlier detailed type sketch. It does not authorize a full runtime rewrite. The [migration plan](../../plans/archived/render-runtime.md) records its review units and evidence. The move to shared execution is recorded in the [render scheduler plan](../../plans/archived/render-scheduler.md). The [implemented map](../interactive-rendering-architecture.md) describes today's code.
 
 ## Agreed goals
 
@@ -32,6 +32,8 @@ Make one conceptual improvement at a time. Before each unit, identify the concep
 The UI thread handles interaction and display. It must not wait for source/cache I/O, decoding, processing, GPU completion, background planning, resource scans, worker joins or queue capacity. Keep publication and application of updates bounded and nonblocking. Cache/resource availability and scheduling must progress without a UI paint.
 
 ## Provisional responsibility boundaries
+
+Use the [accepted view planning rules](./view-planning.md) for images in use. The independent preview target described below is an earlier proposal. The [current map](../interactive-rendering-architecture.md#scheduling-and-completion-boundaries) describes how previews use held images. The [reconciliation review](../architecture/design.md#demand-and-delivery) leaves the location of work replacement open.
 
 | Boundary | Responsibility | Excludes |
 | --- | --- | --- |

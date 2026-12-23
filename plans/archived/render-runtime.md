@@ -11,15 +11,15 @@ Requirements: [render orchestration](../../docs/specs/render-orchestration.md), 
 
 ## State at close
 
-- **Execution:** the earlier constraint to preserve serial engine execution is superseded. The [render scheduler plan](../render-scheduler.md) owns execution, priority and memory admission.
+- **Execution:** the earlier constraint to preserve serial engine execution is superseded. The [render scheduler plan](./render-scheduler.md) owns execution, priority and memory admission.
 - **Current phase:** requested source loading is separated from rendering and committed. The owner requested an architecture review of the next Smart, layout, persistent zoom and loupe workflows.
-- **Checkpoint:** `33453b3` separates requested source loading, `ab317e5` corrects shared-source retry readiness, and `02104b4` groups browser sources. `075bbcc` contains the earlier behavioral coverage and focused delivery fixes. See the [behavioral plan](../behavioral-testing.md) for checks and remaining coverage limits.
+- **Checkpoint:** `33453b3` separates requested source loading, `ab317e5` corrects shared-source retry readiness, and `02104b4` groups browser sources. `075bbcc` contains the earlier behavioral coverage and focused delivery fixes. See the [behavioral plan](./behavioral-testing.md) for checks and remaining coverage limits.
 - **Completed unit:** source acquisition is independent of the serial renderer. Reuse remains before loading, and an already-ready photo can render while another load is held.
 - **Decided:** protect UI responsiveness, use one runtime for individual and multi-photo editing, isolate responsibilities and support subordinate speculative work.
-- **Execution effort:** the [render scheduler plan](../render-scheduler.md) replaces the earlier [wide rendering](./wide-rendering.md) investigation.
-- **Not decided:** later state ownership and backlog limits. The [render scheduler plan](../render-scheduler.md) decides admission.
+- **Execution effort:** the [render scheduler plan](./render-scheduler.md) replaces the earlier [wide rendering](./wide-rendering.md) investigation.
+- **Not decided:** later state ownership and backlog limits. The [render scheduler plan](./render-scheduler.md) decides admission.
 - **Communication direction:** ordinary typed messages, fixed consumers and directly called handlers. Keep existing library queues across threads. Add a broadcast/watch dependency only when an actual consumer needs the full primitive.
-- **Next action at close:** finish the [portable test-input setup](../behavioral-testing.md#reproducibility-follow-up), then discuss the [viewport architecture review](./viewport-workflows.md), starting with one preview-quality policy. Implementation requires agreement on the next small slice. The earlier cached-switch failure and its subsequent fix remain recorded in the behavioral plan.
+- **Next action at close:** finish the [portable test-input setup](./behavioral-testing.md#reproducibility-follow-up), then discuss the [viewport architecture review](./viewport-workflows.md), starting with one preview-quality policy. Implementation requires agreement on the next small slice. The earlier cached-switch failure and its subsequent fix remain recorded in the behavioral plan.
 
 ## Alignment for every slice
 
@@ -244,7 +244,7 @@ After each unit, update this plan with its source checkpoint, accepted name/owne
 
 ## Progress
 
-The expanded [behavioral acceptance checks](../behavioral-testing.md#pending-edit-re-add-failure) exposed a pending edit that was admitted but skipped at the final UI view check, then coalesced without re-delivery when its photo was re-added. The owner approved focused result-retention and cache-off browser-preview fixes. Both now pass their original cases and related selection, Smart, Before/After and lifecycle checks. These changes retain the current coordinator and execution boundaries. See the behavioral plan for validation before choosing the next ownership slice.
+The expanded [behavioral acceptance checks](./behavioral-testing.md#pending-edit-re-add-failure) exposed a pending edit that was admitted but skipped at the final UI view check, then coalesced without re-delivery when its photo was re-added. The owner approved focused result-retention and cache-off browser-preview fixes. Both now pass their original cases and related selection, Smart, Before/After and lifecycle checks. These changes retain the current coordinator and execution boundaries. See the behavioral plan for validation before choosing the next ownership slice.
 
 - [x] Record the owner's six goals and incremental review/delegation requirements.
 - [x] Review current source seams and existing profiling evidence with three read-only agents.

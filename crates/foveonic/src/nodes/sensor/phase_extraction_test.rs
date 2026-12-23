@@ -1,6 +1,47 @@
 //! Checks phase placement, signed code preservation and bounded extraction geometry.
 
 use super::*;
+use crate::gpu::{Context, ReadGuard};
+use crate::graph::contract::{check_allocation, run_for_test};
+
+fn extract(gpu: &Context, input: &ReadGuard, params: &Params) -> Result<(Image<Rgb>, Image<Blue>)> {
+    run_for_test(
+        gpu.executor(),
+        "PhaseExtraction",
+        params,
+        params.extent(),
+        &[input],
+        &mut Default::default(),
+    )
+}
+
+#[test]
+#[ignore = "gpu"]
+fn extraction_charges_both_destinations_for_each_requested_subset() {
+    let gpu = Context::test();
+    let cells = Params::new(5, 3).unwrap();
+    for params in [cells, cells.with_triplets()] {
+        let samples = if params.is_triplets() { 3 } else { 6 };
+        let input = gpu
+            .upload("Extraction cells", &vec![1_f32; 5 * 3 * samples])
+            .unwrap();
+        for required in [[true, false], [false, true], [true, true]] {
+            let (rgb, blue) = check_allocation(
+                gpu.executor(),
+                "PhaseExtraction",
+                &params,
+                params.extent(),
+                &[(&input, params.extent())],
+                &required,
+            );
+            assert_eq!(rgb.buffer().size(), 180);
+            assert_eq!(
+                blue.buffer().size(),
+                if params.is_triplets() { 60 } else { 240 }
+            );
+        }
+    }
+}
 
 #[test]
 fn cell_extents_preserve_odd_sizes_and_reject_overflow() {
@@ -25,18 +66,18 @@ fn triplets_preserve_signed_rgb_and_blue_without_phase_averaging_or_clipping() {
             Params::new(3, 1).unwrap()
         }
         .with_triplets();
-        let (rgb, blue) = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
+        let (rgb, blue) = extract(&gpu, &input, &params).unwrap();
         let expected: Vec<f32> = samples
             .iter()
             .map(|v| if calibrated { (*v - 2048.) * 0.5 } else { *v })
             .collect();
         assert_eq!(
-            gpu.readback(&rgb).unwrap(),
+            gpu.readback(rgb.buffer()).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&expected)
         );
         let expected: Vec<f32> = expected.as_chunks::<3>().0.iter().map(|v| v[2]).collect();
         assert_eq!(
-            gpu.readback(&blue).unwrap(),
+            gpu.readback(blue.buffer()).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&expected)
         );
     }
@@ -81,13 +122,13 @@ fn packed_cells_preserve_spatial_phases_and_rgb_average() {
         }
         let input = gpu.upload("Phase fixture", &source).unwrap();
         let params = Params::new(width, height).unwrap();
-        let (rgb, blue) = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
-        for (actual, expected) in [(rgb, expected_rgb), (blue, expected_blue)] {
-            let bytes = gpu.readback(&actual).unwrap();
+        let (rgb, blue) = extract(&gpu, &input, &params).unwrap();
+        for (actual, expected) in [(rgb.buffer(), expected_rgb), (blue.buffer(), expected_blue)] {
+            let bytes = gpu.readback(actual).unwrap();
             assert_eq!(bytemuck::cast_slice::<u8, f32>(&bytes), expected);
         }
         let wrong_size = Params::new(width + 1, height).unwrap();
-        assert!(apply(&gpu, &input, &wrong_size, &mut Default::default()).is_err());
+        assert!(extract(&gpu, &input, &wrong_size).is_err());
     }
 }
 
@@ -120,9 +161,9 @@ fn calibrated_signed_values_and_mono_cap_match_scalar_equations() {
         for scale in [0.25, 0.77, 1., 2.] {
             let cap = 14300. * scale;
             let params = Params::calibrated(2, 1, offset, scale, cap).unwrap();
-            let (rgb, blue) = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
-            let rgb = gpu.readback(&rgb).unwrap();
-            let blue = gpu.readback(&blue).unwrap();
+            let (rgb, blue) = extract(&gpu, &input, &params).unwrap();
+            let rgb = gpu.readback(rgb.buffer()).unwrap();
+            let blue = gpu.readback(blue.buffer()).unwrap();
             let corrected = |v: f32| (v - offset as f32) * scale;
             let mut expected_rgb = Vec::new();
             let mut expected_blue = [0.; 8];
@@ -174,10 +215,10 @@ fn channel_calibration_preserves_native_rounding_gain_caps_and_source_samples() 
         ] {
             for scale in [0.25_f32, 0.77, 1.] {
                 let params = Params::channel_calibrated(width, height, 2048, scale, gains).unwrap();
-                let (rgb, blue) = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
-                let actual_rgb = gpu.readback(&rgb).unwrap();
+                let (rgb, blue) = extract(&gpu, &input, &params).unwrap();
+                let actual_rgb = gpu.readback(rgb.buffer()).unwrap();
                 let actual_rgb = bytemuck::cast_slice::<u8, f32>(&actual_rgb);
-                let actual_blue = gpu.readback(&blue).unwrap();
+                let actual_blue = gpu.readback(blue.buffer()).unwrap();
                 let actual_blue = bytemuck::cast_slice::<u8, f32>(&actual_blue);
                 let corrected = |v: f32, channel: usize| {
                     (f64::from((v - 2048.) * scale) * gains[channel]).min(65535.) as f32
@@ -233,10 +274,10 @@ fn channel_calibration_rounds_scaled_values_before_split_gain() {
     let gains = [1.1000000001, 0.7993000149726868, 0.5666800141334534];
     for scale in [0.25, 0.77] {
         let params = Params::channel_calibrated(2, 1, 2048, scale, gains).unwrap();
-        let (rgb, blue) = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
-        let rgb = gpu.readback(&rgb).unwrap();
+        let (rgb, blue) = extract(&gpu, &input, &params).unwrap();
+        let rgb = gpu.readback(rgb.buffer()).unwrap();
         let rgb = bytemuck::cast_slice::<u8, f32>(&rgb);
-        let blue = gpu.readback(&blue).unwrap();
+        let blue = gpu.readback(blue.buffer()).unwrap();
         let blue = bytemuck::cast_slice::<u8, f32>(&blue);
         // Expected bits use Float32 offset and scale followed by Double gain.
         if scale == 0.25 {

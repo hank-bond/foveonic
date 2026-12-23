@@ -44,7 +44,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[scenario_memory.py](./scenario_memory.py)** Join a scenario's GPU memory log with its trace: per step and per node what admission estimated and what graphs allocated, held memory, device usage, and what admission's memory decisions cost.
 - **[scenarios.py](./scenarios.py)** Run declared real-app diagnostic scenarios with isolated inputs and shared Perfetto artifacts.
 - **[slider_sessions.py](./slider_sessions.py)** Run finite slider correctness groups in one owned app, then check each case after exit.
-- **[smoothness.py](./smoothness.py)** Record and compare portable UI hitching, single/multi-edit consistency, and GPU saturation.
+- **[smoothness.py](./smoothness.py)** Record and compare portable UI hitching, single/multi-edit consistency, and GPU pass sums.
 - **[summarize.py](./summarize.py)** Summarize declared aggregate benchmark JSON; native SDK captures use trace_analysis.py.
 - **[trace_analysis.py](./trace_analysis.py)** Query real Perfetto captures for loss, scenario correctness and shared-clock latency.
 - **[verified_images.py](./verified_images.py)** Remove only verified raw samples from complete successful GUI slider cases.

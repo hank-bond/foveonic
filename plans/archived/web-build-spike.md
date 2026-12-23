@@ -5,7 +5,7 @@ status: archived
 
 # Web build spike
 
-Closed. The [web build plan](../web-build.md) carries this work forward and replaced the spike's code: its `cfg` sites, `diagnostics_disabled.rs`, the first-pass page crate, the browser export buffer and its scripts. [The web build specification](../../docs/specs/web-build.md) describes the build now. This page keeps only the findings.
+Closed. The [web build plan](./web-build.md) carries this work forward and replaced the spike's code: its `cfg` sites, `diagnostics_disabled.rs`, the first-pass page crate, the browser export buffer and its scripts. [The web build specification](../../docs/specs/web-build.md) describes the build now. This page keeps only the findings.
 
 Requested by the owner on 2026-12-01. The goal was a statically hosted page that renders an X3F without an app download. The spike got the engine running in a browser by the shortest route and recorded what stood in the way.
 

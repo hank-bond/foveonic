@@ -258,7 +258,12 @@ class TraceAnalysisTests(unittest.TestCase):
 
     def test_scope_hierarchy_and_thread_metadata_keep_inclusive_stages_separate(self):
         context={'task':11,'revision':7,'photo':1,'purpose':'current'}
-        data=tables([(0,'render_task',context),(1,'decode.plane.top',{**context,'layer':'top','width':4928,'height':3264,'compressed_bytes':12345}),(2,'gpu.pass',{**context,'node':3,'submission':4,'clock_id':5,'start_tick':10,'end_tick':30,'duration_ns':2_000_000})])
+        launch = {**context, 'node': 3, 'submission': 4, 'clock_id': 5, 'dispatch': 0}
+        data = tables([(0, 'render_task', context),
+                       (1, 'decode.plane.top', {**context, 'layer': 'top', 'width': 4928, 'height': 3264,
+                                                'compressed_bytes': 12345}),
+                       (2, 'gpu.encode.dispatch', {**launch, 'kernel': 'tone'}),
+                       (3, 'tone', {**launch, 'start_tick': 10, 'end_tick': 30, 'duration_ns': 2_000_000})])
         data['slices'][0].update(dur='10000000',depth='0',parent_id='[NULL]')
         data['slices'][1].update(dur='5000000',depth='1',parent_id='0')
         data['tracks']=[{'id':'1','utid':'8','tid':'42','thread_name':'worker','upid':'9','pid':'99','process_name':'app'}]
@@ -277,17 +282,19 @@ class TraceAnalysisTests(unittest.TestCase):
 
     def test_node_census_uses_submission_ownership_when_indices_repeat_across_graphs(self):
         context = {'task': 11, 'revision': 7, 'photo': 1, 'purpose': 'current', 'node': 0}
+        first = {**context, 'clock_id': 5, 'submission': 41}
+        second = {**context, 'clock_id': 6, 'submission': 41}
         rows = [(0, 'graph.execute', context),
                 (1, 'Native correction', {**context, 'operation': 'Correction', 'executed': True}),
                 (1, 'graph.geometry', {**context, 'scale': 1, 'width': 4000, 'height': 3000}),
-                (2, 'gpu.encode.dispatch', context), (2, 'gpu.submit', {**context, 'submission': 41}),
+                (2, 'gpu.encode.dispatch', {**first, 'kernel': 'tone', 'dispatch': 0}), (2, 'gpu.submit', first),
                 (4, 'graph.execute', context),
                 (5, 'Working correction', {**context, 'operation': 'Correction', 'executed': True}),
                 (5, 'graph.geometry', {**context, 'scale': 8, 'width': 500, 'height': 375}),
-                (6, 'gpu.encode.dispatch', context), (6, 'gpu.submit', {**context, 'submission': 42}),
+                (6, 'gpu.encode.dispatch', {**second, 'kernel': 'tone', 'dispatch': 0}), (6, 'gpu.submit', second),
                 (7, 'Retained input', {**context, 'node': 1, 'operation': 'Input', 'executed': False, 'seed_hits': 1}),
-                (10, 'gpu.pass', {**context, 'submission': 42, 'clock_id': 5, 'start_tick': 10, 'end_tick': 30, 'duration_ns': 2_000_000}),
-                (11, 'gpu.pass', {**context, 'submission': 41, 'clock_id': 5, 'start_tick': 1, 'end_tick': 10, 'duration_ns': 20_000_000})]
+                (10, 'tone', {**second, 'dispatch': 0, 'start_tick': 10, 'end_tick': 30, 'duration_ns': 2_000_000}),
+                (11, 'tone', {**first, 'dispatch': 0, 'start_tick': 1, 'end_tick': 10, 'duration_ns': 20_000_000})]
         data = tables(rows)
         for index, parent in {1:0, 2:1, 3:1, 4:3, 6:5, 7:6, 8:6, 9:8, 10:5}.items():
             data['slices'][index]['parent_id'] = str(parent)
@@ -303,6 +310,94 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertIsNone(nodes[10]['geometry'])
         self.assertIsNone(nodes[10]['gpu_pass_ms'])
         self.assertEqual(result['unattributed_gpu_passes'], 0)
+
+    def test_batch_timing_coverage_tracks_each_launch_even_when_query_resolves(self):
+        query = {'purpose': 'current', 'clock_id': 7, 'capture_id': 1, 'query': 1}
+        work = {**query, 'submission': 2}
+        grid = {**work, 'kernel': 'solve', 'stage': 'color CG update', 'groups_x': 10, 'groups_y': 20}
+        rows = [(0, 'Solver', {'operation': 'Solve', 'executed': True}),
+                (1, 'gpu.query.started', query),
+                (2, 'gpu.encode.dispatch', {**grid, 'dispatch': 0}),
+                (3, 'gpu.encode.dispatch', {**grid, 'dispatch': 1}),
+                (4, 'gpu.submit', {**work, 'diagnostic': False}),
+                (5, 'gpu.submit', {**query, 'submission': 3, 'diagnostic': True})]
+        def analyze(ordinals):
+            intervals = [(6, 'solve', {**work, 'dispatch': ordinal, 'start_tick': 10 - ordinal,
+                                      'end_tick': 20, 'duration_ns': 1_000_000}) for ordinal in ordinals]
+            data = tables(rows + intervals + [(7, 'gpu.query.resolved', {**query, 'passes': len(intervals)})])
+            for event in data['slices'][1:6]:
+                event.update(parent_id='0', dur='1000000')
+            return analyze_tables(data, {'complete': True, 'mode': 'gpu'})
+
+        for ordinals in ([], [1], [1, 1]):
+            with self.subTest(ordinals=ordinals):
+                result = analyze(ordinals)
+                node = result['work_census']['nodes'][0]
+                self.assertEqual((node['dispatches'], node['submissions'], node['submit_host_ms']), (2, 1, 1.))
+                self.assertIsNone(node['gpu_pass_ms'])
+                self.assertIsNone(result['gpu_node_submission'][0]['pass_duration_total_ms'])
+                self.assertFalse(result['gpu_query_status']['complete'])
+                self.assertFalse(result['gpu_query_status']['by_purpose'][0]['complete'])
+        result = analyze([0, 1])
+        self.assertTrue(result['gpu_query_status']['complete'])
+        self.assertEqual(result['work_census']['nodes'][0]['gpu_pass_ms'], 2.)
+        self.assertEqual(result['work_census']['nodes'][0]['dispatch_grids'][0]['stage'], 'color CG update')
+        self.assertEqual([(r['kernel'], r['dispatch']) for r in result['gpu_observations']],
+                         [('solve', 0), ('solve', 1)])
+
+    def test_query_pass_count_exposes_missing_launch_and_interval_pairs(self):
+        query = {'purpose': 'current', 'capture_id': 1, 'clock_id': 2, 'query': 3}
+        launch = {'purpose': 'current', 'clock_id': 2, 'submission': 4, 'dispatch': 0}
+        pair = [(1, 'gpu.encode.dispatch', {**launch, 'kernel': 'tone'}),
+                (2, 'tone', {**query, **launch, 'start_tick': 2, 'end_tick': 3, 'duration_ns': 10})]
+        for observed in ([], pair):
+            rows = [(0, 'Tone', {'operation': 'Tone', 'executed': True}),
+                    (0, 'gpu.query.started', query), (1, 'gpu.submit', launch), *observed,
+                    (3, 'gpu.query.resolved', {**query, 'passes': 2})]
+            data = tables(rows)
+            for event in data['slices'][1:4]:
+                event['parent_id'] = '0'
+            report = analyze_tables(data, {'complete': True, 'mode': 'gpu'})
+            if observed:
+                self.assertIsNone(report['gpu_node_submission'][0]['pass_duration_total_ms'])
+            self.assertIsNone(report['work_census']['nodes'][0]['gpu_pass_ms'])
+            status = report['gpu_query_status']
+            self.assertFalse(status['complete'])
+            self.assertFalse(status['by_purpose'][0]['complete'])
+            self.assertEqual(status['pass_count_mismatches'][0]['observed'], len(observed) // 2)
+
+    def test_unresolved_interval_cannot_complete_another_devices_empty_query(self):
+        query = {'purpose': 'current', 'capture_id': 1, 'clock_id': 2, 'query': 3}
+        launch = {'purpose': 'current', 'clock_id': 5, 'submission': 4, 'dispatch': 0}
+        rows = [(0, 'gpu.query.started', query),
+                (1, 'gpu.encode.dispatch', {**launch, 'kernel': 'tone'}),
+                (2, 'tone', {**query, **launch, 'start_tick': 2, 'end_tick': 3, 'duration_ns': 10}),
+                (3, 'gpu.query.resolved', {**query, 'passes': 0})]
+        status = analyze_tables(tables(rows), {'complete': True, 'mode': 'gpu'})['gpu_query_status']
+        self.assertFalse(status['complete'])
+
+    def test_empty_query_and_untimed_launch_are_distinct(self):
+        query = {'purpose': 'current', 'capture_id': 1, 'query': 1, 'clock_id': 5}
+        empty = [(0, 'gpu.query.started', query), (1, 'gpu.query.resolved', {**query, 'passes': 0})]
+        launch = [(2, 'gpu.encode.dispatch', {**query, 'kernel': 'tone', 'submission': 3, 'dispatch': 0})]
+        def status(rows, mode='gpu'):
+            return analyze_tables(tables(rows), {'complete': True, 'mode': mode})['gpu_query_status']
+
+        self.assertTrue(status(empty)['complete'])
+        self.assertIs(status(launch)['complete'], False)
+        self.assertIsNone(status(launch, 'wall')['complete'])
+        failed = status(empty + [(2, 'gpu.query.failed', {**query, 'query': 2, 'reason': 'allocation'})])
+        self.assertFalse(failed['complete'])
+        self.assertEqual(failed['failures'][0]['reason'], 'allocation')
+
+    def test_query_ids_are_local_to_a_device(self):
+        query = {'purpose': 'current', 'capture_id': 1, 'query': 1}
+        rows = [(0, 'gpu.query.started', {**query, 'clock_id': 1}),
+                (1, 'gpu.query.started', {**query, 'clock_id': 2}),
+                (2, 'gpu.query.resolved', {**query, 'clock_id': 2, 'passes': 0})]
+        result = analyze_tables(tables(rows), {'complete': True, 'mode': 'gpu'})
+        self.assertFalse(result['gpu_query_status']['complete'])
+        self.assertEqual(result['gpu_query_status']['unresolved_queries'], [{**query, 'clock_id': 1}])
 
     def test_incomplete_interaction_retains_intent_ingress_and_widget_result(self):
         common = {'step': 1, 'action': 'cached-switch', 'photo_count': 1, 'scale_divisor': 8}
@@ -324,7 +419,7 @@ class TraceAnalysisTests(unittest.TestCase):
     def test_gpu_foreground_completion_does_not_hide_pending_auxiliary_query(self):
         current={'capture_id':1,'query':1,'clock_id':2,'task':10,'revision':7,'photo':3,'purpose':'current'}
         scopes={'capture_id':1,'query':2,'clock_id':2,'task':11,'revision':7,'photo':3,'purpose':'scopes'}
-        rows=[(0,'gpu.query.started',current),(1,'gpu.query.resolved',current),
+        rows=[(0,'gpu.query.started',current),(1,'gpu.query.resolved',{**current,'passes':0}),
               (2,'gpu.query.started',scopes)]
         result=analyze_tables(tables(rows),{'complete':True})
         self.assertTrue(result['validity']['valid'])

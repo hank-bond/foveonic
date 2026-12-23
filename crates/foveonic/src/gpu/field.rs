@@ -1,17 +1,11 @@
-//! Compiles optional color-field kernels lazily and reflects their exact guarded resource access.
-use super::{Gpu, Kernel};
-use crate::source::Result;
-use wgpu::naga::{
-    front::wgsl,
-    valid::{Capabilities, GlobalUse, ValidationFlags, Validator},
+//! Compiles optional color-field pipelines on demand using the shader registry.
+use super::{
+    kernels::{FIELD_MODULES, LABELS, SOURCES},
+    Gpu, Kernel,
 };
-
+use crate::source::Result;
 pub(super) struct FieldKernels {
     pipelines: Vec<wgpu::ComputePipeline>,
-    pub(super) bindings: Vec<(u32, u32)>,
-    /// Invocations per workgroup of each kernel.
-    #[cfg(test)]
-    group_sizes: Vec<u64>,
 }
 
 /// Failed lazy compilation stays shared without losing its first typed report.
@@ -45,9 +39,9 @@ impl Gpu {
             .expect("color-field compilation succeeded")
     }
     pub(super) fn pipeline(&self, kernel: Kernel) -> &wgpu::ComputePipeline {
-        let index = kernel as usize;
-        if index >= Kernel::FieldPrepare as usize {
-            &self.field_data().pipelines[index - Kernel::FieldPrepare as usize]
+        let index = kernel.index();
+        if index >= SOURCES.len() {
+            &self.field_data().pipelines[index - SOURCES.len()]
         } else {
             self.kernel_pipeline(index)
         }
@@ -55,146 +49,55 @@ impl Gpu {
     /// Invocations per workgroup, as the kernel's shader declares.
     #[cfg(test)]
     pub(super) fn group_size(&self, kernel: Kernel) -> u64 {
-        let index = kernel as usize;
-        if index >= Kernel::FieldPrepare as usize {
-            return self.field_data().group_sizes[index - Kernel::FieldPrepare as usize];
+        let index = kernel.index();
+        if index >= SOURCES.len() {
+            return u64::from(kernel.field_access().width);
         }
-        super::kernels::group_size(&self.sources[index], index)
+        self.shader_checks[index]
+            .workgroup
+            .into_iter()
+            .map(u64::from)
+            .product()
     }
     #[cfg(test)]
     pub(super) fn write_mask(&self, kernel: Kernel) -> u32 {
-        if kernel as usize >= Kernel::FieldPrepare as usize {
-            self.field_data().bindings[kernel as usize - Kernel::FieldPrepare as usize].1
+        if kernel.index() >= SOURCES.len() {
+            kernel.field_access().writes
         } else {
-            self.shader_writes[kernel as usize]
+            self.shader_checks[kernel.index()].writes
         }
     }
 }
 
-/// The color field's two shader modules, as compiled.
-pub(crate) fn modules() -> [String; 2] {
-    [
-        super::kernels::with_detected_helpers(format!(
-            "{}\n{}",
-            include_str!("../nodes/sensor/color_field_math.wgsl"),
-            include_str!("../nodes/sensor/color_field.wgsl")
-        )),
-        super::kernels::with_detected_helpers(
-            include_str!("../nodes/sensor/color_field_solver.wgsl").to_owned(),
-        ),
-    ]
+#[cfg(test)]
+pub(crate) fn modules() -> impl Iterator<Item = &'static str> {
+    FIELD_MODULES.iter().map(|&(code, _)| code)
 }
 
 fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
     let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.field.compile");
-    let [field, solver] = modules();
-    let groups = [
-        (
-            field.as_str(),
-            &[
-                "prepare_source",
-                "mark_repairs",
-                "native_equations",
-                "commit_tone",
-                "collect_grid",
-                "connect_grid",
-                "union_grid",
-                "region_peaks",
-                "peak_indices",
-                "condition_grid",
-                "propagate_distance",
-                "color_equations",
-                "commit_color",
-                "apply_field",
-                "compact_rank",
-                "compact_prefix",
-                "compact_scatter",
-            ][..],
-        ),
-        (
-            solver.as_str(),
-            &[
-                "initialize",
-                "initialize_state",
-                "map_direction",
-                "alpha",
-                "step",
-                "beta",
-                "update_direction",
-                "local_forward",
-                "local_backward",
-            ][..],
-        ),
-    ];
     let mut result = FieldKernels {
         pipelines: Vec::new(),
-        bindings: Vec::new(),
-        #[cfg(test)]
-        group_sizes: Vec::new(),
     };
-    for (code, entries) in groups {
-        let module = wgsl::parse_str(code).map_err(|error| {
-            super::failure(
-                "parse-color-field",
-                Box::new(super::DiagnosticError {
-                    message: error.emit_to_string(code),
-                    cause: error.into(),
-                }),
-                serde_json::json!({"entries":entries}),
-            )
-        })?;
-        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
-            .validate(&module)
-            .map_err(|error| {
-                super::failure(
-                    "validate-color-field",
-                    Box::new(super::DiagnosticError {
-                        message: error.emit_to_string(code),
-                        cause: error.into(),
-                    }),
-                    serde_json::json!({"entries":entries}),
-                )
-            })?;
+    for &(code, entries) in FIELD_MODULES {
+        let first = SOURCES.len() + result.pipelines.len();
+        let names = &LABELS[first..first + entries.len()];
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = super::kernels::shader_module(device, "Color-field optional kernels", code);
-        for &entry in entries {
+        let shader = super::pipelines::shader_module(device, names[0], code);
+        for (&entry, &name) in entries.iter().zip(names) {
             let _scope = crate::diagnostics::scope_with(
                 crate::diagnostics::Category::Gpu,
                 "gpu.shader.compile",
                 |fields| {
-                    fields.str("entry", entry).str("family", "color-field");
+                    fields
+                        .str("name", name)
+                        .str("entry", entry)
+                        .str("family", "color-field");
                 },
-            );
-            let ep = module
-                .entry_points
-                .iter()
-                .position(|p| p.name == entry)
-                .expect("registered color-field entry");
-            let function = info.get_entry_point(ep);
-            let mut used = 0;
-            let mut writes = 0;
-            for (handle, variable) in module.global_variables.iter() {
-                if let Some(binding) = &variable.binding {
-                    if !function[handle].is_empty() {
-                        used |= 1 << binding.binding;
-                    }
-                    if function[handle].intersects(GlobalUse::WRITE | GlobalUse::ATOMIC) {
-                        writes |= 1 << binding.binding;
-                    }
-                }
-            }
-            result.bindings.push((used, writes));
-            #[cfg(test)]
-            result.group_sizes.push(
-                module.entry_points[ep]
-                    .workgroup_size
-                    .iter()
-                    .map(|&side| u64::from(side))
-                    .product(),
             );
             result.pipelines.push(device.create_compute_pipeline(
                 &wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
+                    label: Some(name),
                     layout: None,
                     module: &shader,
                     entry_point: Some(entry),
@@ -207,7 +110,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
             return Err(super::failure(
                 "compile-color-field",
                 error.into(),
-                serde_json::json!({"entries":entries}),
+                serde_json::json!({"entries":names}),
             ));
         }
     }
@@ -237,4 +140,29 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&original, &later));
         assert!(later.causes.iter().any(|cause| cause.os_code == Some(5)));
     }
+}
+
+#[test]
+fn generated_access_covers_every_lazy_shader() {
+    let mut i = 0;
+    for &(module, entries) in FIELD_MODULES {
+        for &entry in entries {
+            let shader = super::reflection::reflect(module, entry, entry);
+            let super::kernels::FieldAccess {
+                used,
+                writes,
+                width: size,
+            } = super::kernels::FIELD_ACCESS[i];
+            assert_eq!(shader.workgroup, [size, 1, 1]);
+            assert_eq!(used.count_ones() as usize, shader.bindings.len());
+            for arg in shader.bindings {
+                let variable = &shader.module.global_variables[arg.variable];
+                assert_eq!(variable.binding.as_ref().unwrap().binding, arg.slot);
+                assert_ne!(used & (1 << arg.slot), 0);
+                assert_eq!(writes & (1 << arg.slot) != 0, arg.writes);
+            }
+            i += 1;
+        }
+    }
+    assert_eq!(i, super::kernels::FIELD_ACCESS.len());
 }

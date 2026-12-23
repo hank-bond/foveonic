@@ -112,6 +112,7 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
                         &mut crate::interactive::Execution::default(),
                     )
                     .unwrap()
+                    .0
                     .built
                     .graph;
                 let extents = graph.extents(source.storage_extent().map(|v| v as u32));

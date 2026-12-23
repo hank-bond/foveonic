@@ -2,30 +2,52 @@
 
 use super::spatial_color_gain::Grid;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CorrectedSensorBlue, Image, NodeIdentity, PreparedNode, Run, TableSlot,
+            Transform, UniformSlot,
+        },
+        SupportRule::Pointwise,
+        Window::Whole,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    shape: [u32; 4],
+    spacing: [u32; 4],
+}
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::cell_gain);
+}
+
 pub(crate) struct Prepared {
     extent: [u32; 2],
     scale: u32,
     shape: [u32; 4],
     spacing: f32,
-    grid: Vec<f32>,
-    rows: Vec<[u32; 4]>,
-    segments: Vec<[u32; 4]>,
+    identity: bool,
+    grid: Shared<f32>,
+    rows: Shared<[u32; 4]>,
+    segments: Shared<[u32; 4]>,
 }
+
 impl Prepared {
     pub(crate) fn new(extent: [u32; 2], grid: Grid) -> Result<Self> {
         Self::prepare(extent, grid, 2)
     }
+
     pub(crate) fn pixels(extent: [u32; 2], grid: Grid) -> Result<Self> {
         Self::prepare(extent, grid, 1)
     }
+
     fn prepare(extent: [u32; 2], grid: Grid, scale: u32) -> Result<Self> {
         if extent.iter().any(|v| *v < scale * 2 || v % scale != 0)
             || grid.extent.iter().any(|v| *v < 2)
@@ -54,7 +76,7 @@ impl Prepared {
             s[1] = x + 1;
             s[2] = knot as u32;
         }
-        let rows = (0..cell[1])
+        let rows: Vec<_> = (0..cell[1])
             .map(|y| {
                 let q = (y as f32 / (cell[1] - 1) as f32) * (grid.extent[1] - 1) as f32;
                 [
@@ -70,20 +92,23 @@ impl Prepared {
             scale,
             shape: [cell[0], cell[1], grid.extent[0], grid.extent[1]],
             spacing,
-            grid: grid.values,
-            rows,
-            segments,
+            identity: grid.values.iter().all(|&gain| gain == 1.),
+            grid: grid.values.into(),
+            rows: rows.into(),
+            segments: segments.into(),
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        self.extent
+
+    pub(crate) fn passes_through(&self) -> bool {
+        self.identity
     }
-    pub(crate) fn key(&self) -> Key {
+
+    fn key(&self) -> Key {
         let key = Key::pod(&self.shape)
             .with(&self.spacing)
-            .slice(&self.grid)
-            .slice(&self.rows)
-            .slice(&self.segments);
+            .with_shared(&self.grid)
+            .with_shared(&self.rows)
+            .with_shared(&self.segments);
         // Retain the established two-by-two key. Pixel-wise gains have a distinct layout.
         if self.scale == 2 {
             key
@@ -93,51 +118,92 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    if input.size() != u64::from(prepared.extent[0]) * u64::from(prepared.extent[1]) * 4 {
-        return Err("cell gain input extent mismatch".into());
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
     }
-    if prepared.grid.iter().all(|&gain| gain == 1.) {
-        return Ok(input.clone());
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |p, bytes| {
+            p.grid.account(bytes);
+            p.rows.account(bytes);
+            p.segments.account(bytes);
+        });
+        Some(())
     }
-    let uniform = gpu.uniform(&[
-        prepared.shape[0],
-        prepared.shape[1],
-        prepared.shape[2],
-        prepared.shape[3],
-        prepared.spacing.to_bits(),
-        prepared.scale,
-        0,
-        0,
-    ])?;
-    let grid = gpu.upload("Cell gain knots", &prepared.grid)?;
-    let rows = gpu.upload("Cell gain vertical interpolation", &prepared.rows)?;
-    let segments = gpu.upload("Cell gain horizontal segments", &prepared.segments)?;
-    let mut output = gpu.storage("Gain-corrected two-by-two cells", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::CellGain,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&grid)),
-            (3, Read(&rows)),
-            (4, Read(&segments)),
-            (5, Write(output.write())),
-        ],
-        [
-            (prepared.shape[2] - 1).div_ceil(8),
-            prepared.shape[1].div_ceil(8),
-        ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+}
+
+pub(crate) struct Ports {
+    pub image: Transform<Self, CorrectedSensorBlue>,
+    work: Option<Work>,
+}
+
+struct Work {
+    params: UniformSlot<Ports, Params>,
+    grid: TableSlot<Ports, f32>,
+    rows: TableSlot<Ports, [u32; 4]>,
+    segments: TableSlot<Ports, [u32; 4]>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<CorrectedSensorBlue>;
+
+    fn node_label(&self) -> &'static str {
+        "apply gain to phase cells"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent);
+        let passes_through = self.passes_through();
+        Ports {
+            image: b.transform(
+                "shading.blue",
+                CorrectedSensorBlue,
+                Inherited,
+                Pointwise,
+                Whole,
+                passes_through,
+            ),
+            work: (!passes_through).then(|| Work {
+                params: b.uniform(),
+                grid: b.table_slot("Cell gain knots", self.grid.len()),
+                rows: b.table_slot("Cell gain vertical interpolation", self.rows.len()),
+                segments: b.table_slot("Cell gain horizontal segments", self.segments.len()),
+            }),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let (input, output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
+        };
+        let work = ports.work.ok_or("missing cell gain bindings")?;
+        let uniform = ctx.upload_uniform(
+            work.params,
+            &Params {
+                shape: self.shape,
+                spacing: [self.spacing.to_bits(), self.scale, 0, 0],
+            },
+        )?;
+        let grid = ctx.upload_declared(work.grid, &self.grid)?;
+        let rows = ctx.upload_declared(work.rows, &self.rows)?;
+        let segments = ctx.upload_declared(work.segments, &self.segments)?;
+        let mut output = ctx.output(output)?;
+        // Each invocation walks a horizontal knot interval on one row of cells.
+        shader::CellGain {
+            source: input.binding(),
+            params: &uniform,
+            grid: grid.binding(),
+            rows: rows.binding(),
+            segments: segments.binding(),
+            destination: output.binding(),
+        }
+        .dispatch_over(ctx.gpu, [self.shape[2] - 1, self.shape[1]]);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

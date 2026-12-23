@@ -1,6 +1,6 @@
 // Pool original recovery controls separately from numerical area means.
 // The block geometry is the shared sensor-pool uniform contract.
-struct BlockGrid {shape:vec4<u32>,controls:vec4<u32>,origin:vec4<u32>}
+struct BlockGrid {shape:vec4<u32>,controls:vec4<u32>,origin:vec4<u32>,start:vec4<u32>}
 @group(0) @binding(9) var<uniform> blocks:BlockGrid;
 @group(0) @binding(4) var<storage,read_write> output:array<vec4<f32>>;
 @group(0) @binding(11) var<storage,read> row_evidence:array<vec4<f32>>;

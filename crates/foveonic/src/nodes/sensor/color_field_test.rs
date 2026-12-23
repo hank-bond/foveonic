@@ -1,5 +1,6 @@
 //! Checks color-field shaders, settings, and identical-input numerical behavior.
 use super::*;
+use crate::profile::Profile;
 #[path = "color_field/reference/mod.rs"]
 mod reference;
 
@@ -10,17 +11,15 @@ fn color_field_shaders_validate() {
         valid::{Capabilities, ValidationFlags, Validator},
     };
     for code in crate::gpu::color_field_modules() {
-        let module =
-            wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+        let module = wgsl::parse_str(code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(code)));
         Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(&module)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
-        if module.entry_points.iter().any(|e| e.name == "initialize") {
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(code)));
+        if let Some(initial) = module.entry_points.iter().find(|e| e.name == "initialize") {
             for entry in &module.entry_points {
                 assert_eq!(
-                    entry.workgroup_size,
-                    [SOLVER_GROUP_SIZE, 1, 1],
-                    "solver dispatch size drifted: {}",
+                    entry.workgroup_size, initial.workgroup_size,
+                    "solver workgroup size drifted for {}",
                     entry.name
                 );
             }
@@ -124,7 +123,8 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, v)| v.then_some(i as u32))
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         };
         // The CPU sees precisely the float32 parameters uploaded to the shader.
         let p = std::array::from_fn(|i| f64::from(prepared.params.neutral[i]));
@@ -159,24 +159,63 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
             matrix,
         )
         .unwrap();
+        let run = |gpu: &Context| {
+            apply(
+                gpu,
+                Inputs {
+                    clipping: None,
+                    input: &input,
+                    original: &input,
+                    black: &black,
+                    unrepaired: &input,
+                    repaired: &input,
+                },
+                &prepared,
+                &Execution::default(),
+            )
+        };
         let mut off_profile = Profile::new(crate::profile::Mode::Off);
-        let output = apply(
-            &gpu,
-            Inputs {
-                clipping: None,
-                input: &input,
-                original: &input,
-                black: &black,
-                unrepaired: &input,
-                repaired: &input,
-            },
-            &prepared,
-            &mut off_profile,
-            &mut Execution::default(),
-        )
-        .unwrap();
+        let output = gpu.profiled(&mut off_profile, run).unwrap();
         assert!(off_profile.host.is_empty() && off_profile.gpu.is_empty());
         let bytes = gpu.readback(&output).unwrap();
+        // Profiling separates dispatches into passes. Exercise it in addition to the batched solve.
+        if scene == 8
+            && gpu
+                .executor()
+                .device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            let mut profile = Profile::new(crate::profile::Mode::Gpu);
+            let before = gpu.executor().activity();
+            let timed = gpu.profiled(&mut profile, run).unwrap();
+            let dispatches = gpu.executor().activity().since(before).dispatches;
+            assert_eq!(profile.gpu.len() as u64, dispatches);
+            assert!(
+                gpu.readback(&timed).unwrap() == bytes,
+                "profiling changed the recovered pixels"
+            );
+            assert!(profile.gpu.iter().all(|pass| pass.milliseconds.is_some()));
+            let stages = profile
+                .gpu
+                .iter()
+                .map(|pass| pass.stage)
+                .collect::<std::collections::BTreeSet<_>>();
+            for domain in ["gradient", "color"] {
+                for pass in [
+                    "true residual",
+                    "initial reduction",
+                    "matrix product",
+                    "alpha reduction",
+                    "update",
+                    "beta reduction",
+                    "direction",
+                ] {
+                    let label = format!("{domain} CG {pass}");
+                    assert!(stages.contains(label.as_str()), "missing {label}");
+                }
+            }
+        }
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let maximum = actual
             .iter()
@@ -223,8 +262,7 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                         repaired: &input,
                     },
                     &experiment,
-                    &mut Profile::default(),
-                    &mut Execution::default(),
+                    &Execution::default(),
                 )
                 .unwrap();
                 let bytes = gpu.readback(&rendered).unwrap();
@@ -272,16 +310,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
         let source = Source::open(directory.join(name)).unwrap();
         let settings = Settings::new("Sunlight", "Standard");
         let metadata = &source.metadata;
-        let calibration =
-            super::super::calibration::prepare(metadata, &settings.white_balance).unwrap();
-        let mut prepared = prepare(
-            metadata,
-            &settings.white_balance,
-            calibration.params,
-            true,
-            Controls::default(),
-        )
-        .unwrap();
+        let mut prepared = crate::render::test_color_field(metadata, &settings);
         let artifacts = engine
             .render_artifacts(
                 &source,
@@ -369,7 +398,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
                 repaired.push(marked || after[off..off + 3] != before[off..off + 3]);
             }
         }
-        prepared.repairs = local_sites;
+        prepared.repairs = local_sites.into();
         prepared.params.size = [
             width as u32,
             height as u32,
@@ -464,8 +493,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
                 repaired: &input,
             },
             &prepared,
-            &mut Profile::new(crate::profile::Mode::Off),
-            &mut Execution::default(),
+            &Execution::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -522,10 +550,10 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
     let prepared = Prepared {
         grid: None,
         params: Params::zeroed(),
-        repairs: Vec::new(),
+        repairs: Default::default(),
     };
     let cancelled = || true;
-    let mut execution = Execution {
+    let execution = Execution {
         cancel: Some(&cancelled),
         ..Default::default()
     };
@@ -541,8 +569,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
             repaired: &input,
         },
         &prepared,
-        &mut Profile::default(),
-        &mut execution
+        &execution
     )
     .is_err());
     assert_eq!(gpu.executor().activity().submissions, before.submissions);
@@ -562,21 +589,20 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
     let equations = gpu
         .upload("invalid SPD preconditioner", &[equation])
         .unwrap();
-    let mut x = gpu
+    let x = gpu
         .upload("invalid solver initial state", &[0_f32; 4])
         .unwrap();
     let error = solve(
         &gpu,
-        &equations,
-        &mut x,
+        equations,
+        x,
         Solve {
             count: 1,
             metric: [1., 0., 0., 0.],
             domain: Domain::Brightness,
             fixed_rhs_max: 0.,
         },
-        &mut Profile::default(),
-        &mut Execution::default(),
+        &|| Ok(()),
     )
     .unwrap_err();
     assert!(error.to_string().contains("invalid preconditioner"));
@@ -648,9 +674,8 @@ fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
                 .unwrap(),
             ),
         ];
-        let mut trace = gpu.trace(false, 2);
-        dispatch(&gpu, Kernel::FieldSolveInit, &mut b, 1, &mut trace);
-        gpu.field_dispatch(Kernel::FieldSolveState, &mut b, 1, &mut trace);
+        dispatch(&gpu, solver::INITIALIZE, &mut b, 1);
+        gpu.field_dispatch(solver::INITIALIZE_STATE, &mut b, 1);
         let read = |slot| {
             let bytes = gpu.readback(buffer(&b, slot)).unwrap();
             bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
@@ -765,13 +790,7 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
                 .unwrap(),
             ),
         ];
-        dispatch(
-            &gpu,
-            Kernel::FieldSolveStep,
-            &mut b,
-            1,
-            &mut gpu.trace(false, 1),
-        );
+        dispatch(&gpu, solver::STEP, &mut b, 1);
         let bytes = gpu.readback(buffer(&b, 2)).unwrap();
         let values = bytemuck::cast_slice::<u8, f32>(&bytes);
         eprintln!("compensated single-step probe: {values:?}");
@@ -791,21 +810,20 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
     let equations = gpu
         .upload("compensated color equation", &[equation])
         .unwrap();
-    let mut solution = gpu
+    let solution = gpu
         .upload("compensated color solution", &[[0_f32; 4]])
         .unwrap();
-    solve(
+    let solution = solve(
         &gpu,
-        &equations,
-        &mut solution,
+        equations,
+        solution,
         Solve {
             count: 1,
             metric: [1., 1., 0., 1.],
             domain: Domain::Color,
             fixed_rhs_max: 0.,
         },
-        &mut Profile::default(),
-        &mut Execution::default(),
+        &|| Ok(()),
     )
     .unwrap();
     let bytes = gpu.readback(&solution).unwrap();
@@ -886,18 +904,10 @@ fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
     let equations = gpu
         .upload("packed scalar sweep equations", &equations)
         .unwrap();
-    let mut x = gpu
+    let x = gpu
         .upload("packed scalar sweep initial state", &vec![0_f32; count])
         .unwrap();
-    relax(
-        &gpu,
-        &equations,
-        &mut x,
-        count as u32,
-        &mut Profile::default(),
-        &mut Execution::default(),
-    )
-    .unwrap();
+    let x = relax(&gpu, equations, x, count as u32, &|| Ok(())).unwrap();
     assert_eq!(x.size(), count as u64 * 4);
     let bytes = gpu.readback(&x).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -975,15 +985,13 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
                     20,
                     gpu.uniform(&[count, slot, 0, 0]).unwrap(),
                 );
-                let mut trace = gpu.trace(false, 3);
                 gpu.field_batch(
                     &[
-                        (Kernel::FieldRank, count.div_ceil(256)),
-                        (Kernel::FieldPrefix, 1),
-                        (Kernel::FieldScatter, count.div_ceil(256)),
+                        over(field::COMPACT_RANK, count),
+                        (field::COMPACT_PREFIX, 1),
+                        over(field::COMPACT_SCATTER, count),
                     ],
                     &mut resources,
-                    &mut trace,
                 );
                 let current = words(&gpu, buffer(&resources, 8)).unwrap();
                 assert_eq!(current[slot as usize], expected.len() as u32);
@@ -1064,24 +1072,22 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
             (19, gpu.storage("selection row blocks", 4).unwrap()),
             (20, gpu.uniform(&[2_u32, 2, 0, 0]).unwrap()),
         ];
-        let mut trace = gpu.trace(false, 8);
         resources.push((
             21,
             gpu.upload("Original clipping disabled", &[0u32]).unwrap(),
         ));
-        dispatch(&gpu, Kernel::FieldPrepare, &mut resources, 128, &mut trace);
-        dispatch(&gpu, Kernel::FieldGrid, &mut resources, 2, &mut trace);
+        dispatch(&gpu, field::PREPARE_SOURCE, &mut resources, 128);
+        dispatch(&gpu, field::COLLECT_GRID, &mut resources, 2);
         gpu.field_batch(
             &[
-                (Kernel::FieldRank, 1),
-                (Kernel::FieldPrefix, 1),
-                (Kernel::FieldScatter, 1),
+                over(field::COMPACT_RANK, 2),
+                (field::COMPACT_PREFIX, 1),
+                over(field::COMPACT_SCATTER, 2),
             ],
             &mut resources,
-            &mut trace,
         );
         assert_eq!(words(&gpu, buffer(&resources, 8)).unwrap()[2], 2);
-        dispatch(&gpu, Kernel::FieldColor, &mut resources, 2, &mut trace);
+        dispatch(&gpu, field::COLOR_EQUATIONS, &mut resources, 2);
         let indices = words(&gpu, buffer(&resources, 6)).unwrap();
         let bytes = gpu.readback(buffer(&resources, 10)).unwrap();
         let rows = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -1165,7 +1171,7 @@ fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_re
                     tuning: [0.035, 0.75, 1., 1.],
                     options: [brightness, 1, 0, 0],
                 },
-                repairs: Vec::new(),
+                repairs: Default::default(),
             };
             let output = apply(
                 &gpu,
@@ -1178,8 +1184,7 @@ fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_re
                     repaired: &input,
                 },
                 &prepared,
-                &mut Profile::default(),
-                &mut Execution::default(),
+                &Execution::default(),
             )
             .unwrap();
             let bytes = gpu.readback(&output).unwrap();
@@ -1304,26 +1309,26 @@ fn color_field_defaults_and_bounds() {
 #[test]
 fn working_grid_maps_repair_sites_and_retains_complete_donor_cells() {
     use crate::render::{Scale, WorkingGrid};
-    let mut params: Params = bytemuck::Zeroable::zeroed();
-    params.size = [65, 49, 65 * 49, 4];
-    params.crop = [0, 0, 65, 49];
-    params.grid = [9, 7, 63, 8];
-    let native = Prepared {
-        grid: None,
-        params,
-        repairs: vec![0, 1, 64, 65 * 48 + 64],
-    };
+    let color = Color::new([1., 0., 0., 0., 1., 0., 0., 0., 1.], [1.; 3]).unwrap();
     let grid = WorkingGrid::new([65, 49], Scale::new(8).unwrap(), 8)
         .unwrap()
         .with_halo(16)
         .unwrap();
-    let reduced = native.on_grid(Some(grid));
+    let reduced = prepare(
+        color,
+        [4095.; 3],
+        [65, 49],
+        Some(grid),
+        Some([0, 1, 64, 65 * 48 + 64].into_iter()),
+        Controls::default(),
+    )
+    .unwrap();
     assert_eq!(reduced.params.crop, [16, 16, 25, 23]);
     assert_eq!(reduced.params.grid, [2, 1, 2, 8]);
     assert_eq!(reduced.params.options[3], 1);
     assert_eq!(
-        reduced.repairs,
-        vec![16 * 48 + 16, 16 * 48 + 24, 22 * 48 + 24]
+        &reduced.repairs[..],
+        &[16 * 48 + 16, 16 * 48 + 24, 22 * 48 + 24]
     );
     assert_eq!(reduced.params.size, [48, 40, 48 * 40, 3]);
 }

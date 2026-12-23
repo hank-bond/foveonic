@@ -1,7 +1,29 @@
 //! Checks photographic phase tables, fixed crop mapping, GPU borders, and immutable RGB.
 
 use super::*;
+use crate::gpu::{Context, ReadGuard};
 use crate::test_fixtures::{self, fixture};
+
+fn apply(
+    gpu: &Context,
+    input: &ReadGuard,
+    params: &EncodeParams,
+) -> Result<(ReadGuard, EncodeParams)> {
+    let (resized, params) = gpu.executor().test_table_upload(|node| {
+        let [w, h, ..] = params.source;
+        let slots = declare_resize(&mut Builder::kernel([w, h]), params)?;
+        resize(
+            &Run::kernel(node, [w, h], &mut Vec::new()),
+            ReadBinding::new(input),
+            params,
+            slots,
+        )
+    })?;
+    Ok((
+        resized.as_ref().map_or(input, Scratch::buffer).clone(),
+        params,
+    ))
+}
 
 fn params(source: [u32; 2], crop: [u32; 4], rotation: u32, output: [u32; 2]) -> EncodeParams {
     EncodeParams {
@@ -100,7 +122,7 @@ fn photographic_gpu_resize_keeps_recorded_float_samples() {
             case["rotation"].as_u64().unwrap() as u32,
             target,
         );
-        let (output, _) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let (output, _) = apply(&gpu, &input, &p).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
         if !test_fixtures::updating() {
             let label = format!("rotation {} target {target:?}", p.source[2]);
@@ -121,13 +143,7 @@ fn photographic_gpu_resize_keeps_recorded_float_samples() {
     }
     let constant = [-10_f32, 0.5, 40000.].repeat(25);
     let input = gpu.upload("Signed resize headroom", &constant).unwrap();
-    let (output, _) = apply(
-        &gpu,
-        &input,
-        &params([5, 5], [0, 0, 5, 5], 0, [3, 7]),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let (output, _) = apply(&gpu, &input, &params([5, 5], [0, 0, 5, 5], 0, [3, 7])).unwrap();
     let bytes = gpu.readback(&output).unwrap();
     for rgb in bytemuck::cast_slice::<u8, f32>(&bytes).as_chunks::<3>().0 {
         for (sample, expected) in rgb.iter().zip([-10_f32, 0.5, 40000.]) {
@@ -264,7 +280,7 @@ fn photographic_gpu_resize_matches_scalar_crops_rotations_edges_and_singletons()
             ] {
                 let p = params(size, crop, rotation, target);
                 let before = gpu.executor().activity();
-                let (output, remapped) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+                let (output, remapped) = apply(&gpu, &input, &p).unwrap();
                 let activity = gpu.executor().activity().since(before);
                 assert_eq!(activity.readbacks, 0);
                 assert_eq!(remapped.output, p.output);
@@ -293,41 +309,6 @@ fn photographic_gpu_resize_matches_scalar_crops_rotations_edges_and_singletons()
             }
         }
     }
-}
-
-#[test]
-fn allocation_contract_covers_prepared_resize_branches_without_materializing_them() {
-    let mut cases = vec![
-        params([32, 24], [0, 0, 32, 24], 0, [32, 24]),
-        params([32, 24], [2, 3, 30, 23], 0, [27, 19]),
-        params([32, 24], [2, 3, 30, 23], 90, [9, 13]),
-        params([32, 24], [2, 3, 30, 23], 0, [11, 7]),
-    ];
-    let mut affine = params([32, 24], [0, 0, 32, 24], 0, [11, 7]);
-    affine.mapping = [[30., 0., 0., 1.], [0., 22., 0., 0.]];
-    cases.push(affine);
-    let mut saw_bypass = false;
-    let mut saw_direct = false;
-    let mut saw_table = false;
-    for params in cases {
-        let bound = allocation(&params).unwrap();
-        match Prepared::new(&params).unwrap() {
-            None => saw_bypass = true,
-            Some(prepared) => {
-                let coeff_len = prepared.build_coefficients().unwrap().len();
-                saw_direct |= coeff_len == 1;
-                saw_table |= coeff_len == PHASES * PHASES * TAPS * TAPS;
-                let actual_temporaries =
-                    size_of::<EncodeParams>() + size_of::<Mapping>() + coeff_len * size_of::<f32>();
-                assert!(actual_temporaries as u64 <= bound.temporary_bytes);
-                assert_eq!(
-                    bound.output_bytes,
-                    u64::from(params.output[0]) * u64::from(params.output[1]) * 12
-                );
-            }
-        }
-    }
-    assert!(saw_bypass && saw_direct && saw_table);
 }
 
 #[test]
@@ -365,7 +346,7 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
         ([1, 2, 52, 37], 270, [36, 49]),
     ] {
         let p = params(size, crop, rotation, target);
-        let (output, _) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let (output, _) = apply(&gpu, &input, &p).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = expected(&pixels, &p);
@@ -384,7 +365,7 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
     // and fallback skewed paths and verify finite, non-trivial output.
     let mut affine_tiled = params(size, [0, 0, 53, 39], 0, [50, 36]);
     affine_tiled.mapping = [[51.5, 0., 0.25, 1.], [0., 37.5, 0.25, 0.]];
-    let (tiled_out, _) = apply(&gpu, &input, &affine_tiled, &mut Profile::default()).unwrap();
+    let (tiled_out, _) = apply(&gpu, &input, &affine_tiled).unwrap();
     let tiled_samples = gpu.readback(&tiled_out).unwrap();
     assert!(bytemuck::cast_slice::<u8, f32>(&tiled_samples)
         .iter()
@@ -392,7 +373,7 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
 
     let mut affine_skewed = params(size, [0, 0, 53, 39], 0, [32, 24]);
     affine_skewed.mapping = [[48., 2., 1., 1.], [-1., 34., 1., 0.]];
-    let (skewed_out, _) = apply(&gpu, &input, &affine_skewed, &mut Profile::default()).unwrap();
+    let (skewed_out, _) = apply(&gpu, &input, &affine_skewed).unwrap();
     let skewed_samples = gpu.readback(&skewed_out).unwrap();
     assert!(bytemuck::cast_slice::<u8, f32>(&skewed_samples)
         .iter()
@@ -400,8 +381,56 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
 
     // On a dedicated Context, a second call with identical scales reuses the cached phase table (0 upload bytes).
     let p = params(size, [1, 2, 52, 37], 0, [48, 33]);
-    let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let _ = apply(&gpu, &input, &p).unwrap();
     let before = gpu.executor().activity();
-    let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let _ = apply(&gpu, &input, &p).unwrap();
     assert_eq!(gpu.executor().activity().since(before).upload_bytes, 0);
+}
+
+#[test]
+fn encoded_storage_follows_the_output_grid_after_rebasing() {
+    use crate::graph::{contract::InputGrid, RenderNode};
+    let mut node = Encode {
+        params: params([15, 9], [3, 2, 8, 5], 90, [3, 5]),
+        space: ColorSpace::Srgb,
+        destination: TiffColorSpace::Srgb,
+    };
+    node.set_input_bounds([1, 1, 11, 8]).unwrap();
+    let output = &node.ports().outputs[0];
+    let extent = output.geometry.resolve([10, 7]);
+    assert_eq!(extent, [3, 5]);
+    assert_eq!(output.data.byte_len(extent), Some(3 * 5 * 8));
+    assert_eq!(node.params.crop, [2, 1, 7, 4]);
+    let bind = |grid| {
+        node.bind(grid, &|_| true, &|_| InputGrid {
+            planned: grid,
+            stored: grid,
+            bytes: 840,
+        })
+    };
+    assert!(bind([10, 7]).is_ok());
+    assert!(bind([7, 10]).is_err());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn encode_declares_native_and_resized_storage() {
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    let extent = [15, 9];
+    let input = gpu.upload("RGB", &[0.5_f32; 15 * 9 * 3]).unwrap();
+    for output in [[3, 5], [2, 4], [2, 3]] {
+        let node = Encode {
+            params: params(extent, [3, 2, 8, 5], 90, output),
+            space: ColorSpace::Srgb,
+            destination: TiffColorSpace::Srgb,
+        };
+        crate::graph::contract::check_allocation(
+            gpu.executor(),
+            "Encode",
+            &node,
+            extent,
+            &[(&input, extent)],
+            &[true],
+        );
+    }
 }

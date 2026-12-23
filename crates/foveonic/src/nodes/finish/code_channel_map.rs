@@ -1,20 +1,33 @@
 //! Mixes integral RGB codes with normalized channel weights or copies selected channels.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot, UnsignedCodeRgb,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{NodeParameters, ParameterVisitor},
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
 
-#[derive(Clone, Debug)]
-pub(crate) struct Prepared {
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::code_channel_map);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
     shape: [u32; 4],
+}
+
+pub(crate) struct Prepared {
+    params: Params,
     coefficients: [[f32; 2]; 9],
 }
+
 impl Prepared {
     pub(crate) fn mix(extent: [u32; 2], mut weights: [f64; 3]) -> Result<Self> {
         if weights.iter().any(|v| !v.is_finite()) {
@@ -28,13 +41,13 @@ impl Prepared {
         }
         let mut prepared = Self::matrix(
             extent,
-            [weights, weights, weights].concat().try_into().unwrap(),
+            std::array::from_fn(|i| weights[i % weights.len()]),
             true,
         )?;
         // An exact integer mean avoids a downward bias at integer ties from
         // the paired Float32 approximation of one third. Native Double sums
         // can still differ by one code at those ties.
-        prepared.shape[3] = u32::from(weights == [1. / 3.; 3]);
+        prepared.params.shape[3] = u32::from(weights == [1. / 3.; 3]);
         Ok(prepared)
     }
 
@@ -52,48 +65,71 @@ impl Prepared {
             return Err("invalid integral channel mapping".into());
         }
         Ok(Self {
-            shape: [extent[0], extent[1], u32::from(replicate), 0],
+            params: Params {
+                shape: [extent[0], extent[1], u32::from(replicate), 0],
+            },
             coefficients: matrix.map(|v| {
                 let high = v as f32;
                 [high, (v - f64::from(high)) as f32]
             }),
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        [self.shape[0], self.shape[1]]
-    }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.shape).slice(&self.coefficients)
+
+    fn extent(&self) -> [u32; 2] {
+        [self.params.shape[0], self.params.shape[1]]
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = p.extent();
-    if input.size() != u64::from(w) * u64::from(h) * 12 {
-        return Err("channel mapping input geometry mismatch".into());
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&self.params);
+        visitor.scalar(&self.coefficients);
     }
-    let uniform = gpu.uniform(&p.shape)?;
-    let coefficients = gpu.upload("Integral channel mixing coefficients", &p.coefficients)?;
-    let mut output = gpu.storage("Mapped integral RGB channels", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::CodeChannelMap,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&coefficients)),
-            (3, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, UnsignedCodeRgb>,
+    pub output: Out<Self, UnsignedCodeRgb>,
+    params: UniformSlot<Self, Params>,
+    coefficients: TableSlot<Self, [f32; 2]>,
+}
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<UnsignedCodeRgb>;
+
+    fn node_label(&self) -> &'static str {
+        "map integral color channels"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        Ports {
+            input: b.input(UnsignedCodeRgb, SupportRule::Pointwise, Window::Whole),
+            output: b.output("channel-map.rgb", UnsignedCodeRgb, Fixed(self.extent())),
+            params: b.uniform(),
+            coefficients: b.table_slot(
+                "Integral channel mixing coefficients",
+                self.coefficients.len(),
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let uniform = ctx.upload_uniform(ports.params, &self.params)?;
+        let weights = ctx.upload_declared(ports.coefficients, &self.coefficients)?;
+        let mut output = ctx.output(ports.output)?;
+        shader::CodeChannelMap {
+            source: input.binding(),
+            p: &uniform,
+            weights: weights.binding(),
+            output: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

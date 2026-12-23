@@ -1,8 +1,8 @@
 //! Selects authored photographic and DNG-base graphs before shared execution.
 
-use super::{Engine, Settings};
+use super::{artifacts::ArtifactPlan, Engine, Settings};
 use crate::{
-    graph::Graph,
+    graph::{boundary::ViewPorts, contract::PreparedNode, Graph, Operation},
     interactive::Execution,
     nodes::sensor::calibration,
     profile::Profile,
@@ -141,11 +141,7 @@ pub(super) trait FamilyRecipe: super::Family {
     fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool;
 
     /// Whether the recipe can process a visible region alone, with neighboring context.
-    fn regional_available(
-        &self,
-        _settings: &Settings,
-        _metadata: &crate::source::Metadata,
-    ) -> bool {
+    fn regional_available(&self, _metadata: &crate::source::Metadata) -> bool {
         false
     }
 
@@ -178,6 +174,28 @@ pub(super) fn family_recipe_of(
     Ok(family_recipe(metadata.record.family))
 }
 
+fn connect_view(
+    graph: &mut Graph,
+    input: usize,
+    view: impl PreparedNode<Ports = ViewPorts> + Into<Operation>,
+) -> Result<usize> {
+    let node = graph.connect(view, "", |p| Ok([p.image.input().from(input)]))?;
+    Ok(node.id(node.ports.image.output())?.index())
+}
+
+fn extract_region(
+    graph: &mut Graph,
+    input: usize,
+    source: [u32; 2],
+    rect: [u32; 4],
+    output: &'static str,
+) -> Result<usize> {
+    use crate::nodes::finish::image_region::Region;
+    let region = Region::new(graph.outputs[input].data, source, rect, output)?;
+    let node = graph.connect(region, "", |ports| Ok([ports.input.from(input)]))?;
+    Ok(node.id(&node.ports.output)?.index())
+}
+
 pub(super) struct BuiltRecipe {
     pub(super) graph: Graph,
     pub(super) final_id: usize,
@@ -206,17 +224,12 @@ impl BuiltRecipe {
     /// samples must lie on the sensor's axes, as every camera grid's do.
     pub(super) fn cut(&mut self, rectangle: [u32; 4]) -> Result<()> {
         let [left, top, right, bottom] = rectangle;
-        self.final_id = self.graph.add(
-            crate::graph::Operation::ImageRegion {
-                prepared: crate::nodes::finish::image_region::Prepared::new(
-                    self.rgb_extent,
-                    rectangle,
-                    3,
-                )?,
-                data: self.graph.outputs[self.final_id].data,
-                output: "frame.rgb",
-            },
-            &[self.final_id],
+        self.final_id = extract_region(
+            &mut self.graph,
+            self.final_id,
+            self.rgb_extent,
+            rectangle,
+            "frame.rgb",
         )?;
         let inside = |bounds: [u32; 4]| {
             [
@@ -232,52 +245,6 @@ impl BuiltRecipe {
         self.params.crop = inside(self.params.crop);
         self.rgb_to_native[0][2] += self.rgb_to_native[0][0] * f64::from(left);
         self.rgb_to_native[1][2] += self.rgb_to_native[1][1] * f64::from(top);
-        self.graph.set_view(self.final_id, self.view());
-        Ok(())
-    }
-
-    /// Resize the photograph this image shows to `output` samples, for a
-    /// request that names its own size. `window` is that photograph on the
-    /// stored samples. An image already that size is left alone.
-    pub(super) fn resize(
-        &mut self,
-        output: [u32; 2],
-        window: [u32; 4],
-        space: crate::color_space::ColorSpace,
-    ) -> Result<()> {
-        let [left, top, right, bottom] = self.params.crop;
-        if output == [right - left, bottom - top] {
-            return Ok(());
-        }
-        let extent = self.rgb_extent;
-        self.final_id = self.graph.add(
-            crate::graph::Operation::ResampleRgb {
-                params: calibration::EncodeParams {
-                    mapping: [
-                        [(right - left) as f32, 0., left as f32 - 0.5, 1.],
-                        [0., (bottom - top) as f32, top as f32 - 0.5, 1.],
-                    ],
-                    source: [extent[0], extent[1], 0, 0],
-                    crop: [0, 0, extent[0], extent[1]],
-                    output: [output[0], output[1], 0, 0],
-                },
-                space,
-            },
-            &[self.final_id],
-        )?;
-        self.params.source[..2].copy_from_slice(&output);
-        self.params.crop = [0, 0, output[0], output[1]];
-        let [l, t, r, b] = window.map(f64::from);
-        let step = [
-            (r - l) / f64::from(output[0]),
-            (b - t) / f64::from(output[1]),
-        ];
-        self.rgb_to_native = [
-            [step[0], 0., l + 0.5 * step[0] - 0.5],
-            [0., step[1], t + 0.5 * step[1] - 0.5],
-        ];
-        self.rgb_extent = output;
-        self.rgb_bounds = self.params.crop;
         self.graph.set_view(self.final_id, self.view());
         Ok(())
     }
@@ -377,7 +344,7 @@ impl Engine {
         recipe: Recipe<'_>,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
-    ) -> Result<PreparedRecipe> {
+    ) -> Result<(PreparedRecipe, ArtifactPlan)> {
         let names = match recipe {
             Recipe::Photographic(names) => names,
             Recipe::DngBase => &["final"],
@@ -386,6 +353,9 @@ impl Engine {
         execution.check()?;
         profile.mode.check_gpu_features(self.device().features())?;
         settings.validate_values()?;
+        if let Some(size) = settings.parameters.output_size {
+            self.check_extent(size)?;
+        }
         if names.is_empty() {
             return Err("empty recipe request".into());
         }
@@ -431,7 +401,7 @@ impl Engine {
                      authored: &Settings,
                      profile: &mut Profile,
                      execution: &mut Execution<'_>|
-         -> Result<BuiltRecipe> {
+         -> Result<(BuiltRecipe, ArtifactPlan)> {
             let mut built = match recipe {
                 Recipe::Photographic(_) => build_photographic(
                     self, source, effective, authored, names, profile, execution,
@@ -448,10 +418,12 @@ impl Engine {
             if planned.parameters.preview_region.is_some() {
                 built.graph.set_view(built.final_id, built.view());
             }
-            Ok(built)
+            let plan =
+                ArtifactPlan::resolve(source.context().extent(), &mut built, names, planned)?;
+            Ok((built, plan))
         };
-        let mut built = build(&effective, &authored, profile, execution)?;
-        // A patch first builds over the whole frame. Its operations' footprints
+        let (mut built, mut artifacts) = build(&effective, &authored, profile, execution)?;
+        // A patch first builds over the whole frame. Its operations' support rules
         // then say which rectangle it reads, and it is built again on that.
         if planned.parameters.preview_region.is_some() {
             if let Some(storage) = built.graph.patch_storage(
@@ -464,7 +436,8 @@ impl Engine {
                     settings.parameters.patch_storage = Some(storage);
                     settings
                 };
-                built = build(&plan(&effective), &plan(&authored), profile, execution)?;
+                (built, artifacts) =
+                    build(&plan(&effective), &plan(&authored), profile, execution)?;
             }
         }
         linear_edits::prioritize_cache(&mut built.graph);
@@ -474,12 +447,15 @@ impl Engine {
         if let Some(progress) = execution.progress {
             progress(super::RenderProgress::Prepared);
         }
-        Ok(PreparedRecipe {
-            built,
-            settings: planned.clone(),
-            requested: requested.clone(),
-            regional,
-        })
+        Ok((
+            PreparedRecipe {
+                built,
+                settings: planned.clone(),
+                requested: requested.clone(),
+                regional,
+            },
+            artifacts,
+        ))
     }
 }
 
@@ -491,12 +467,17 @@ pub(super) fn build_camera(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
-    let names = if names.iter().any(|n| n.starts_with("finish.")) {
-        &["final"][..]
+    family_recipe_of(source.metadata())?.build(engine, source, settings, names, profile, execution)
+}
+
+/// Finishing needs the camera's full result. Families check inspection
+/// availability against the original request before narrowing it here.
+fn camera_targets<'a>(names: &'a [&'a str]) -> &'a [&'a str] {
+    if names.iter().any(|n| n.starts_with("finish.")) {
+        &["final"]
     } else {
         names
-    };
-    family_recipe_of(source.metadata())?.build(engine, source, settings, names, profile, execution)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -557,18 +538,13 @@ pub(super) fn sensor_data_graph(
         profile,
         execution,
     )?;
-    let mut roots = vec![built.final_id];
-    if settings.parameters.dehaze_estimate && effective.dehaze_auto() {
-        if let Some(estimate) = built
-            .graph
-            .outputs
-            .iter()
-            .position(|o| o.name == "dehaze.analysis")
-        {
-            roots.push(estimate);
-        }
-    }
-    let required = built.graph.required(&roots)?;
+    let plan = ArtifactPlan::resolve(
+        source.context().extent(),
+        &mut built,
+        &["final"],
+        &effective,
+    )?;
+    let required = built.graph.required(&plan.roots)?;
     built.graph.sensor_data_outputs.retain(|id| required[*id]);
     Ok(built.graph)
 }
@@ -594,26 +570,22 @@ fn build_dng(
     Ok(recipe)
 }
 
-pub(in crate::render) fn saturation(
-    mut dimensions: [u32; 4],
-    factor: f32,
-    protect: bool,
-) -> calibration::ColorParams {
-    // Fixed reference saturation weights are independent of the working primaries.
-    let saturation_weights = [0.299, 0.587, 0.114];
-    dimensions[2] = u32::from(protect && factor > 1.);
-    calibration::ColorParams {
-        source: dimensions,
-        matrix: std::array::from_fn(|row| {
-            std::array::from_fn(|col| {
-                if col == 3 {
-                    0.
-                } else {
-                    (1. - factor) * saturation_weights[col] + if row == col { factor } else { 0. }
-                }
-            })
-        }),
+fn saturation(
+    graph: &mut Graph,
+    input: usize,
+    space: crate::color_space::ColorSpace,
+    settings: &Settings,
+) -> Result<usize> {
+    use crate::nodes::finish::reference_saturation;
+    let factor = settings.reference_saturation();
+    // Inspection resolves names before graph pruning. A neutral stage offers no image.
+    if reference_saturation::is_identity(factor) {
+        return Ok(input);
     }
+    let prepared =
+        reference_saturation::Prepared::new(space, factor, settings.prevent_color_clipping);
+    let node = graph.connect(prepared, "", |ports| Ok([ports.input.from(input)]))?;
+    Ok(node.id(&node.ports.output)?.index())
 }
 
 /// Resolve camera interpretation once before the numerical DNG fitter.
@@ -634,7 +606,7 @@ pub(super) fn prepare_dng_appearance(
     if settings.adaptive_tone_active() {
         prepared.defer_range_compensation();
     }
-    if !settings.is_monochrome() && !settings.white_balance_bias.is_neutral() {
+    if settings.white_balance_bias_active() {
         let space = family.white_balance_bias_space(metadata)?;
         prepared.white_balance_bias(settings.white_balance_bias.matrix(space))?;
     }

@@ -12,10 +12,10 @@ use crate::{
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Parameters {
-    pub source: [u32; 4],  // width, height, directional window, algorithmic strips
-    pub mix: [f32; 4],     // three WB-normalized amounts, processing gain
-    pub filter: [f32; 4],  // directional divisor, histogram divisor, column gate, speckle gate
-    pub area: [u32; 4],    // valid sensor area for mixing, output rectangle for histogram
+    pub source: [u32; 4], // width, height, directional window, algorithmic strips
+    pub mix: [f32; 4],    // three WB-normalized amounts, processing gain
+    pub filter_values: [f32; 4], // directional divisor, histogram divisor, column gate, speckle gate
+    pub area: [u32; 4],          // valid sensor area for mixing, output rectangle for histogram
     pub detail: [f32; 4], // estimated ISO, signed-detail magnitude limit, working scale, noise variance ratio
     pub spatial: [u32; 4], // histogram radius, column block height, despeckle edge, reserved
 }
@@ -82,7 +82,7 @@ impl Prepared {
             params: Parameters {
                 source: [width, height, [15, 21, 27, 33, 39][column], strips],
                 mix: [mix[0], mix[1], mix[2], gain],
-                filter: [
+                filter_values: [
                     directional,
                     histogram,
                     fraction * [0.2, 0.3, 0.4, 0.5, 1.][column],
@@ -117,29 +117,36 @@ impl Prepared {
         let key = Key::pod(&[p.source[0], p.source[1]]);
         match stage {
             Stage::Mix => key.slice(&p.mix[..3]).with(&p.area),
-            Stage::Directional => key.with(&p.source[2]).with(&p.filter[0]).with(&p.detail[3]),
-            Stage::Column => key.with(&p.source).with(&p.filter[2]).with(&p.spatial[1]),
+            Stage::Directional => key
+                .with(&p.source[2])
+                .with(&p.filter_values[0])
+                .with(&p.detail[3]),
+            Stage::Column => key
+                .with(&p.source)
+                .with(&p.filter_values[2])
+                .with(&p.spatial[1]),
             Stage::Histogram(bounds) => match bounds {
                 Some(b) => key.with(&b),
                 None => key,
             }
             .with(&p.source[3])
-            .with(&p.filter[1])
+            .with(&p.filter_values[1])
             .with(&p.spatial[0])
             .with(&p.detail[3]),
-            Stage::Despeckle => key.with(&p.filter[3]),
+            Stage::Despeckle => key.with(&p.filter_values[3]),
             Stage::Signal => key.with(&p.mix[3]).slice(&p.detail[1..3]),
             Stage::Expand => key.with(&p.mix[3]),
         }
     }
-    /// Range tables contain metadata-derived coefficients only, never photographic samples.
-    pub(crate) fn table(&self, directional: bool) -> (Vec<u32>, Vec<f32>) {
-        let count = if directional { 4096 } else { 1024 };
-        let divisor = f64::from(self.params.filter[usize::from(!directional)]);
-        let mut indexes = Vec::with_capacity(count * 3);
-        let mut weights = Vec::new();
-        for bin in 0..count {
-            let level = (bin * if directional { 1 } else { 4 }) as f64;
+    fn range_rows(
+        &self,
+        directional: bool,
+    ) -> impl ExactSizeIterator<Item = (f64, std::ops::Range<usize>)> + '_ {
+        let count: usize = if directional { 4096 } else { 1024 };
+        let divisor = f64::from(self.params.filter_values[usize::from(!directional)]);
+        let step = if directional { 1 } else { 4 };
+        (0..count).map(move |bin| {
+            let level = (bin * step) as f64;
             // Tables predict variance in unchanged native signal-code units.
             // Sensor pooling reduces that variance, rather than changing ISO or
             // the owner's dimensionless filtering strength.
@@ -148,23 +155,33 @@ impl Prepared {
                 0.0428362301201803_f64.mul_add(level, 9.85389175535173),
             ) / divisor
                 * f64::from(self.params.detail[3]);
-            let radius = (3. * variance.sqrt()) as usize / if directional { 1 } else { 4 };
-            let first = if directional {
-                0
+            let radius = (3. * variance.sqrt()) as usize / step;
+            let neighbors = if directional {
+                0..radius + 1
             } else {
-                bin.saturating_sub(radius)
+                bin.saturating_sub(radius)..(bin + radius + 1).min(count)
             };
-            let last = if directional {
-                radius
-            } else {
-                (bin + radius).min(1023)
-            };
-            indexes.extend([
+            (variance, neighbors)
+        })
+    }
+
+    pub(super) fn table_lengths(&self, directional: bool) -> (usize, usize) {
+        let rows = self.range_rows(directional);
+        (rows.len(), rows.map(|(_, neighbors)| neighbors.len()).sum())
+    }
+
+    /// Range tables contain metadata-derived coefficients only, never photographic samples.
+    pub(crate) fn table(&self, directional: bool) -> (Vec<[u32; 3]>, Vec<f32>) {
+        let rows = self.range_rows(directional);
+        let mut indexes = Vec::with_capacity(rows.len());
+        let mut weights = Vec::new();
+        for (bin, (variance, neighbors)) in rows.enumerate() {
+            indexes.push([
                 weights.len() as u32,
-                first as u32,
-                (last - first + 1) as u32,
+                neighbors.start as u32,
+                neighbors.len() as u32,
             ]);
-            for neighbor in first..=last {
+            for neighbor in neighbors {
                 let delta = if directional {
                     neighbor
                 } else {
@@ -177,10 +194,13 @@ impl Prepared {
     }
 }
 impl Stage {
-    pub(crate) fn extent(self, source: [u32; 2]) -> [u32; 2] {
+    pub(crate) fn geometry(self) -> foveonic_engine::Geometry {
+        use foveonic_engine::Geometry;
         match self {
-            Self::Histogram(Some([left, top, right, bottom])) => [right - left, bottom - top],
-            _ => source,
+            Self::Histogram(Some([left, top, right, bottom])) => {
+                Geometry::Fixed([right - left, bottom - top])
+            }
+            _ => Geometry::Inherited,
         }
     }
 

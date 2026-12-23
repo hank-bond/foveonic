@@ -104,6 +104,34 @@ fn predicted_profile(original: &[[f32; 3]], p: &Prepared, axis: usize, high: boo
 }
 
 #[test]
+fn shield_model_is_shared_with_the_cache_key() {
+    let calibration = noise_model::embedded().unwrap();
+    let prepared = Arc::new(
+        Prepared::new(
+            [32, 32],
+            [2, 2, 18, 18],
+            [2, 20, 18, 22],
+            [20, 2, 24, 18],
+            [-1., 1., 0.],
+            false,
+            calibration,
+        )
+        .unwrap(),
+    );
+    let key = prepared.node_key("shield-noise.layers");
+    assert_eq!(
+        key,
+        Key::pod(&prepared.params).slice(&calibration.shield_tables)
+    );
+
+    let mut bytes = crate::recipe::RetainedBytes::default();
+    key.account(&mut bytes);
+    let used = bytes.bytes();
+    assert_eq!(prepared.account_node(&mut bytes), Some(()));
+    assert_eq!(bytes.bytes(), used + size_of::<Prepared>());
+}
+
+#[test]
 fn shield_shader_and_metadata_validate() {
     let module = wgpu::naga::front::wgsl::parse_str(include_str!("shield_noise.wgsl")).unwrap();
     wgpu::naga::valid::Validator::new(
@@ -112,16 +140,6 @@ fn shield_shader_and_metadata_validate() {
     )
     .validate(&module)
     .unwrap();
-    assert!(Prepared::new(
-        [32, 32],
-        [2, 2, 18, 18],
-        [2, 20, 18, 22],
-        [20, 2, 24, 18],
-        [-1., 1., 0.],
-        false,
-        noise_model::embedded().unwrap()
-    )
-    .is_ok());
     assert!(Prepared::new(
         [32, 32],
         [2, 2, 18, 18],
@@ -217,6 +235,26 @@ fn native_shield_predictions_match_robust_independent_profiles_in_both_states() 
             noise_model::embedded().unwrap(),
         )
         .unwrap();
+        if columns {
+            let profiles = training_profiles(
+                &gpu,
+                ReadBinding::new(&original_buffer),
+                extent,
+                Regions {
+                    active,
+                    bottom,
+                    right,
+                },
+            )
+            .unwrap();
+            for (axis, profile) in profiles.iter().enumerate() {
+                let expected = measured_profile(&original, &p, axis);
+                assert_eq!(profile.len(), expected.len());
+                for (actual, expected) in profile.iter().flatten().zip(expected.iter().flatten()) {
+                    assert!((actual - expected).abs() < 0.0005);
+                }
+            }
+        }
         for high in [false, true] {
             let black = gpu
                 .upload(
@@ -224,16 +262,20 @@ fn native_shield_predictions_match_robust_independent_profiles_in_both_states() 
                     &[if high { 31_f32 } else { 16_f32 }; 3],
                 )
                 .unwrap();
-            let result = apply(
-                &gpu,
-                &input,
-                &original_buffer,
-                &black,
-                &p,
-                &mut Profile::default(),
-            )
-            .unwrap();
-            let bytes = gpu.readback(&result).unwrap();
+            let result = crate::graph::contract::check_allocation(
+                gpu.executor(),
+                "ShieldNoise",
+                &Arc::new(p.clone()),
+                p.extent(),
+                &[
+                    (&input, p.extent()),
+                    (&original_buffer, p.extent()),
+                    (&black, [1, 3]),
+                ],
+                &[true],
+            );
+            let result = result.buffer();
+            let bytes = gpu.readback(result).unwrap();
             let actual = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
             let rows = predicted_profile(&original, &p, 0, high);
             let cols = if columns {

@@ -1,13 +1,21 @@
 //! Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, GpuTrace, Kernel, ReadGuard,
-    },
+    graph::contract::{Builder, Run, TableSlot, UniformSlot, WriteBinding},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::defect_set);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    shape: [u32; 4],
+}
 
 /// A packed map gives each pixel two bits, sixteen pixels to a 32-bit word,
 /// and starts each row on a new word (`defect_map.wgsl`).
@@ -23,6 +31,11 @@ pub struct DefectSet {
     entries: Shared<[u32; 2]>,
     /// The largest state, so expansion checks it fits the map without a scan.
     widest: u32,
+}
+
+pub(super) struct Expansion<P> {
+    params: UniformSlot<P, Params>,
+    entries: TableSlot<P, [u32; 2]>,
 }
 
 impl DefectSet {
@@ -79,45 +92,63 @@ impl DefectSet {
 
     /// The sorted entries, for shaders that binary-search them. An empty set
     /// uploads one placeholder that a search with a zero count never reads.
-    pub(crate) fn upload(&self, gpu: &Context) -> Result<ReadGuard> {
+    pub(super) fn upload_entries(&self) -> &[[u32; 2]] {
         if self.entries.is_empty() {
-            gpu.upload("Defect set", &[[0_u32; 2]])
+            &[[0; 2]]
         } else {
-            gpu.upload("Defect set", &self.entries)
+            &self.entries
         }
     }
 
-    /// A new packed map holding every entry's state, which must fit two bits.
-    pub(crate) fn expand(&self, gpu: &Context, trace: &mut GpuTrace) -> Result<ReadGuard> {
+    pub(super) fn expansion<P>(&self, b: &mut Builder<P>) -> Option<Expansion<P>> {
+        (!self.entries.is_empty()).then(|| Expansion {
+            params: b.uniform(),
+            entries: b.table_slot("Defect set", self.entries.len()),
+        })
+    }
+
+    pub(super) fn expand_into<P>(
+        &self,
+        ctx: &mut Run<P>,
+        expansion: Option<Expansion<P>>,
+        map: WriteBinding<'_, u32>,
+    ) -> Result<()> {
         if self.widest > MAXIMUM_MAP_STATE {
             return Err("defect state too wide for a packed map".into());
         }
-        let mut map = gpu.storage("Packed defect map", map_bytes(self.extent))?;
+        let Some(expansion) = expansion else {
+            return Ok(());
+        };
         let count = self.len();
-        if count == 0 {
-            return Ok(map);
+        let group = shader::ExpandDefects::WORKGROUP[0];
+        let width = count
+            .div_ceil(group)
+            .min(ctx.gpu.limits().max_compute_workgroups_per_dimension)
+            * group;
+        shader::ExpandDefects {
+            p: &ctx.upload_uniform(
+                expansion.params,
+                &Params {
+                    shape: [self.extent[0], count, width, 0],
+                },
+            )?,
+            entries: ctx
+                .upload_declared(expansion.entries, &self.entries)?
+                .binding(),
+            defects: map,
         }
-        let entries = self.upload(gpu)?;
-        let groups = count.div_ceil(64);
-        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
-        let uniform = gpu.uniform(&[self.extent[0], count, groups_x * 64, 0])?;
-        gpu.dispatch(
-            Kernel::ExpandDefects,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(&entries)),
-                (2, Write(map.write())),
-            ],
-            [groups_x, groups.div_ceil(groups_x)],
-            trace,
-        );
-        Ok(map)
+        .dispatch_over(ctx.gpu, [width, count.div_ceil(width)]);
+        Ok(())
     }
+}
+pub(super) fn map_extent([width, height]: [u32; 2]) -> [u32; 2] {
+    [width.div_ceil(PIXELS_PER_WORD), height]
 }
 
 /// Bytes in a packed map for `extent`.
-pub(crate) fn map_bytes([width, height]: [u32; 2]) -> u64 {
-    u64::from(width.div_ceil(PIXELS_PER_WORD)) * u64::from(height) * 4
+pub(crate) fn map_bytes(extent: [u32; 2]) -> u64 {
+    let [words, height] = map_extent(extent);
+    u64::from(words) * u64::from(height) * 4
 }
 
 #[cfg(test)]

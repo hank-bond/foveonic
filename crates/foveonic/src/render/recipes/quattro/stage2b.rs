@@ -1,7 +1,10 @@
 //! Prepares Quattro reconstruction, luminance filtering and residual detail on native or preview grids.
 
 use crate::{
-    graph::{Graph, Operation},
+    graph::{
+        contract::{Detail, Mask, OutputId, UnsignedCodeRgb},
+        Graph,
+    },
     nodes::color::{blue_guided_reconstruct, histogram_bilateral, residual_finish},
     render::ProcessingQuality,
     source::{Metadata, Result},
@@ -318,46 +321,48 @@ fn detail_controls(
 pub(super) fn build(
     graph: &mut Graph,
     signals: &super::stage2::Signals,
-    highlight_mask: usize,
+    highlight_mask: OutputId<Mask>,
     prepared: Prepared,
     view: crate::image::View,
     wait_for_reconstruction: bool,
-) -> Result<(usize, usize)> {
+) -> Result<(OutputId<UnsignedCodeRgb>, OutputId<Detail>)> {
     let double_mask = prepared.reconstruct.doubles_output();
-    let reconstructed = graph.add(
-        Operation::BlueGuidedReconstruct(std::sync::Arc::new(prepared.reconstruct)),
-        &[
-            signals.filtered,
-            signals.calibrated,
-            signals.processed,
-            signals.blue,
-        ],
-    )?;
-    for id in graph.nodes[graph.outputs[reconstructed].producer]
-        .outputs
-        .clone()
-    {
-        graph.set_view(id, view);
-    }
-    let residual = graph.named_output(reconstructed, "reconstruction.residual")?;
+    let node = graph.connect(std::sync::Arc::new(prepared.reconstruct), "", |p| {
+        Ok([
+            p.guide.bind(signals.filtered),
+            p.preprocessed.bind(signals.calibrated),
+            p.color.bind(signals.processed),
+            p.blue.bind(signals.blue),
+        ])
+    })?;
+    let reconstructed = node.id(&node.ports.rgb)?;
+    let residual = node.id(&node.ports.residual)?;
+    graph.set_view(reconstructed.index(), view);
+    graph.set_view(residual.index(), view);
     let detail_params = if double_mask {
         prepared.finish.with_half_size_mask()
     } else {
         prepared.finish
     };
-    let detail = graph.add(
-        Operation::ResidualDetail(detail_params),
-        &[reconstructed, residual, highlight_mask],
-    )?;
-    let rgb = graph.add(
-        Operation::ResidualRgb {
+    let node = graph.connect(detail_params, "", |p| {
+        Ok([
+            p.rgb.bind(reconstructed),
+            p.gain.bind(residual),
+            p.mask.bind(highlight_mask),
+        ])
+    })?;
+    let detail = node.id(&node.ports.output)?;
+    let node = graph.connect(
+        residual_finish::Rgb {
             params: prepared.finish,
             wait_for_reconstruction,
         },
-        &[reconstructed, residual],
+        "",
+        |p| Ok([p.rgb.input().bind(reconstructed), p.gain.bind(residual)]),
     )?;
-    graph.set_view(detail, view);
-    graph.set_view(rgb, view);
+    let rgb = node.id(node.ports.rgb.output())?;
+    graph.set_view(detail.index(), view);
+    graph.set_view(rgb.index(), view);
     Ok((rgb, detail))
 }
 

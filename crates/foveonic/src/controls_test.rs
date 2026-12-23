@@ -1,7 +1,8 @@
-//! Checks optional GPU repairs, unsharp masking, cropped resizing, and ColorDQ conditioning.
+//! Checks optional GPU repairs, unsharp masking, and cropped resizing.
 
+use crate::gpu::shader;
 use crate::gpu::Binding::{Read, Write};
-use crate::gpu::{Gpu, Kernel};
+use crate::gpu::{Gpu, ReadGuard};
 use crate::nodes::sensor::calibration::EncodeParams;
 use crate::test_fixtures::{self, fixture};
 
@@ -10,8 +11,24 @@ use crate::test_fixtures::{self, fixture};
 const SIGNAL_TOLERANCE: f32 = 0.004;
 const SHARPEN_TOLERANCE: f32 = 0.005;
 
-fn floats(gpu: &Gpu, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
+fn floats(gpu: &Gpu, buffer: &ReadGuard) -> Vec<f32> {
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec()
+}
+
+fn sharp_signal(gpu: &Gpu, input: &ReadGuard, extent: [u32; 2], scale: f32) -> Vec<f32> {
+    let node = crate::nodes::finish::sharpen::SharpSignal {
+        space: crate::color_space::ColorSpace::Srgb,
+        scale,
+    };
+    let signal = crate::graph::contract::check_allocation(
+        gpu,
+        "SharpSignal",
+        &node,
+        extent,
+        &[(input, extent)],
+        &[true],
+    );
+    floats(gpu, signal.buffer())
 }
 
 #[test]
@@ -31,27 +48,7 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
         .test_context()
         .upload("Sharpen source", &pixels)
         .unwrap();
-    let uniform = |amount: f32| {
-        let mut bytes = Vec::new();
-        bytes.extend(bytemuck::bytes_of(&[24_u32, 20, 0, 0]));
-        let margin = crate::nodes::finish::sharpen::signal_margin(amount) as f32;
-        bytes.extend(bytemuck::bytes_of(&[amount, margin, 0., 0.]));
-        gpu.test_context()
-            .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
-            .unwrap()
-    };
-    let mut signal = gpu
-        .test_context()
-        .storage("High-pass fixture", 24 * 20 * 4)
-        .unwrap();
-    let p = uniform(1.);
-    gpu.dispatch(
-        Kernel::SharpSignal,
-        &mut [(0, Read(&input)), (2, Read(&p)), (3, Write(signal.write()))],
-        [3, 3],
-        &mut Default::default(),
-    );
-    let signal = floats(&gpu, &signal);
+    let signal = sharp_signal(&gpu, &input, [24, 20], 1.);
     let raw = gpu
         .test_context()
         .upload(
@@ -64,13 +61,20 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
         .unwrap()
         .iter()
         .map(|output| {
-            let p = uniform(output["amount"].as_f64().unwrap() as f32);
+            let amount = output["amount"].as_f64().unwrap() as f32;
+            let p = gpu
+                .test_context()
+                .uniform(&crate::graph::contract::ScalarParams::new(
+                    [24, 20],
+                    [amount, 0., 0., 0.],
+                ))
+                .unwrap();
             let mut target = gpu
                 .test_context()
                 .storage("Sharpen output", 24 * 20 * 12)
                 .unwrap();
-            gpu.dispatch(
-                Kernel::Sharpen,
+            gpu.test_context().dispatch(
+                shader::finish::sharpen::MAIN,
                 &mut [
                     (0, Read(&input)),
                     (1, Read(&raw)),
@@ -78,7 +82,6 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
                     (3, Write(target.write())),
                 ],
                 [3, 3],
-                &mut Default::default(),
             );
             floats(&gpu, &target)
         })
@@ -161,8 +164,8 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                     .test_context()
                     .storage("Resized output", u64::from(size[0] * size[1]) * 8)
                     .unwrap();
-                gpu.dispatch(
-                    Kernel::Encode,
+                gpu.test_context().dispatch(
+                    shader::finish::encode::MAIN,
                     &mut [
                         (0, Read(&input)),
                         (1, Read(&uniform)),
@@ -170,7 +173,6 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                         (3, Read(&transform)),
                     ],
                     [1, 1],
-                    &mut Default::default(),
                 );
                 let bytes = gpu.readback(&output).unwrap();
                 for (p, actual) in bytes.as_chunks::<8>().0.iter().enumerate() {
@@ -214,66 +216,6 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
 
 #[test]
 #[ignore = "gpu"]
-fn shader_color_dq_matches_signed_lookup_math() {
-    let gpu = Gpu::test_executor();
-    let table = crate::nodes::color::color_dq::table([8., 12., 16.]).unwrap();
-    let pixels = [
-        [0_f32, 0., 0.],
-        [16., 16., 16.],
-        [16., -2., 0.],
-        [-20., -40., 60.],
-        [1000., 1800., 2000.],
-        [-0.5, 0.5, 10.5],
-    ]
-    .concat();
-    let input = gpu.test_context().upload("ColorDQ input", &pixels).unwrap();
-    let lookup = gpu
-        .test_context()
-        .upload("ColorDQ lookup", &table.values)
-        .unwrap();
-    let uniform = gpu
-        .test_context()
-        .uniform(&[6_u32, 1, table.period, 0])
-        .unwrap();
-    let mut output = gpu
-        .test_context()
-        .storage("ColorDQ output", pixels.len() as u64 * 4)
-        .unwrap();
-    gpu.dispatch(
-        Kernel::ColorDq,
-        &mut [
-            (0, Read(&input)),
-            (1, Read(&lookup)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-        ],
-        [1, 1],
-        &mut Default::default(),
-    );
-    let result = floats(&gpu, &output);
-    let mask = table.period as i32 - 1;
-    for (actual, original) in result
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(pixels.as_chunks::<3>().0)
-    {
-        let residual: [i32; 3] = std::array::from_fn(|c| {
-            let n = (original[c] + 0.5).floor() as i32;
-            n - table.values[(n & mask) as usize * 3 + c]
-        });
-        let mean = (residual[0] + 2 * residual[1] + residual[2]) >> 2;
-        for c in 0..3 {
-            assert_eq!(
-                actual[c],
-                original[c] - table.values[((residual[c] - mean) & mask) as usize * 3 + c] as f32
-            );
-        }
-    }
-}
-
-#[test]
-#[ignore = "gpu"]
 fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
     let gpu = Gpu::test_executor();
     let extent = [17_u32, 17];
@@ -296,32 +238,7 @@ fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
                 .test_context()
                 .upload("Physical quadratic high-pass", &pixels)
                 .unwrap();
-            let mut output = gpu
-                .test_context()
-                .storage(
-                    "Physical quadratic signal",
-                    u64::from(extent[0] * extent[1]) * 4,
-                )
-                .unwrap();
-            let mut bytes = Vec::new();
-            bytes.extend(bytemuck::bytes_of(&[extent[0], extent[1], 0, 0]));
-            let margin = crate::nodes::finish::sharpen::signal_margin(scale) as f32;
-            bytes.extend(bytemuck::bytes_of(&[scale, margin, 0., 0.]));
-            let uniform = gpu
-                .test_context()
-                .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
-                .unwrap();
-            gpu.dispatch(
-                Kernel::SharpSignal,
-                &mut [
-                    (0, Read(&input)),
-                    (2, Read(&uniform)),
-                    (3, Write(output.write())),
-                ],
-                [3, 3],
-                &mut Default::default(),
-            );
-            let actual = floats(&gpu, &output);
+            let actual = sharp_signal(&gpu, &input, extent, scale);
             let margin = if divisor == 1 { 2 } else { 1 };
             for y in 0..17 {
                 for x in 0..17 {

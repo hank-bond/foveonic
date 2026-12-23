@@ -1,20 +1,27 @@
 //! Composes blue-speckle repair, channel-ratio correction and neighborhood filtering without changing its source.
 
+use super::extract_blue::{ExtractBlue, Params};
 use super::{chromatic_ratio, neighborhood_decorrelate, rgb_prefilter};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, InitialContents::Zeroed, NodeIdentity, Out, PreparedNode, Rewrite, Run,
+            Sensor, Slot, UniformSlot,
+        },
+        SupportRule::{Global, Pointwise},
+        Window::Whole,
     },
     nodes::sensor::blue_despeckle,
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes},
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+use std::sync::Arc;
 
+crate::gpu::bindings!(color::channel_noise_replace);
 pub(crate) struct Prepared {
     extent: [u32; 2],
-    despeckle: blue_despeckle::Prepared,
+    despeckle: blue_despeckle::NeighborRange,
     ratio: chromatic_ratio::Prepared,
     decorrelate: neighborhood_decorrelate::Prepared,
     filter: rgb_prefilter::RangePrepared,
@@ -23,7 +30,7 @@ pub(crate) struct Prepared {
 impl Prepared {
     pub(crate) fn new(
         extent: [u32; 2],
-        despeckle: blue_despeckle::Prepared,
+        despeckle: blue_despeckle::NeighborRange,
         ratio: chromatic_ratio::Prepared,
         decorrelate: neighborhood_decorrelate::Prepared,
         filter: rgb_prefilter::RangePrepared,
@@ -48,59 +55,162 @@ impl Prepared {
             filter,
         })
     }
+}
 
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        self.extent
-    }
-    pub(crate) fn key(&self) -> Key {
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
         Key::pod(&self.extent)
             .join(self.despeckle.key())
             .join(self.ratio.key())
             .join(self.decorrelate.key())
             .join(self.filter.key())
     }
-}
 
-pub(crate) struct Output {
-    pub(crate) rgb: ReadGuard,
-    pub(crate) source_after: ReadGuard,
-}
-
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [w, h] = p.extent;
-    let bytes = u64::from(w) * u64::from(h) * 4;
-    if input.size() != bytes * 3 {
-        return Err("channel noise input geometry mismatch".into());
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |p, bytes| {
+            p.ratio.account(bytes);
+            p.decorrelate.account(bytes);
+            p.filter.account(bytes);
+        });
+        Some(())
     }
-    let uniform = gpu.uniform(&[w, h, 0, 0])?;
-    let blue = super::extract_blue::apply(gpu, input, [w, h], profile)?;
-    let blue = blue_despeckle::apply(gpu, &blue, &p.despeckle, profile)?;
-    let mut replaced = gpu.storage("Nonnegative repaired channels", bytes * 3)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ChannelNoiseReplace,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&blue)),
-            (2, Read(&uniform)),
-            (3, Write(replaced.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
+}
+
+struct Work {
+    params: UniformSlot<Ports, Params>,
+    blue: Slot<Ports, f32>,
+    despeckle: blue_despeckle::Repair<Ports>,
+    channels: Slot<Ports, [f32; 3]>,
+    ratio: chromatic_ratio::Work<Ports>,
+    decorrelate: neighborhood_decorrelate::Work<Ports>,
+    filter: rgb_prefilter::RangeWork<Ports>,
+}
+
+pub(crate) struct Ports {
+    work: Option<Work>,
+    pub rgb: Out<Self, Sensor>,
+    pub source: Rewrite<Self, Sensor>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = (Option<Image<Sensor>>, Image<Sensor>);
+
+    fn node_label(&self) -> &'static str {
+        "filter channel noise"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent);
+        let rgb = b.output_with_support_rule("noise.rgb", Sensor, Fixed(self.extent), Global);
+        Ports {
+            work: b.needed(&rgb).then(|| Work {
+                params: b.uniform(),
+                blue: b.plane("Extracted blue channel", Zeroed, Inherited),
+                despeckle: self.despeckle.declare(b),
+                channels: b.plane("Nonnegative repaired channels", Zeroed, Inherited),
+                ratio: self.ratio.declare(b),
+                decorrelate: self.decorrelate.declare(b),
+                filter: self.filter.declare(b),
+            }),
+            rgb,
+            source: b.rewrite(
+                "noise.source-after",
+                Sensor,
+                Fixed(self.extent),
+                Pointwise,
+                Whole,
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let source = ctx.forward(ports.source)?;
+        let Some(work) = ports.work else {
+            return Ok((None, source));
+        };
+        let [w, h] = ctx.extent;
+        let mut channels = {
+            let p = &ctx.upload_uniform(
+                work.params,
+                &Params {
+                    shape: [w, h, 0, 0],
+                },
+            )?;
+            let mut blue = ctx.acquire(work.blue)?;
+            ExtractBlue {
+                source: source.read(),
+                extract_params: p,
+                blue: blue.write(),
+            }
+            .dispatch(ctx);
+            let blue = self.despeckle.apply(ctx, work.despeckle, blue)?;
+            let mut replaced = ctx.acquire(work.channels)?.flatten();
+            ChannelNoiseReplace {
+                source: source.read(),
+                blue: blue.read(),
+                p,
+                output: replaced.write(),
+            }
+            .dispatch(ctx);
+            replaced
+        };
+        let mut rgb = ctx.output(ports.rgb)?;
+        self.ratio
+            .apply(ctx, work.ratio, channels.read(), rgb.binding())?;
+        self.decorrelate
+            .apply(ctx, work.decorrelate, rgb.read(), channels.write())?;
+        self.filter
+            .apply(ctx, work.filter, channels.read(), rgb.binding())?;
+        Ok((Some(rgb), source))
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn channel_noise_allocates_only_for_filtered_rgb() {
+    use crate::graph::contract::{check_allocation, test_outputs};
+
+    let gpu = crate::gpu::Context::test();
+    let extent = [17, 13];
+    let model = [1., 1., 1., 0., 0., 0., 0., 0., 0.];
+    let intensity = vec![1.; 14_385];
+    let range = vec![1.; 2_048];
+    let node = Arc::new(
+        Prepared::new(
+            extent,
+            blue_despeckle::NeighborRange::new(extent, [1., 0., 0.], 1.).unwrap(),
+            chromatic_ratio::Prepared::new(extent, [1.; 3], model).unwrap(),
+            neighborhood_decorrelate::Prepared::new(
+                extent,
+                model,
+                intensity.clone(),
+                range.clone(),
+                1.,
+            )
+            .unwrap(),
+            rgb_prefilter::RangePrepared::new(extent, model, intensity, range, 1., 3, None)
+                .unwrap(),
+        )
+        .unwrap(),
     );
-    gpu.finish_trace(&trace, profile)?;
-    let corrected = chromatic_ratio::apply(gpu, &replaced, &p.ratio, profile)?;
-    let corrected = neighborhood_decorrelate::apply(gpu, &corrected, &p.decorrelate, profile)?;
-    let rgb = rgb_prefilter::apply_range(gpu, &corrected, &p.filter, profile)?;
-    // Later reconstruction needs the original calibrated source. The preceding
-    // corrections own fresh storage and leave this shared read claim unchanged.
-    Ok(Output {
-        rgb,
-        source_after: input.clone(),
-    })
+    let outputs = test_outputs(&node, extent);
+    let scratch = |required| node.declared_scratch_bytes(extent, required, &outputs);
+    assert_eq!(scratch(&[false, true]), Some(0));
+    assert_eq!(scratch(&[true, true]), scratch(&[true, false]));
+
+    let source = gpu
+        .upload("Channel noise input", &[[100_f32; 3]; 17 * 13])
+        .unwrap();
+    let (rgb, forwarded) = check_allocation(
+        gpu.executor(),
+        "ChannelNoise",
+        &node,
+        extent,
+        &[(&source, extent)],
+        &[true, false],
+    );
+    assert!(rgb.is_some());
+    assert!(forwarded.buffer().shares_storage(&source));
 }

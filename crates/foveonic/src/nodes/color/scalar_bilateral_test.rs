@@ -1,6 +1,7 @@
 //! Checks control validation, preserved margins, flat and edge behavior and the adaptive blend.
 
 use super::*;
+use crate::gpu::Context;
 
 const EXTENT: [u32; 2] = [24, 20];
 const KERNEL: u32 = 5;
@@ -22,8 +23,13 @@ fn prepared(adaptive: f32) -> Prepared {
 fn filter(input: &[f32], prepared: &Prepared) -> Vec<f32> {
     let gpu = Context::test();
     let source = gpu.upload("Scalar bilateral input", input).unwrap();
-    let output = apply(&gpu, &source, prepared, &mut Profile::default()).unwrap();
-    bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+    let mut copies = Vec::new();
+    let ctx = &mut Run::kernel(&gpu, prepared.extent(), &mut copies);
+    let output = prepared
+        .declare(&mut Builder::kernel(prepared.extent()))
+        .apply(ctx, ReadBinding::new(&source))
+        .unwrap();
+    bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 
 /// A vertical step of 3000 codes with small deterministic noise on each side.
@@ -41,6 +47,16 @@ fn step() -> Vec<f32> {
 fn interior(x: u32, y: u32) -> bool {
     let radius = KERNEL / 2;
     x >= radius && x + radius + 1 < EXTENT[0] && y >= radius && y + 4 < EXTENT[1]
+}
+
+#[test]
+fn shared_tables_keep_the_established_key() {
+    let filter = prepared(0.5);
+    let expected = Key::pod(&filter.params)
+        .slice(&filter.intensity)
+        .slice(&filter.range)
+        .slice(&filter.adaptive);
+    assert_eq!(filter.key(), expected);
 }
 
 #[test]

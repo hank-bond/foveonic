@@ -1,8 +1,9 @@
 //! Builds histograms and smooth waveform traces from GPU image regions.
 
+use crate::gpu::shader::display::scopes as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Context, Kernel},
+    gpu::Context,
     image::{RenderedImage, Space},
     profile::Profile,
     source::Result,
@@ -124,22 +125,23 @@ pub(crate) fn analyze(
         0.,
     ])?;
     let mut counts = gpu.storage("Scope counts", COUNT as u64 * 4)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::Scopes,
-        &mut [
-            (0, Read(image.buffer())),
-            (1, Read(&uniform)),
-            (2, Write(counts.write())),
-            (3, Read(&region)),
-            (4, Read(&white)),
-            (5, Read(&origin)),
-        ],
-        [samples[0].div_ceil(16), samples[1].div_ceil(16)],
-        &mut trace,
-    );
+    gpu.profiled(profile, |gpu| {
+        gpu.dispatch(
+            shader::MAIN,
+            &mut [
+                (0, Read(image.buffer())),
+                (1, Read(&uniform)),
+                (2, Write(counts.write())),
+                (3, Read(&region)),
+                (4, Read(&white)),
+                (5, Read(&origin)),
+            ],
+            [samples[0].div_ceil(16), samples[1].div_ceil(16)],
+        );
+        Ok(())
+    })?;
     let bytes = profile.measure("scope count readback", || gpu.readback(&counts))?;
-    gpu.finish_trace(&trace, profile)?;
+
     let counts = bytes
         .as_chunks::<4>()
         .0

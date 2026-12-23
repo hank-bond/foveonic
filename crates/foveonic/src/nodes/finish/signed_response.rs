@@ -3,7 +3,24 @@
 //! Equations are independently recovered in the reference implementation research.
 //! The operation contract uses signed 16-bit code values, not normalized linear RGB.
 
-use crate::recipe::{RetainedBytes, Shared};
+use crate::{
+    color_space::ColorSpace::ProPhotoRgb,
+    graph::{
+        contract::{
+            Builder, Detail, Image, In, Kind, Linear, LinearCodeRgb, Mapped, Out, PreparedNode,
+            Read, Run, SignedCodeRgb,
+        },
+        SupportRule, Window,
+    },
+    recipe::{RetainedBytes, Shared},
+};
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::signed_response);
+}
 
 // Signed codes address tables through their low 16 bits, including negatives.
 const LUT_LEN: usize = 65536;
@@ -24,7 +41,6 @@ pub(crate) struct Controls {
     pub contrast: f64,
     pub highlights: f64,
     pub saturation: f64,
-    pub detail: f64,
 }
 
 /// Functional tone adjustments selected by the recipe, independent of camera identity.
@@ -42,17 +58,16 @@ pub(crate) struct Prepared {
     /// The response stores f32 bits. Other tables contain integer code values.
     tables: Shared<i32>,
     saturation: [i32; 9],
-    detail_q14: i32,
     guard_white: f32,
 }
 
 impl Prepared {
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        self.tables
-            .key()
-            .slice(&self.saturation)
-            .with(&self.detail_q14)
-            .with(&self.guard_white)
+    fn response_key(&self, detail: Option<&LinearDetail>) -> crate::recipe::Key {
+        let mut key = self.tables.key().slice(&self.saturation);
+        if let Some(detail) = detail {
+            key = key.with(&detail.detail_q14);
+        }
+        key.with(&self.guard_white)
     }
     pub(crate) fn account(&self, retained: &mut RetainedBytes) {
         self.tables.account(retained);
@@ -78,14 +93,12 @@ pub(crate) struct LinearDetail {
     detail_q14: i32,
 }
 
-impl LinearDetail {
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::default().with(&self.detail_q14)
-    }
+fn detail_strength(detail: f64) -> f64 {
+    (detail + 1.) * DETAIL_Q14_UNIT
 }
 
 pub(crate) fn prepare_linear_detail(detail: f64) -> Result<LinearDetail, String> {
-    let strength = (detail + 1.) * DETAIL_Q14_UNIT;
+    let strength = detail_strength(detail);
     if !strength.is_finite() || strength < i32::MIN as f64 || strength > i32::MAX as f64 {
         return Err("invalid signed linear detail strength".into());
     }
@@ -144,7 +157,6 @@ pub(crate) fn prepare(
         c.contrast,
         c.highlights,
         c.saturation,
-        c.detail,
         a.exposure,
         a.shadows,
         a.contrast,
@@ -175,7 +187,6 @@ pub(crate) fn prepare(
     Ok(Prepared {
         tables: tables.into(),
         saturation,
-        detail_q14: ((c.detail + 1.) * DETAIL_Q14_UNIT) as i32,
         guard_white: 0.,
     })
 }
@@ -383,149 +394,266 @@ enum ResponseMode {
     LinearPhotographic = 2,
 }
 
-/// Applies detail and photographic response to integral signed root-domain RGB.
-/// Source has three packed components per pixel. Detail has one signed component.
-/// LUT addressing intentionally wraps to 16 bits. Output is normalized linear ROMM,
-/// with destination gamut clipping and encoding left to the output consumer.
-pub(crate) fn apply(
-    gpu: &crate::gpu::Context,
-    source: &crate::gpu::ReadGuard,
-    detail: &crate::gpu::ReadGuard,
-    dimensions: [u32; 2],
-    prepared: &Prepared,
-    profile: &mut crate::profile::Profile,
-) -> crate::source::Result<crate::gpu::ReadGuard> {
-    dispatch_response(
-        gpu,
-        source,
-        detail,
-        dimensions,
-        &prepared.tables,
-        prepared.saturation,
-        prepared.detail_q14,
-        prepared.guard_white,
-        ResponseMode::Photographic,
-        profile,
-    )
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    size: [u32; 4],
+    row0: [i32; 4],
+    row1: [i32; 4],
+    row2: [i32; 4],
+    detail_q14: [i32; 4],
 }
 
-/// Apply only the photographic response to already-restored linear codes.
-pub(crate) fn apply_linear(
-    gpu: &crate::gpu::Context,
-    source: &crate::gpu::ReadGuard,
-    extent: [u32; 2],
-    prepared: &Prepared,
-    profile: &mut crate::profile::Profile,
-) -> crate::source::Result<crate::gpu::ReadGuard> {
-    dispatch_response(
-        gpu,
-        source,
-        source,
-        extent,
-        &prepared.tables,
-        prepared.saturation,
-        0,
-        prepared.guard_white,
-        ResponseMode::LinearPhotographic,
-        profile,
-    )
+pub(crate) struct Photographic {
+    response: Arc<Prepared>,
+    detail: LinearDetail,
 }
 
-/// Restores linear integral codes after applying root-domain spatial detail.
-pub(crate) fn apply_linear_detail(
-    gpu: &crate::gpu::Context,
-    source: &crate::gpu::ReadGuard,
-    detail: &crate::gpu::ReadGuard,
-    dimensions: [u32; 2],
-    prepared: &LinearDetail,
-    profile: &mut crate::profile::Profile,
-) -> crate::source::Result<crate::gpu::ReadGuard> {
-    dispatch_response(
-        gpu,
-        source,
-        detail,
-        dimensions,
-        &exponential(),
-        [0; 9],
-        prepared.detail_q14,
-        0.,
-        ResponseMode::LinearDetail,
-        profile,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dispatch_response(
-    gpu: &crate::gpu::Context,
-    source: &crate::gpu::ReadGuard,
-    detail: &crate::gpu::ReadGuard,
-    dimensions: [u32; 2],
-    tables: &[i32],
-    saturation: [i32; 9],
-    detail_q14: i32,
-    guard_white: f32,
-    mode: ResponseMode,
-    profile: &mut crate::profile::Profile,
-) -> crate::source::Result<crate::gpu::ReadGuard> {
-    use crate::gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    };
-    #[repr(C)]
-    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-    struct Params {
-        size: [u32; 4],
-        matrix: [[i32; 4]; 3],
-        detail: [i32; 4],
+impl Photographic {
+    pub(crate) fn new(response: Arc<Prepared>, detail: f64) -> Result<Self, String> {
+        if !detail.is_finite() {
+            return Err("invalid signed photographic response parameters".into());
+        }
+        // The fused response saturates at the Q14 limits. Standalone detail rejects overflow.
+        let detail = LinearDetail {
+            detail_q14: detail_strength(detail) as i32,
+        };
+        Ok(Self { response, detail })
     }
-    let [w, h] = dimensions;
-    let pixels = u64::from(w) * u64::from(h);
-    if w == 0
-        || h == 0
-        || tables.len()
-            != if mode == ResponseMode::LinearDetail {
-                LUT_LEN
-            } else {
-                6 * LUT_LEN
-            }
-    {
+}
+
+struct Uploads<P> {
+    params: crate::graph::contract::UniformSlot<P, Params>,
+    table: crate::graph::contract::TableSlot<P, i32>,
+}
+impl<P> Uploads<P> {
+    fn declare(b: &mut Builder<P>, len: usize) -> Self {
+        Self {
+            params: b.uniform(),
+            table: b.table_slot("Signed response tables", len),
+        }
+    }
+}
+pub(crate) struct Ports<T> {
+    uploads: Uploads<Self>,
+    pub rgb: In<Self, SignedCodeRgb>,
+    pub detail: In<Self, Detail>,
+    pub output: Out<Self, T>,
+}
+
+pub(crate) struct LinearPorts {
+    uploads: Uploads<Self>,
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, Mapped>,
+}
+
+impl<T: Kind> Ports<T> {
+    fn new(b: &mut Builder<Self>, name: &'static str, kind: T, len: usize) -> Self {
+        Self {
+            uploads: Uploads::declare(b, len),
+            rgb: b.input(SignedCodeRgb, SupportRule::Pointwise, Window::Whole),
+            detail: b.input(Detail, SupportRule::Pointwise, Window::Whole),
+            output: b.output(name, kind, Inherited),
+        }
+    }
+}
+
+impl crate::graph::contract::NodeIdentity for Photographic {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
+        self.response.response_key(Some(&self.detail))
+    }
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(&self.response, Prepared::account);
+        Some(())
+    }
+}
+
+impl PreparedNode for Photographic {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "submit signed photographic response"
+    }
+    type Ports = Ports<Mapped>;
+    type Output = Image<Mapped>;
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        Ports::new(
+            b,
+            "tone.rgb",
+            Mapped(ProPhotoRgb),
+            self.response.tables.len(),
+        )
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut Run<Self::Ports>,
+        ports: Self::Ports,
+    ) -> crate::source::Result<Self::Output> {
+        let params = Params::new(
+            ctx.extent,
+            ResponseMode::Photographic,
+            self.response.saturation,
+            self.detail.detail_q14,
+            self.response.guard_white,
+        );
+        dispatch(
+            ctx,
+            ports.uploads,
+            ports.output,
+            ctx.read(ports.rgb),
+            Some(ctx.read(ports.detail)),
+            params,
+            &self.response.tables,
+        )
+    }
+}
+
+impl crate::recipe::NodeParameters for LinearDetail {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.detail_q14);
+    }
+}
+
+impl PreparedNode for LinearDetail {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "submit signed linear detail"
+    }
+    type Ports = Ports<LinearCodeRgb>;
+    type Output = Image<LinearCodeRgb>;
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        Ports::new(b, "detail.linear-codes", LinearCodeRgb, LUT_LEN)
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut Run<Self::Ports>,
+        ports: Self::Ports,
+    ) -> crate::source::Result<Self::Output> {
+        let params = Params::new(
+            ctx.extent,
+            ResponseMode::LinearDetail,
+            [0; 9],
+            self.detail_q14,
+            0.,
+        );
+        dispatch(
+            ctx,
+            ports.uploads,
+            ports.output,
+            ctx.read(ports.rgb),
+            Some(ctx.read(ports.detail)),
+            params,
+            &exponential(),
+        )
+    }
+}
+
+impl crate::graph::contract::NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
+        self.response_key(None)
+    }
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, Prepared::account);
+        Some(())
+    }
+}
+
+impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "linear signed photographic response"
+    }
+    type Ports = LinearPorts;
+    type Output = Image<Mapped>;
+
+    fn describe_ports(&self, b: &mut Builder<LinearPorts>) -> LinearPorts {
+        LinearPorts {
+            uploads: Uploads::declare(b, self.tables.len()),
+            input: b.input(Linear(ProPhotoRgb), SupportRule::Pointwise, Window::Whole),
+            output: b.output("tone.rgb", Mapped(ProPhotoRgb), Inherited),
+        }
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut Run<LinearPorts>,
+        ports: LinearPorts,
+    ) -> crate::source::Result<Self::Output> {
+        let params = Params::new(
+            ctx.extent,
+            ResponseMode::LinearPhotographic,
+            self.saturation,
+            0,
+            self.guard_white,
+        );
+        dispatch(
+            ctx,
+            ports.uploads,
+            ports.output,
+            ctx.read(ports.input),
+            None,
+            params,
+            &self.tables,
+        )
+    }
+}
+
+impl Params {
+    fn new(
+        [w, h]: [u32; 2],
+        mode: ResponseMode,
+        saturation: [i32; 9],
+        detail_q14: i32,
+        guard_white: f32,
+    ) -> Self {
+        let [rr, rg, rb, gr, gg, gb, br, bg, bb] = saturation;
+        Self {
+            size: [w, h, mode as u32, 0],
+            row0: [rr, rg, rb, 0],
+            row1: [gr, gg, gb, 0],
+            row2: [br, bg, bb, 0],
+            detail_q14: [detail_q14, guard_white.to_bits() as i32, 0, 0],
+        }
+    }
+}
+
+fn dispatch<P, K: Kind<Element = f32>, T: Kind<Element = f32>>(
+    ctx: &mut Run<P>,
+    uploads: Uploads<P>,
+    output: Out<P, T>,
+    source: Read<K>,
+    detail: Option<Read<Detail>>,
+    params: Params,
+    tables: &[i32],
+) -> crate::source::Result<Image<T>> {
+    let [w, h] = ctx.extent;
+    let count = if params.size[2] == ResponseMode::LinearDetail as u32 {
+        1
+    } else {
+        6
+    };
+    if w == 0 || h == 0 || tables.len() != count * LUT_LEN {
         return Err("invalid signed response geometry or tables".into());
     }
-    if [w.div_ceil(8), h.div_ceil(8)]
+    if shader::Main::groups([w, h])
         .iter()
-        .any(|&groups| groups > gpu.limits().max_compute_workgroups_per_dimension)
+        .any(|&groups| groups > ctx.gpu.limits().max_compute_workgroups_per_dimension)
     {
         return Err("signed response exceeds GPU dispatch limits".into());
     }
-    if source.size() != pixels * 12
-        || (mode != ResponseMode::LinearPhotographic && detail.size() != pixels * 4)
-    {
-        return Err("signed response requires matching packed RGB and mono planes".into());
+    let mut output = ctx.output(output)?;
+    shader::Main {
+        params: &ctx.upload_uniform(uploads.params, &params)?,
+        source: source.binding(),
+        // Linear input already includes detail. The shader still requires a bound buffer.
+        detail: detail.map_or_else(|| source.binding(), |p| p.binding()),
+        tables: &ctx.upload_declared(uploads.table, tables)?,
+        output_rgb: output.binding(),
     }
-    let params = Params {
-        size: [w, h, mode as u32, 0],
-        matrix: std::array::from_fn(|r| {
-            std::array::from_fn(|c| if c < 3 { saturation[r * 3 + c] } else { 0 })
-        }),
-        detail: [detail_q14, guard_white.to_bits() as i32, 0, 0],
-    };
-    let mut output = gpu.storage("Signed response RGB", pixels * 12)?;
-    let uniform = gpu.uniform(&params)?;
-    let tables = gpu.upload("Signed response tables", tables)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::SignedPhotographic,
-        &mut [
-            (0, Read(&uniform)),
-            (1, Read(source)),
-            (2, Read(detail)),
-            (4, Read(&tables)),
-            (5, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+    .dispatch(ctx);
     Ok(output)
 }
 
@@ -620,16 +748,16 @@ fn signed_response_keeps_srgb16_output_for_signed_root_pixels() {
         crate::color_space::TransferFunction::Power(461. / 256.),
     )
     .unwrap();
-    let output = apply(
-        &gpu,
-        &source,
-        &detail,
+    let output = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "SignedPhotographic",
+        &Photographic::new(Arc::new(prepared.clone()), 0.).unwrap(),
         [64, 8],
-        &prepared,
+        &[&source, &detail],
         &mut Profile::default(),
     )
     .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let transform =
         crate::color_space::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::ProPhotoRgb);
     let codes = bytemuck::cast_slice::<u8, f32>(&bytes)
@@ -675,16 +803,16 @@ fn linear_detail_preserves_signed_codes_and_headroom_without_photographic_tone()
         .unwrap();
     let detail = gpu.upload("Signed spatial detail", &[0_f32, 32.]).unwrap();
     let prepared = prepare_linear_detail(0.).unwrap();
-    let output = apply_linear_detail(
-        &gpu,
-        &source,
-        &detail,
-        [2, 1],
+    let output = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "SignedLinearDetail",
         &prepared,
+        [2, 1],
+        &[&source, &detail],
         &mut Profile::default(),
     )
     .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     let expected: Vec<f32> = [4096_i32, 0, -4096, 8224, 4128, 32]
         .map(|root| {
@@ -735,27 +863,27 @@ fn pointwise_profile_response_matches_gpu_without_spatial_detail() {
         .collect();
     let source = gpu.upload("Profile root samples", &source).unwrap();
     let detail = gpu.upload("No spatial detail", &[0_f32; 3]).unwrap();
-    let output = apply(
-        &gpu,
-        &source,
-        &detail,
+    let output = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "SignedPhotographic",
+        &Photographic::new(Arc::new(prepared.clone()), 0.).unwrap(),
         [3, 1],
-        &prepared,
+        &[&source, &detail],
         &mut Profile::default(),
     )
     .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-    let technical = apply_linear_detail(
-        &gpu,
-        &source,
-        &detail,
-        [3, 1],
+    let technical = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "SignedLinearDetail",
         &prepare_linear_detail(0.).unwrap(),
+        [3, 1],
+        &[&source, &detail],
         &mut Profile::default(),
     )
     .unwrap();
-    let technical = gpu.readback(&technical).unwrap();
+    let technical = gpu.readback(technical.buffer()).unwrap();
     // The profile consumes the actual technical GPU output. It must not repeat
     // the root expansion and its quantization before applying channel tone.
     let expected: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&technical)

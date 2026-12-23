@@ -28,13 +28,13 @@
   ],
   "groups" : [
     {
-      "name" : "Layered X",
+      "name" : "Layered italic f",
       "specular" : false,
       "translucency" : { "enabled" : false, "value" : 0 },
       "shadow" : { "kind" : "neutral", "opacity" : 0 },
       "layers" : [
         {
-          "name" : "Layered X",
+          "name" : "Layered italic f",
           "image-name-specializations" : [
             { "value" : "foreground.svg" },
             { "appearance" : "dark", "value" : "foreground-dark.svg" }

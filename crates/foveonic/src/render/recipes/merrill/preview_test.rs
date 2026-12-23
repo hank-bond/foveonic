@@ -3,6 +3,7 @@
 use super::super::super::BuiltRecipe;
 use super::*;
 use crate::color_space::ColorSpace;
+use crate::graph::contract::SensorLayers;
 
 /// An image frame around the photograph that `encoding` describes.
 const FRAME: [u32; 4] = [48, 32, 4880, 3232];
@@ -25,9 +26,10 @@ fn framed(grid: &Grid) -> BuiltRecipe {
     let mut graph = Graph::default();
     let rgb = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: crate::graph::DataType::LinearRgb(ColorSpace::Srgb),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -41,10 +43,7 @@ fn framed(grid: &Grid) -> BuiltRecipe {
         rgb_bounds: grid.encode.crop,
     };
     recipe.cut(grid.frame_cells.unwrap()).unwrap();
-    let resize = grid.resize();
-    recipe
-        .resize(resize.output, resize.window, ColorSpace::Srgb)
-        .unwrap();
+
     recipe
 }
 
@@ -57,21 +56,10 @@ fn a_reduced_photograph_is_its_whole_cells_and_is_never_resampled() {
             // Start the photograph inside a cell on both axes.
             native.crop[0] += 1;
             native.crop[1] += 3;
-            let grid = Grid::new(native, None, scale)
-                .unwrap()
-                .with_image_frame(FRAME);
+            let grid = Grid::new(native, scale).unwrap().with_image_frame(FRAME);
             let recipe = framed(&grid);
-            assert!(
-                !recipe
-                    .graph
-                    .nodes
-                    .iter()
-                    .any(|node| matches!(node.operation, Operation::ResampleRgb { .. })),
-                "nothing resamples the cells"
-            );
             // The window keeps only cells that lie wholly inside the photograph.
             let window = scale.snap(native.crop);
-            assert_eq!(grid.window, window);
             let [left, top, right, bottom] = recipe.params.crop;
             let cells = [right - left, bottom - top];
             assert_eq!(
@@ -125,7 +113,7 @@ fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
         mapping: [[0.; 4]; 2],
     };
     for divisor in [2, 4, 8] {
-        let grid = Grid::new(native, None, Scale::new(divisor).unwrap()).unwrap();
+        let grid = Grid::new(native, Scale::new(divisor).unwrap()).unwrap();
         let pooled = pool::apply(
             &gpu.test_context(),
             &input,
@@ -166,22 +154,27 @@ fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
 #[test]
 fn recovery_and_speckle_share_one_sensor_reduction_per_grid() {
     let mut graph = Graph::default();
-    let source = graph.add(Operation::Source, &[]).unwrap();
-    let draft = Grid::new(encoding(0), None, Scale::new(4).unwrap()).unwrap();
-    let thumb = Grid::new(encoding(0), None, Scale::new(8).unwrap()).unwrap();
-    let pooled = draft.append(&mut graph, source).unwrap();
-    assert_eq!(draft.append(&mut graph, source).unwrap(), pooled);
+    let source = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
+    let draft = Grid::new(encoding(0), Scale::new(4).unwrap()).unwrap();
+    let thumb = Grid::new(encoding(0), Scale::new(8).unwrap()).unwrap();
+    let source = graph.output_id(source, SensorLayers).unwrap();
+    let reduce =
+        |graph: &mut Graph, grid: &Grid| grid.append(graph, source, SensorLayers).unwrap().index();
+    let pooled = reduce(&mut graph, &draft);
+    assert_eq!(reduce(&mut graph, &draft), pooled);
     assert_eq!(graph.nodes.len(), 2);
-    let smaller = thumb.append(&mut graph, source).unwrap();
+    let smaller = reduce(&mut graph, &thumb);
     assert_ne!(smaller, pooled);
     assert_eq!(graph.sensor_data_outputs, [pooled, smaller]);
 }
 
 #[test]
-fn half_grid_preserves_crop_orientation_and_explicit_output_size() {
+fn half_grid_preserves_crop_and_orientation() {
     for rotation in [0, 90, 180, 270] {
         let native = encoding(rotation);
-        let grid = Grid::new(native, None, crate::render::Scale::new(2).unwrap()).unwrap();
+        let grid = Grid::new(native, crate::render::Scale::new(2).unwrap()).unwrap();
         assert_eq!(grid.grid.logical, [2464, 1632]);
         assert_eq!(grid.reduction.output_extent(), grid.grid.extent);
         assert_eq!(
@@ -193,22 +186,15 @@ fn half_grid_preserves_crop_orientation_and_explicit_output_size() {
             grid.encode.output[..2],
             native.output[..2].iter().map(|v| v / 2).collect::<Vec<_>>()
         );
-        let sized = Grid::new(
-            native,
-            Some([1200, 800]),
-            crate::render::Scale::new(2).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(sized.encode.output[..2], [1200, 800]);
     }
     let mut odd = encoding(0);
     odd.crop[0] += 1;
-    assert!(Grid::new(odd, None, crate::render::Scale::new(2).unwrap()).is_ok());
+    assert!(Grid::new(odd, crate::render::Scale::new(2).unwrap()).is_ok());
     let mut misaligned = encoding(0);
     misaligned.source[0] -= 1;
-    assert!(Grid::new(misaligned, None, crate::render::Scale::new(2).unwrap()).is_ok());
+    assert!(Grid::new(misaligned, crate::render::Scale::new(2).unwrap()).is_ok());
     misaligned.source[0] -= 1;
-    assert!(Grid::new(misaligned, None, crate::render::Scale::new(2).unwrap()).is_ok());
+    assert!(Grid::new(misaligned, crate::render::Scale::new(2).unwrap()).is_ok());
 }
 
 #[test]
@@ -222,10 +208,10 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
         let window = scale.snap(native.crop);
         if window[0] >= window[2] || window[1] >= window[3] {
             // No whole cell lies inside the photograph.
-            assert!(Grid::new(native, None, scale).is_err());
+            assert!(Grid::new(native, scale).is_err());
             continue;
         }
-        let grid = Grid::new(native, None, scale).unwrap();
+        let grid = Grid::new(native, scale).unwrap();
         assert_eq!(grid.grid.logical, scale.extent([4927, 3264]));
         assert!(grid.grid.extent.into_iter().all(|v| v.is_multiple_of(8)));
         assert_eq!(
@@ -235,7 +221,7 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
                 (window[3] - window[1]) / divisor
             ]
         );
-        assert_eq!(grid.reduction.working_scale(), Some(scale));
+        assert_eq!(grid.reduction.working_scale(), scale);
         for reduction in [0.375, 0.5, 0.625, 0.75, 0.875, 1.] {
             let mut params = crate::noise::Parameters::zeroed();
             params.source = [grid.grid.native[0], grid.grid.native[1], 4, 4];
@@ -246,7 +232,7 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
             params.column[2] = 40.;
             params.model = [[2.; 4], [3.; 4], [4.; 4]];
             params.mono = [2., 3., 4., 0.];
-            params.filter = [2., 3., 4., 0.9];
+            params.filtering = [2., 3., 4., 0.9];
             params.edge = [2., 3., 4., 100.];
             params.reduction[0] = reduction;
             let working = grid.noise(params).unwrap();
@@ -258,11 +244,15 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
                 assert_eq!(actual, native.map(|v| v * (std * std)));
             }
             assert_eq!(working.mono, [2. * std, 3. * std, 4. * std, 0.]);
-            assert_eq!(working.filter[..3], params.filter[..3]);
-            assert_eq!(working.filter[3], params.filter[3].powf(divisor as f32));
+            assert_eq!(working.filtering[..3], params.filtering[..3]);
+            assert_eq!(
+                working.filtering[3],
+                params.filtering[3].powf(divisor as f32)
+            );
             if divisor <= 64 {
                 assert!(
-                    (working.filter[3].powf(1. / divisor as f32) - params.filter[3]).abs() < 1e-6
+                    (working.filtering[3].powf(1. / divisor as f32) - params.filtering[3]).abs()
+                        < 1e-6
                 );
             }
             assert_eq!(
@@ -473,9 +463,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
             .unwrap();
             let recipe = match recipe {
                 crate::render::recipes::merrill::technical::Prepared::Requested(recipe)
-                | crate::render::recipes::merrill::technical::Prepared::Linear(recipe, _, _) => {
-                    recipe
-                }
+                | crate::render::recipes::merrill::technical::Prepared::Linear(recipe, _) => recipe,
             };
             let nodes: Vec<_> = recipe
                 .graph
@@ -494,7 +482,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
             assert_eq!(
                 matches!(
                     recipe.graph.nodes[before].operation,
-                    Operation::ReduceLayers { .. }
+                    Operation::ReduceLayers(_)
                 ),
                 divisor > 1
             );
@@ -564,14 +552,10 @@ fn speckle_inputs_share_the_requested_working_grid() {
                 let output = &recipe.graph.outputs[input];
                 assert_eq!(output.data, data);
                 match &recipe.graph.nodes[output.producer].operation {
-                    Operation::ReduceLayers {
-                        prepared: reduced, ..
-                    } => {
+                    Operation::ReduceLayers(pool) => {
+                        let reduced = pool.grid();
                         assert!(divisor > 1);
-                        assert_eq!(
-                            reduced.working_scale(),
-                            Some(settings.parameters.working_scale)
-                        );
+                        assert_eq!(reduced.working_scale(), settings.parameters.working_scale);
                         assert_eq!(reduced.output_extent(), prepared.params.source[..2]);
                     }
                     Operation::Highlights(highlights) => {
@@ -956,9 +940,9 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
     // The photograph starts half a cell into Thumb's grid.
     native.crop[1] += 4;
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
-        let grid = Grid::new(native, None, quality).unwrap();
+        let grid = Grid::new(native, quality).unwrap();
         let divisor = quality.divisor();
-        assert_eq!(grid.reduction.working_scale(), Some(quality));
+        assert_eq!(grid.reduction.working_scale(), quality);
         assert_eq!(grid.reduction.output_extent(), grid.grid.extent);
         // Its whole cells are shown, turned as the camera was held.
         let window = quality.snap(native.crop);
@@ -970,19 +954,26 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
             ]
         );
         let mut graph = crate::graph::Graph::default();
-        let source = graph.add(crate::graph::Operation::Source, &[]).unwrap();
+        let source = graph
+            .add(crate::graph::boundary::Source.into(), &[])
+            .unwrap();
         // Reducing original codes must not relabel them as calibrated layers.
         let layers = graph
             .add(
-                crate::graph::Operation::ImageAlias {
+                crate::graph::boundary::ImageAlias {
                     dehaze_basis: None,
                     data: crate::graph::DataType::SensorLayers,
                     output: "test.source",
-                },
+                }
+                .into(),
                 &[source],
             )
             .unwrap();
-        let reduced = grid.append(&mut graph, layers).unwrap();
+        let layers = graph.output_id(layers, SensorLayers).unwrap();
+        let reduced = grid
+            .append(&mut graph, layers, SensorLayers)
+            .unwrap()
+            .index();
         assert_eq!(
             graph.outputs[reduced].data,
             crate::graph::DataType::SensorLayers
@@ -990,11 +981,12 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
         assert!(
             graph
                 .add(
-                    crate::graph::Operation::ImageAlias {
+                    crate::graph::boundary::ImageAlias {
                         dehaze_basis: None,
                         data: crate::graph::DataType::CalibratedLayers,
                         output: "test.calibrated",
-                    },
+                    }
+                    .into(),
                     &[reduced]
                 )
                 .is_err(),
@@ -1059,12 +1051,10 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
                 for index in [0, 1, 3, 4] {
                     let output = &recipe.graph.outputs[node.inputs[index]];
                     match &recipe.graph.nodes[output.producer].operation {
-                        Operation::ReduceLayers { prepared, .. } => {
+                        Operation::ReduceLayers(pool) => {
+                            let prepared = pool.grid();
                             assert!(divisor > 1);
-                            assert_eq!(
-                                prepared.working_scale(),
-                                Some(settings.parameters.working_scale)
-                            );
+                            assert_eq!(prepared.working_scale(), settings.parameters.working_scale);
                             assert_eq!(prepared.output_extent(), p.params.size[..2]);
                             assert!(matches!(prepared.signal(), pool::Signal::Rgb));
                         }
@@ -1117,7 +1107,7 @@ fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
 #[test]
 fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     // Eightfold cells with a sixteen-cell halo. The frame's edges fall inside cells.
-    let grid = Grid::new(encoding(0), None, Scale::new(8).unwrap())
+    let grid = Grid::new(encoding(0), Scale::new(8).unwrap())
         .unwrap()
         .with_image_frame([20, 10, 4900, 3250]);
     assert_eq!(grid.frame_cells, Some([16 + 3, 16 + 2, 16 + 612, 16 + 406]));
@@ -1133,9 +1123,62 @@ fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     assert_eq!(recipe.params.output[..2], [588, 392]);
 
     // At a very coarse scale the frame's first whole cell lies inside the photograph's.
-    let coarse = Grid::new(encoding(0), None, Scale::new(128).unwrap())
+    let coarse = Grid::new(encoding(0), Scale::new(128).unwrap())
         .unwrap()
         .with_image_frame([20, 10, 4900, 3250]);
     assert_eq!(coarse.frame_cells.unwrap()[..2], coarse.encode.crop[..2]);
     assert_eq!(framed(&coarse).params.crop[..2], [0, 0]);
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn row_table_after_a_patch_matches_a_fresh_whole_render() {
+    use crate::{
+        inspection::Content,
+        profile::Profile,
+        render::{Engine, MerrillBandingMethod, NativePhoto, Settings},
+        source::Source,
+    };
+    use std::sync::Arc;
+
+    let engine = Engine::test_executor();
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
+    let height = source.metadata.height();
+    let mut session = NativePhoto::new(source.clone());
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.reconstruction = Some(Default::default());
+    settings.row_correction = true;
+    settings.merrill_banding.enabled = true;
+    settings.merrill_banding.method = MerrillBandingMethod::Reference;
+    let render = |photo: &mut NativePhoto, settings: &Settings, names: &[&str]| {
+        let outputs = engine
+            .render_native_photo(photo, settings, names, || false, &mut Profile::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(outputs.len(), names.len());
+        outputs.into_iter().map(|a| a.content).collect::<Vec<_>>()
+    };
+    let table = |mut outputs: Vec<Content>| {
+        let Some(Content::Table { columns, values }) = outputs.pop() else {
+            panic!("expected row table");
+        };
+        assert_eq!(columns, 4);
+        assert_eq!(values.len(), height * columns);
+        values.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+
+    settings.parameters.preview_region = Some([600, 800, 1100, 1300]);
+    let patch = render(&mut session, &settings, &["final"]);
+    assert!(matches!(patch.as_slice(), [Content::Patch(_)]));
+    let rows = render(&mut session, &settings, &["banding.rows"]);
+    let joint = render(&mut session, &settings, &["final", "banding.rows"]);
+    assert!(joint[0].shown().is_some());
+
+    settings.parameters.preview_region = None;
+    let whole = render(&mut NativePhoto::new(source), &settings, &["banding.rows"]);
+    let whole = table(whole);
+    assert!(whole.iter().any(|&value| value != 0));
+    assert_eq!(table(rows), whole);
+    assert_eq!(table(joint), whole);
 }

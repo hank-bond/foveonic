@@ -17,6 +17,7 @@ Read [`src/AGENTS.md`](./src/AGENTS.md) before implementation.
 
 ### Source files
 
-- **[build.rs](./build.rs)** Records the source identity needed to interpret support reports from released builds.
+- **[bindings.rs](./bindings.rs)** Discovers compute entries in each assembled shader and generates scoped kernel handles and checked calls.
+- **[build.rs](./build.rs)** Generates checked GPU calls and records the source identity for support reports.
 
 <!-- INDEX:END -->

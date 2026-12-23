@@ -5,21 +5,19 @@ kind: reference
 
 # Open questions
 
-The [render scheduler plan](../../plans/render-scheduler.md) owns progress. Earlier evidence is in the [render runtime plan](../../plans/archived/render-runtime.md). This page holds the unresolved choices. Close a question by updating its owning contract and vocabulary rather than retaining conflicting answers here.
+The [roadmap](../../plans/roadmap.md) directs current work. The [scheduler](../../plans/archived/render-scheduler.md) and [runtime](../../plans/archived/render-runtime.md) plans record earlier evidence. This page holds the unresolved choices. Close a question by updating its owning contract and vocabulary rather than retaining conflicting answers here.
 
-## Current review: source acquisition
+## Current review
 
-Request coordination and result handling now run on a dedicated coordinator thread. The runtime handles typed commands, worker results and bounded UI delivery independently of UI paints. Validation is recorded in the [render runtime plan](../../plans/archived/render-runtime.md#off-ui-ownership-proposal).
+The [ownership proposal](./boundaries.md) and [refactor sequence](../../plans/refactor.md) identify the next decisions.
 
-Requested source acquisition now uses a separate I/O thread, the existing disk cache and CPU decoding pool, and one bounded decoded-source handoff. A renderer job defers when input is missing, and coordination publishes per-photo readiness. Presentation/session reuse remains ahead of acquisition. The [render runtime plan](../../plans/archived/render-runtime.md#alignment-for-every-slice) records its validation. Subsequent source questions concern optional idle acquisition and cancellation of an already-running read, rather than creating another cache owner.
+- Which non-default request parameters reach the loaded editing store? Which fields must each writer preserve when a photo leaves Auto?
+- [Demand reconciliation](./design.md#demand-and-delivery) belongs where changed requests can be reconciled once. Which decisions require view context and which are common to core callers? Review before V2.
+- Does the existing shared patch planner leave duplicated decisions after lens placement and background completion are accounted for?
+- Which family-specific inputs are still needed after RGB handover? Can a request for Dehaze analysis use the same graph without changing its effective inputs?
 
-## Subsequent decisions
+## Later evidence
 
-- **Requested state:** which existing state becomes authoritative for per-photo edits, and what immutable input does the render runtime need? Avoid rebuilding the whole editor state to move scheduling off the UI.
-- **Communication fit:** Crossbeam selection services incoming commands while bounded image delivery is full. The UI command queue uses nonblocking publication with coordinator-side replacement before plan publication. Measure backlog under sustained editing before considering another transport. Independent broadcast/watch consumers would require a library with explicit state/event and lag semantics.
-- **Execution control and resource ownership:** decided. The [Scheduler](../specs/render-scheduling.md) owns the queue, priority, working set, admission and ticks. Its implementation follows the [scheduler plan](../../plans/render-scheduler.md).
-- **Workflow evidence:** what representative collection and interactions define time to cull and edit 100 photos? Existing scenarios cover up to eight at once. A collection journey should advance through editing groups, not enlarge the editing limit.
-
-Loupe, focus/eye analysis and other culling UX remain future consumers of the runtime. Their concrete algorithms and interactions are outside this migration.
-
-Running several photographs together is part of the [Scheduler](../specs/render-scheduling.md) and no longer a separate investigation.
+- The [session contract](../specs/session-history.md) settles history scope. Review the [event stream proposal](../../plans/app-event-stream.md) when undo is scheduled. Check whether tests need ordering across observations before adding a transport.
+- Decide how to measure the time to cull a collection larger than the editing selection. Include burst navigation and choosing keepers without increasing the number of simultaneous editing targets.
+- Revisit idle acquisition, broader cache reuse and GPU submission policy only against measured workflow costs. The [scheduler](../specs/render-scheduling.md) owns execution order and admission.

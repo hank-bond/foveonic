@@ -3,15 +3,11 @@
 use super::Engine;
 use crate::{
     nodes::{
-        color::{log_reconstruction, weighted_white_balance},
-        finish::{code_crop, code_response, signed_response},
-        sensor::{
-            calibration, camera_repair, chroma_clusters, chroma_repair, column_gain,
-            defect_set::DefectSet, fppd, highlight, hlp_calibration, luma_cluster,
-            ordered_blue_repair, phase_gain,
-        },
+        color::weighted_white_balance,
+        finish::signed_response,
+        sensor::{camera_repair, defect_set::DefectSet, fppd, highlight, ordered_blue_repair},
     },
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{Key, NodeParameters, RetainedBytes, Shared},
     source::{Metadata, Result},
 };
 use std::sync::{Arc, Weak};
@@ -44,39 +40,14 @@ impl<T: Preparation> Preparation for Option<T> {
         }
     }
 }
-impl Preparation for code_response::Prepared {
+impl<T: NodeParameters + Send + Sync + 'static> Preparation for T {
     fn account(&self, retained: &mut RetainedBytes) {
-        code_response::Prepared::account(self, retained);
+        self.visit(retained);
     }
 }
-impl<T: bytemuck::Pod + Send + Sync + 'static> Preparation for Shared<T> {
-    fn account(&self, retained: &mut RetainedBytes) {
-        Shared::account(self, retained);
-    }
-}
-impl Preparation for ordered_blue_repair::Prepared {
+impl<const STAGE: u32> Preparation for ordered_blue_repair::Prepared<STAGE> {
     fn account(&self, retained: &mut RetainedBytes) {
         ordered_blue_repair::Prepared::account(self, retained);
-    }
-}
-impl Preparation for chroma_repair::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        chroma_repair::Prepared::account(self, retained);
-    }
-}
-impl Preparation for chroma_clusters::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        chroma_clusters::Prepared::account(self, retained);
-    }
-}
-impl Preparation for luma_cluster::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        luma_cluster::Prepared::account(self, retained);
-    }
-}
-impl Preparation for hlp_calibration::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        hlp_calibration::Prepared::account(self, retained);
     }
 }
 impl Preparation for signed_response::Prepared {
@@ -84,43 +55,13 @@ impl Preparation for signed_response::Prepared {
         signed_response::Prepared::account(self, retained);
     }
 }
-impl Preparation for log_reconstruction::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        log_reconstruction::Prepared::account(self, retained);
-    }
-}
 impl Preparation for weighted_white_balance::Prepared {}
-impl Preparation for column_gain::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        column_gain::Prepared::account(self, retained);
-    }
-}
-impl Preparation for phase_gain::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        phase_gain::Prepared::account(self, retained);
-    }
-}
-impl Preparation for camera_repair::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        camera_repair::Prepared::account(self, retained);
-    }
-}
-impl Preparation for calibration::Calibration {
-    fn account(&self, retained: &mut RetainedBytes) {
-        self.grid_values.account(retained);
-    }
-}
-impl Preparation for code_crop::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        code_crop::Prepared::account(self, retained);
-    }
-}
 impl Preparation for DefectSet {
     fn account(&self, retained: &mut RetainedBytes) {
         DefectSet::account(self, retained);
     }
 }
-impl Preparation for fppd::Prepared {
+impl<const MONO: bool> Preparation for fppd::Prepared<MONO> {
     fn account(&self, retained: &mut RetainedBytes) {
         fppd::Prepared::account(self, retained);
     }
@@ -137,9 +78,7 @@ impl Stored {
             prepared,
             account: |prepared, retained| {
                 let prepared = prepared.clone().downcast::<T>().expect("stored type");
-                if retained.owner(prepared.clone(), std::mem::size_of::<T>()) {
-                    prepared.account(retained);
-                }
+                retained.account_owner(&prepared, Preparation::account);
             },
         }
     }
@@ -378,19 +317,6 @@ impl Engine {
             Ok(highlight::clipping(metadata, grid)?.into())
         })?;
         Ok((*flags).clone())
-    }
-
-    pub(crate) fn materialize_highlights(
-        &self,
-        metadata: &Arc<Metadata>,
-        description: &highlight::Prepared,
-    ) -> Result<Arc<highlight::Prepared>> {
-        let flags = self.clipping_flags(metadata, description.grid)?;
-        Ok(Arc::new(highlight::materialize(
-            metadata,
-            description,
-            Some(flags),
-        )?))
     }
 }
 

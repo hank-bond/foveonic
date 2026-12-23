@@ -2,19 +2,24 @@
 
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, In, InitialContents::Zeroed, Linear, Out, PreparedNode, Run,
+            ShadowColorGuide, Slot, UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
+    recipe::{NodeParameters, ParameterVisitor},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::shadow_neutralize);
+}
 
 const NATIVE_RADIUS: u32 = 8;
-const IMAGE_WORKGROUP: u32 = 8;
-const RGB_COMPONENTS: u64 = 3;
-const GUIDE_COMPONENTS: u64 = 4;
-const COMPONENT_BYTES: u64 = std::mem::size_of::<f32>() as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -58,154 +63,191 @@ impl Controls {
         }
         Ok(())
     }
-}
-/// The guide's bilateral radius at a working scale.
-fn guide_radius_at(scale: f32) -> u32 {
-    (NATIVE_RADIUS as f32 * scale)
-        .ceil()
-        .clamp(1., NATIVE_RADIUS as f32) as u32
+
+    pub(crate) fn prepare(self, space: ColorSpace, scale: f32) -> Option<Prepared> {
+        if self.is_neutral() {
+            return None;
+        }
+        let radius = (NATIVE_RADIUS as f32 * scale)
+            .ceil()
+            .clamp(1., NATIVE_RADIUS as f32) as u32;
+        Some(Prepared {
+            guide: Guide {
+                space,
+                radius,
+                to_srgb: TiffColorSpace::Srgb.transform(space),
+            },
+            selectivity: [
+                self.strength,
+                self.shadow_ev.exp2(),
+                self.color_tolerance,
+                self.hue_width.to_radians().tan(),
+            ],
+            from_srgb: TiffColorSpace::from(space).transform(ColorSpace::Srgb),
+        })
+    }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
-    extent: [u32; 2],
-    guide_radius: u32,
-    filter_axis: u32,
-    strength: f32,
-    shadow_limit: f32,
-    color_tolerance: f32,
-    hue_tangent: f32,
+struct Params {
+    geometry: [u32; 4],
+    selectivity: [f32; 4],
     to_srgb: [[f32; 4]; 3],
     from_srgb: [[f32; 4]; 3],
 }
-impl Params {
-    pub(crate) fn new(controls: Controls, space: ColorSpace, scale: f32) -> Self {
-        Self {
-            extent: [0; 2],
-            guide_radius: guide_radius_at(scale),
-            filter_axis: 0,
-            strength: controls.strength,
-            shadow_limit: controls.shadow_ev.exp2(),
-            color_tolerance: controls.color_tolerance,
-            hue_tangent: controls.hue_width.to_radians().tan(),
-            to_srgb: TiffColorSpace::Srgb.transform(space),
-            from_srgb: TiffColorSpace::from(space).transform(ColorSpace::Srgb),
-        }
-    }
-    pub(crate) fn key(self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self)
-    }
-    /// The guide's bilateral radius, horizontal then vertical.
-    pub(crate) fn guide_radius(self) -> u32 {
-        self.guide_radius
-    }
-    pub(crate) fn guide_key(self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.guide_radius).with(&self.to_srgb)
-    }
-}
-fn dispatch_pass(
-    gpu: &Context,
-    kernel: Kernel,
-    input: &ReadGuard,
-    aux: Option<&ReadGuard>,
-    params: Params,
-    channels: u64,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let mut output = gpu.storage(
-        "Shadow neutrality",
-        u64::from(params.extent[0]) * u64::from(params.extent[1]) * channels * COMPONENT_BYTES,
-    )?;
-    let uniform = gpu.uniform(&params)?;
-    let mut bindings = vec![
-        (0, Read(input)),
-        (1, Read(&uniform)),
-        (2, Write(output.write())),
-    ];
-    if let Some(aux) = aux {
-        bindings.push((3, Read(aux)));
-    }
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        kernel,
-        &mut bindings,
-        params.extent.map(|length| length.div_ceil(IMAGE_WORKGROUP)),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
-pub(crate) fn prepare_guide(
-    gpu: &Context,
-    input: &ReadGuard,
-    mut params: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    if input.size()
-        != u64::from(extent[0]) * u64::from(extent[1]) * RGB_COMPONENTS * COMPONENT_BYTES
-    {
-        return Err("Neutralize shadows requires linear RGB".into());
-    }
-    params.extent = extent;
-    let guide = dispatch_pass(
-        gpu,
-        Kernel::ShadowNeutralAnalyze,
-        input,
-        None,
-        params,
-        GUIDE_COMPONENTS,
-        profile,
-    )?;
-    let horizontal = dispatch_pass(
-        gpu,
-        Kernel::ShadowNeutralFilter,
-        &guide,
-        Some(&guide),
-        params,
-        GUIDE_COMPONENTS,
-        profile,
-    )?;
-    params.filter_axis = 1;
-    dispatch_pass(
-        gpu,
-        Kernel::ShadowNeutralFilter,
-        &horizontal,
-        Some(&guide),
-        params,
-        GUIDE_COMPONENTS,
-        profile,
-    )
+
+#[derive(Clone, Copy)]
+pub(crate) struct Guide {
+    space: ColorSpace,
+    radius: u32,
+    to_srgb: [[f32; 4]; 3],
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    regional: &ReadGuard,
-    mut params: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    if params.strength == 0. {
-        return Ok(input.clone());
+impl NodeParameters for Guide {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&self.radius);
+        visitor.scalar(&self.to_srgb);
     }
-    let pixels = u64::from(extent[0]) * u64::from(extent[1]);
-    if input.size() != pixels * RGB_COMPONENTS * COMPONENT_BYTES
-        || regional.size() != pixels * GUIDE_COMPONENTS * COMPONENT_BYTES
-    {
-        return Err("Neutralize shadows image and guide geometry mismatch".into());
+}
+
+pub(crate) struct GuidePorts {
+    guide: Slot<Self, [f32; 4]>,
+    horizontal: Slot<Self, [f32; 4]>,
+    first: UniformSlot<Self, Params>,
+    second: UniformSlot<Self, Params>,
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, ShadowColorGuide>,
+}
+
+impl PreparedNode for Guide {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "prepare regional shadow color"
     }
-    params.extent = extent;
-    dispatch_pass(
-        gpu,
-        Kernel::ShadowNeutralApply,
-        input,
-        Some(regional),
-        params,
-        RGB_COMPONENTS,
-        profile,
-    )
+    type Ports = GuidePorts;
+    type Output = Image<ShadowColorGuide>;
+
+    fn describe_ports(&self, b: &mut Builder<GuidePorts>) -> GuidePorts {
+        GuidePorts {
+            guide: b.plane("Shadow color", Zeroed, Inherited),
+            horizontal: b.plane("Horizontal shadow color", Zeroed, Inherited),
+            first: b.uniform(),
+            second: b.uniform(),
+            input: b.input(
+                Linear(self.space),
+                SupportRule::Halo {
+                    radius: self.radius,
+                    alignment: 1,
+                },
+                Window::Whole,
+            ),
+            output: b.output("shadow-neutralize.guide", ShadowColorGuide, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<GuidePorts>, ports: GuidePorts) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let [w, h] = ctx.extent;
+        let params = |axis| Params {
+            geometry: [w, h, self.radius, axis],
+            selectivity: [0.; 4],
+            to_srgb: self.to_srgb,
+            from_srgb: [[0.; 4]; 3],
+        };
+        let first = ctx.upload_uniform(ports.first, &params(0))?;
+        let mut guide = ctx.acquire(ports.guide)?.flatten();
+        shader::Analyze {
+            input_pixels: input.binding(),
+            p: &first,
+            output_pixels: guide.write(),
+        }
+        .dispatch(ctx);
+        let mut horizontal = ctx.acquire(ports.horizontal)?.flatten();
+        shader::RegionalFilter {
+            input_pixels: guide.read(),
+            p: &first,
+            output_pixels: horizontal.write(),
+            guide_pixels: guide.read(),
+        }
+        .dispatch(ctx);
+        let mut output = ctx.output(ports.output)?;
+        shader::RegionalFilter {
+            input_pixels: horizontal.read(),
+            p: &ctx.upload_uniform(ports.second, &params(1))?,
+            output_pixels: output.binding(),
+            guide_pixels: guide.read(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
+}
+
+pub(crate) struct Prepared {
+    guide: Guide,
+    selectivity: [f32; 4],
+    from_srgb: [[f32; 4]; 3],
+}
+
+impl Prepared {
+    pub(crate) fn guide(&self) -> Guide {
+        self.guide
+    }
+
+    fn params(&self, [w, h]: [u32; 2]) -> Params {
+        Params {
+            geometry: [w, h, self.guide.radius, 0],
+            selectivity: self.selectivity,
+            to_srgb: self.guide.to_srgb,
+            from_srgb: self.from_srgb,
+        }
+    }
+}
+
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&self.params([0; 2]));
+    }
+}
+
+pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    pub rgb: In<Self, Linear>,
+    pub guide: In<Self, ShadowColorGuide>,
+    pub output: Out<Self, Linear>,
+}
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "neutralize green and magenta shadows"
+    }
+    type Ports = Ports;
+    type Output = Image<Linear>;
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let rgb = Linear(self.guide.space);
+        Ports {
+            params: b.uniform(),
+            rgb: b.input(rgb, SupportRule::Pointwise, Window::Whole),
+            guide: b.input(ShadowColorGuide, SupportRule::Pointwise, Window::Whole),
+            output: b.output("shadow-neutralize.rgb", rgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.rgb);
+        let guide = ctx.read(ports.guide);
+        let mut output = ctx.output(ports.output)?;
+        shader::Neutralize {
+            input_pixels: input.binding(),
+            p: &ctx.upload_uniform(ports.params, &self.params(ctx.extent))?,
+            output_pixels: output.binding(),
+            guide_pixels: guide.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

@@ -4,13 +4,17 @@ summary: "Track C of the coherence cleanup: one core export path for the app and
 
 # One export path
 
-Implements track C of the [coherence cleanup](./coherence-cleanup.md#scope-and-order-owner-2026-12-05), [render scheduler](./render-scheduler.md) step 10 and the "smaller command-line copies" and "command line offers the engine's controls" items. Requirements: [output strategies](../docs/specs/output-strategies.md), [import workflow](../docs/specs/import-workflow.md), [render scheduling](../docs/specs/render-scheduling.md) and [application workflows](../docs/specs/application-workflows.md). Preview and convert from Finder follows later and calls the same core functions.
+**Next** — The export and controls changes landed. For the approved [Quattro follow-up](#decisions-for-the-owner-to-check), cover the four behaviours listed there with tests before removing the separate list of accepted settings.
+
+**Review goal** — The camera validation path enforces the supported fields while preserving the agreed rendering and legacy recipe behaviour. Review duplicated value ranges separately.
+
+Implements track C of the [coherence cleanup](./coherence-cleanup.md#tracks), [render scheduler](./archived/render-scheduler.md) step 10 and the "smaller command-line copies" and "command line offers the engine's controls" items. Requirements: [output strategies](../docs/specs/output-strategies.md), [import workflow](../docs/specs/import-workflow.md), [render scheduling](../docs/specs/render-scheduling.md) and [application workflows](../docs/specs/application-workflows.md). Finder previews use the shared preset rules. The [backlog](./backlog.md#owner-decisions) covers the remaining Finder work.
 
 Owner direction, 2026-12-11: command-line changes may break scripts, since only the team uses the command line. Flags may be renamed and commands removed without a compatibility path. The command line cannot follow the app fully automatically. Derive what can be derived and name what a person still keeps in line. A release-review step checks that remainder.
 
 ## Review guide (2026-12-12)
 
-For the owner's review of `work/track-c-2` against main (`3f385a4f`). The sections below keep the detail; this is the map.
+This records the review of `work/track-c-2` against `3f385a4f`. The changes merged in `5d1f44bf`.
 
 ### What changed
 
@@ -175,7 +179,7 @@ pub fn output_path(source: &Path, directory: &Path, format: Format,
 
 The export is a scheduler job with purpose Export. The host's `start` opens the original into a working photo and returns a `Render`. Its `finish` hands the final image to `export::write`'s encode-and-publish half. The DNG base becomes a recipe the scheduler can render: `Render` gains a choice between named photographic outputs and the DNG base, and `Engine::begin_render_execution` builds `Recipe::DngBase` instead of calling `render_dng_base` outside any execution. The white-balance statistics a DNG appearance needs stay a direct call in `finish`. They are small and only Quattro and Classic compute them.
 
-- The CLI runs a `Scheduler` with a minimal host and the application's default memory target, as [the scheduler decisions](./render-scheduler.md#decisions) require. One job per photo and output, Export purpose, at width one.
+- The CLI runs a `Scheduler` with a minimal host and the application's default memory target, as [the scheduler decisions](./archived/render-scheduler.md#decisions) require. One job per photo and output, Export purpose, at width one.
 - The GUI batch worker submits its export jobs to the render thread's scheduler instead of rendering on its own Export-tier executor. Copying originals, sidecars and import history stay on the batch thread, which waits for each photo's export jobs.
 - A working photo created only for an export is released when its jobs finish, as [render scheduling](../docs/specs/render-scheduling.md) already requires.
 
@@ -304,7 +308,7 @@ Behavioral tests come first in each slice.
 
 ## Slices
 
-Each slice ends with focused checks, an independent review and a commit. Line estimates are non-test code.
+Each slice ends with focused checks and independent review. Commit only with owner approval. Line estimates are non-test code.
 
 - [x] **1. One core export path.** Move `export::write` and the naming rule into `foveonic::export`. The CLI's `render`, `export-dng` and `batch` call it, `convert`, `batch_jobs` and `dng::write_file` go, and `render` accepts `.dng`. Batch conflicts follow the conflict policy. Estimate: about 250 deleted, 120 added.
 - [x] **2. Smaller command-line copies.** One X3F extension check in core used by the CLI scan, the GUI browser, noise calibration and the examples. The engine reads `FOVEONIC_CALIBRATION_RESOURCES`. `--format` uses `Format`'s own name table. Remove `--processing-quality` from the CLI. `profile_pipeline` parses it itself, since the render matrix still passes it. Estimate: about 60 deleted, 25 added.
@@ -386,7 +390,7 @@ Final review round (2026-12-12), taken overnight while the owner was away:
   - The command line runs exports through `export::Exporter`, a scheduler with a minimal host.
   - The app's batch submits each export to the render thread, which runs it as an Export job beside the photo view's work. The batch thread no longer has an executor. It plans, waits and publishes, and cancels a waiting export when the batch stops. A clear does not cancel an export, but it drops every job, so closing the folder restarts a running export from its request. A working photo loaded only for an export is released once no job or plan uses it, and an export of the open photo shares its working photo.
   - Exports use whatever room-making the scheduler has: admission, freeing and its out-of-memory retry. The make-room merge on `work/make-room` applies to them unchanged.
-  - Behavioural test: `an_export_after_editing_makes_room_on_a_full_device` edits a photo, caps the device to what the edit keeps plus half an export, then exports a full-size JPEG. Before this slice it failed with the issue's error.
+  - Behavioural test: `an_export_after_editing_makes_room_on_a_full_device` edits a photo, caps the device to what the edit keeps plus half an export, then exports a full-size JPEG. Before this slice it failed with the issue's error. The [later investigation](./archived/one-memory-ledger.md#can-a-photo-that-exports-fresh-still-export-after-editing) covers a Speed preview followed by a Quality export with Color Editor adjustments.
   - Known gaps:
     - The Classic DNG white-balance estimate and the GPU encode step run when the job finishes, outside admission. Both are small beside the render.
     - The export sets its batch's noise calibration on the render engine and may reuse the view's working photo. As with the view's own renders, nothing invalidates a working photo when the calibration changes.

@@ -7,7 +7,7 @@ summary: "GPU speckle detection and ordered correction fix the two reported red 
 
 ## Closure
 
-The owner accepted the implemented photographic results and authorized closing review-only plans. This implementation slice is complete. The findings below describe its historical recipe and controls. Cross-platform runtime checks were not performed and remain a coverage limitation. Later camera correction and noise coupling are recorded in the [algorithm completion plan](../complete-reference-algorithms.md).
+The owner accepted the implemented photographic results and authorized closing review-only plans. This implementation slice is complete. The findings below describe its historical recipe and controls. Cross-platform runtime checks were not performed and remain a coverage limitation. Later camera correction and noise coupling are recorded in the [algorithm completion plan](./complete-reference-algorithms.md).
 
 The owner approved the stage after the [two residual-defect diagnosis](./editor-review-focus.md#residual-defect-diagnosis), then selected separate controls with **both camera-record repair and despeckling enabled by default**. Requirements: [dynamic despeckling](../../docs/specs/despeckle.md), [processing graphs](../../docs/specs/processing-graphs.md), and [GUI artwork](../../docs/specs/gui-workspace.md).
 

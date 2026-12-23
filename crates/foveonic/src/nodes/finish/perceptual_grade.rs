@@ -2,14 +2,20 @@
 
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Kind, Linear, Out, PreparedNode, Run, ScalarField},
+        SupportRule::Pointwise,
+        Window::Keeps,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::NodeParameters,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::perceptual_grade);
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -65,7 +71,7 @@ impl Controls {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     /// Dimensions, optional scalar mask (one-based band), and chroma bypass.
     shape: [u32; 4],
     /// Linear code white, log2 middle-gray pivot, saturation contrast, saturation.
@@ -77,87 +83,163 @@ pub(crate) struct Params {
     /// Shared gamut protection flag and linear code white.
     protection: [f32; 4],
 }
-impl Params {
-    pub fn new(
-        extent: [u32; 2],
-        space: ColorSpace,
-        white: f32,
-        pivot: f32,
-        c: Controls,
-        mono: bool,
-    ) -> Self {
+
+#[derive(Clone, Copy, NodeParameters)]
+struct Weights {
+    space: ColorSpace,
+    white: f32,
+    pivot: f32,
+}
+
+#[derive(NodeParameters)]
+pub(crate) struct Prepared {
+    weights: Weights,
+    saturation: f32,
+    contrast: f32,
+    bands: [f32; 3],
+    protect: f32,
+}
+
+impl Prepared {
+    pub(crate) fn new(space: ColorSpace, white: f32, pivot: f32, c: Controls, mono: bool) -> Self {
+        let c = if mono { Controls::default() } else { c };
         Self {
-            shape: [
-                extent[0],
-                extent[1],
-                0,
-                u32::from(mono || !c.chromatic_active()),
-            ],
-            values: [
+            weights: Weights {
+                space,
                 white,
                 pivot,
-                if mono { 0. } else { c.contrast },
-                if mono { 0. } else { c.saturation },
-            ],
-            bands: c
-                .bands
-                .map(|b| [0., if mono { 0. } else { b.saturation }, 0., 0.]),
-            luma: super::photographic::luminance(space),
-            to_srgb: TiffColorSpace::Srgb.transform(space),
-            from_srgb: TiffColorSpace::from(space).transform(ColorSpace::Srgb),
-            protection: [1., white, 0., 0.],
+            },
+            saturation: c.saturation,
+            contrast: c.contrast,
+            bands: c.bands.map(|b| b.saturation),
+            protect: 1.,
         }
     }
-    pub fn with_clipping_protection(mut self, prevent: bool) -> Self {
-        self.protection[0] = u32::from(prevent) as f32;
+
+    pub(crate) fn with_clipping_protection(mut self, prevent: bool) -> Self {
+        self.protect = u32::from(prevent) as f32;
         self
     }
-    pub fn with_mask(mut self, band: u32) -> Self {
-        self.shape[2] = band + 1;
-        self
-    }
-    pub fn is_mask(self) -> bool {
-        self.shape[2] != 0
-    }
-    pub fn name(self) -> &'static str {
-        match self.shape[2] {
-            1 => "perceptual.shadows",
-            2 => "perceptual.midtones",
-            3 => "perceptual.highlights",
-            _ => "perceptual.rgb",
-        }
-    }
-    pub fn key(self) -> Key {
-        Key::pod(&self)
+
+    pub(crate) fn masks(&self) -> [Mask; 3] {
+        std::array::from_fn(|band| Mask {
+            weights: self.weights,
+            band,
+        })
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    mut p: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let count = u64::from(extent[0]) * u64::from(extent[1]);
-    if input.size() != count * 12 {
-        return Err("perceptual grading geometry mismatch".into());
+pub(crate) struct Mask {
+    weights: Weights,
+    band: usize,
+}
+
+impl Mask {
+    pub(crate) fn name(&self) -> &'static str {
+        [
+            "perceptual.shadows",
+            "perceptual.midtones",
+            "perceptual.highlights",
+        ][self.band]
     }
-    p.shape[..2].copy_from_slice(&extent);
-    let mut output = gpu.output_storage(p.name(), count * if p.is_mask() { 4 } else { 12 })?;
-    let uniform = gpu.uniform(&p)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::PerceptualGrade,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+}
+
+impl NodeParameters for Mask {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        self.weights.visit(visitor);
+        visitor.scalar(&(self.band as u32));
+    }
+}
+
+pub(crate) struct Ports<T> {
+    params: crate::graph::contract::UniformSlot<Self, Params>,
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, T>,
+}
+
+const LABEL: &str = "submit perceptual grading";
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports<Linear>;
+    type Output = Image<Linear>;
+
+    fn node_label(&self) -> &'static str {
+        LABEL
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        let rgb = Linear(self.weights.space);
+        Ports {
+            params: b.uniform(),
+            input: b.input(rgb, Pointwise, Keeps),
+            output: b.output("perceptual.rgb", rgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let space = self.weights.space;
+        let bypass = self.saturation == 0. && self.contrast == 0. && self.bands == [0.; 3];
+        let mut params = self.weights.params(ctx.extent);
+        params.shape[3] = u32::from(bypass);
+        params.values[2] = self.contrast;
+        params.values[3] = self.saturation;
+        params.bands = self.bands.map(|amount| [0., amount, 0., 0.]);
+        params.to_srgb = TiffColorSpace::Srgb.transform(space);
+        params.from_srgb = TiffColorSpace::from(space).transform(ColorSpace::Srgb);
+        params.protection = [self.protect, self.weights.white, 0., 0.];
+        dispatch(ctx, ports, &params)
+    }
+}
+
+impl PreparedNode for Mask {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports<ScalarField>;
+    type Output = Image<ScalarField>;
+
+    fn node_label(&self) -> &'static str {
+        LABEL
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        Ports {
+            params: b.uniform(),
+            input: b.input(Linear(self.weights.space), Pointwise, Keeps),
+            output: b.output(self.name(), ScalarField, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let mut params = self.weights.params(ctx.extent);
+        params.shape[2] = self.band as u32 + 1;
+        dispatch(ctx, ports, &params)
+    }
+}
+
+impl Weights {
+    fn params(self, [w, h]: [u32; 2]) -> Params {
+        Params {
+            shape: [w, h, 0, 0],
+            values: [self.white, self.pivot, 0., 0.],
+            luma: super::photographic::luminance(self.space),
+            ..bytemuck::Zeroable::zeroed()
+        }
+    }
+}
+
+fn dispatch<T: Kind<Element = f32>>(
+    ctx: &mut Run<Ports<T>>,
+    ports: Ports<T>,
+    params: &Params,
+) -> Result<Image<T>> {
+    let input = ctx.read(ports.input);
+    let mut output = ctx.output(ports.output)?;
+    shader::PerceptualGrade {
+        src: input.binding(),
+        p: &ctx.upload_uniform(ports.params, params)?,
+        dst: output.binding(),
+    }
+    .dispatch(ctx);
     Ok(output)
 }
 

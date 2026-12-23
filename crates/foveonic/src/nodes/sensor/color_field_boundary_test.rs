@@ -44,7 +44,7 @@ fn gpu_color_field_boundary_preserves_distant_samples_and_supported_luminance() 
                 tuning: [0.035, 0.75, 1., 1.],
                 options: [brightness, 1, 0, 0],
             },
-            repairs: Vec::new(),
+            repairs: Default::default(),
         };
         let original_masks =
             super::reliability_tests::original_masks(&gpu, &prepared.params, &original, &black);
@@ -76,8 +76,7 @@ fn gpu_color_field_boundary_preserves_distant_samples_and_supported_luminance() 
                 repaired: &input,
             },
             &prepared,
-            &mut Profile::default(),
-            &mut Execution::default(),
+            &Execution::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -169,7 +168,7 @@ fn gpu_color_field_boundary_brightness_is_continuous_through_zero() {
                 tuning: [0.035, 0.75, 1., 1.],
                 options: [brightness, 1, 0, 0],
             },
-            repairs: Vec::new(),
+            repairs: Default::default(),
         };
         let output = apply(
             &gpu,
@@ -182,8 +181,7 @@ fn gpu_color_field_boundary_brightness_is_continuous_through_zero() {
                 repaired: &input,
             },
             &prepared,
-            &mut Profile::default(),
-            &mut Execution::default(),
+            &Execution::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();

@@ -1,6 +1,7 @@
 //! Checks guided log reconstruction contracts, physical decay extent and fixture outputs.
 use super::*;
 use crate::test_fixtures::{self, fixture};
+use crate::{gpu::Context, graph::contract::check_allocation};
 #[test]
 fn rejects_invalid_log_reconstruction_controls() {
     assert!(Prepared::new([16, 16], [0.; 10]).is_err());
@@ -38,8 +39,8 @@ fn log_decay_uses_native_physical_extent_and_ignores_allocation_padding() {
         }
         if scale.is_reduced() {
             assert_ne!(
-                first.key(),
-                second.key(),
+                first.parameter_key(),
+                second.parameter_key(),
                 "allocation geometry stays part of identity"
             );
         }
@@ -74,8 +75,23 @@ fn gpu_log_reconstruction_keeps_its_bounded_output() {
             std::array::from_fn(|i| case["controls"][i].as_f64().unwrap() as f32),
         )
         .unwrap();
-        let out = apply(&gpu, &original, &filtered, &p, &mut Profile::default()).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&out).unwrap()).to_vec();
+        let before = gpu.executor().activity();
+        let out = check_allocation(
+            gpu.executor(),
+            "LogReconstruct",
+            &p,
+            p.extent,
+            &[(&original, p.extent), (&filtered, p.extent)],
+            &[true],
+        );
+        let activity = gpu.executor().activity().since(before);
+        assert_eq!(activity.device_copy_bytes, 0);
+        assert_eq!(activity.dispatches, 22);
+        assert_eq!(
+            out.buffer().size(),
+            u64::from(p.extent[0] * p.extent[1]) * 12
+        );
+        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(out.buffer()).unwrap()).to_vec();
         assert!(actual.iter().all(|v| v.is_finite()));
         outputs.push(actual);
     }
@@ -90,5 +106,20 @@ fn gpu_log_reconstruction_keeps_its_bounded_output() {
         let label = format!("{}x{} signed code", case["width"], case["height"]);
         // Adapters may round a code differently.
         test_fixtures::assert_near(&label, output, &case["expected"], 1.);
+    }
+}
+
+#[test]
+fn both_log_inputs_require_the_prepared_grid() {
+    use crate::graph::contract::InputGrid;
+    let extent = [13, 9];
+    let p = Prepared::new(extent, [1.; 10]).unwrap();
+    for slot in 0..2 {
+        let bound = p.bind(extent, &|_| true, &|i| InputGrid {
+            planned: extent,
+            stored: if i == slot { [9, 13] } else { extent },
+            bytes: 13 * 9 * 12,
+        });
+        assert!(bound.is_err());
     }
 }

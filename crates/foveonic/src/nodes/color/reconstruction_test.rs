@@ -1,7 +1,12 @@
 //! Checks reconstruction shader arithmetic against recorded synthetic fixtures.
 
 use super::*;
-use crate::gpu::Binding::{Read, Write};
+use crate::gpu::shader::color::{noise_base, noise_luminance, noise_stitch};
+use crate::gpu::{
+    Binding::{Read, Write},
+    Context, ReadGuard,
+};
+use crate::profile::Profile;
 use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
 
@@ -17,12 +22,79 @@ fn array(v: &Value) -> Vec<f32> {
         .collect()
 }
 
+fn base(gpu: &Context, input: &ReadGuard, p: Parameters, profile: &mut Profile) -> Result<Base> {
+    let context = p
+        .uses_global_context()
+        .then(|| {
+            crate::graph::contract::run_for_test(
+                gpu.executor(),
+                "NoiseContext",
+                &NoiseContext::new(p)?,
+                [p.source[0], p.source[1]],
+                &[input],
+                profile,
+            )
+        })
+        .transpose()?;
+    let (extent, inputs) = match &context {
+        Some((Some(layers), Some(edges))) => {
+            (context_extent(p), vec![layers.buffer(), edges.buffer()])
+        }
+        Some(_) => panic!("missing whole-image noise outputs"),
+        None => (p.input_extent(), vec![input]),
+    };
+    crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "NoiseBase",
+        &NoiseBase(p),
+        extent,
+        &inputs,
+        profile,
+    )
+}
+
+fn column(
+    gpu: &Context,
+    input: &ReadGuard,
+    params: Parameters,
+    enabled: bool,
+    profile: &mut Profile,
+) -> Result<ReadGuard> {
+    let (tiles, _) = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "Column",
+        &Column { params, enabled },
+        params.input_extent(),
+        &[input],
+        profile,
+    )?;
+    Ok(tiles.unwrap().buffer().clone())
+}
+
+fn ratio(
+    gpu: &Context,
+    input: &ReadGuard,
+    base: &ReadGuard,
+    params: Parameters,
+    profile: &mut Profile,
+) -> Result<ReadGuard> {
+    let (tiles, _) = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "Ratio",
+        &Ratio(params),
+        params.atlas_extent(),
+        &[input, base],
+        profile,
+    )?;
+    Ok(tiles.unwrap().buffer().clone())
+}
+
 fn parameters() -> Parameters {
     Parameters {
         source: [80, 72, 1, 1],
         tile: [80, 72, 0, 11],
         area: [0, 0, 80, 72],
-        filter: [0.08, 1., 0.6, 0.92],
+        filtering: [0.08, 1., 0.6, 0.92],
         edge: [1., 10., 5., 100.],
         weights: [1. / 3., 1. / 3., 1. / 3., 0.],
         model: [
@@ -42,6 +114,71 @@ fn parameters() -> Parameters {
         input_bounds: [0, 0, 80, 72],
     }
 }
+impl NoiseContext {
+    pub(crate) fn half_scale_fixture() -> Self {
+        let mut p = parameters();
+        p.reduction[0] = 0.5;
+        Self::new(p).unwrap()
+    }
+}
+
+#[test]
+fn whole_sensor_context_ignores_the_downstream_tile_partition() {
+    let mut p = parameters();
+    p.reduction[0] = 0.5;
+    let key = |p| {
+        NoiseContext::new(p)
+            .unwrap()
+            .node_key("noise.global-context")
+    };
+    let whole = key(p);
+    p.source[2..].copy_from_slice(&[2, 2]);
+    p.tile[..3].copy_from_slice(&[56, 52, 8]);
+    assert_eq!(key(p), whole);
+    p.filtering[0] *= 2.;
+    assert_ne!(key(p), whole);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn reduced_noise_context_requires_matching_layer_and_edge_grids() {
+    use crate::graph::contract::{run_for_test, run_for_test_with_grids};
+
+    let gpu = Context::test();
+    let fixture = fixture!("reduced-filters.json");
+    let input = gpu
+        .upload("Reduced fixture", &array(&fixture["input"]))
+        .unwrap();
+    let mut p = parameters();
+    p.reduction[0] = 0.5;
+    let (layers, edges) = run_for_test(
+        gpu.executor(),
+        "NoiseContext",
+        &NoiseContext::new(p).unwrap(),
+        [80, 72],
+        &[&input],
+        &mut Profile::default(),
+    )
+    .unwrap();
+    let layers = layers.unwrap();
+    let edges = edges.unwrap();
+    assert_eq!(layers.buffer().size(), 40 * 36 * 12);
+    assert_eq!(edges.buffer().size(), 40 * 36 * 4);
+    let reduced = [40, 36];
+    let transposed = [36, 40];
+    for (a, b) in [(reduced, transposed), (transposed, reduced)] {
+        let result = run_for_test_with_grids(
+            gpu.executor(),
+            "NoiseBase",
+            &NoiseBase(p),
+            reduced,
+            &[(layers.buffer(), a), (edges.buffer(), b)],
+            &mut Profile::default(),
+        );
+        assert!(result.is_err());
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
@@ -52,42 +189,58 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     // Fixture path, output and tolerance.
     let mut outputs: Vec<([&str; 2], Vec<f32>, f32)> = Vec::new();
     let mut p = parameters();
-    p.filter = [0.08, 0.8, 0.6, 0.95];
+    p.filtering = [0.08, 0.8, 0.6, 0.95];
     p.geometry = [4, 0, 21, 1];
     p.tile[3] = 21;
-    let mut bilateral = gpu
-        .storage("Global bilateral verification", 80 * 72 * 12)
-        .unwrap();
+    let mut copies = vec![];
+    let ctx = &mut crate::graph::contract::Run::kernel(&gpu, p.atlas_extent(), &mut copies);
+    let mut bilateral = ctx
+        .scratch_plane::<[f32; 3]>("Global bilateral verification", Zeroed)
+        .unwrap()
+        .flatten();
     let radii = gpu.upload("Unused global radii", &[0_u32]).unwrap();
     let lookup = gpu.upload("Global lookup", &tables(p)).unwrap();
-    let mut trace = gpu.trace(false, 1);
-    filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii, &mut trace).unwrap();
-    gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
+    filter_bilateral(
+        ctx,
+        p,
+        ReadBinding::new(&input),
+        &mut bilateral,
+        ReadBinding::new(&lookup),
+        ReadBinding::new(&radii),
+    )
+    .unwrap();
     // Each output's tolerance, in codes, allows for float32 filter weights
     // that differ between graphics adapters.
-    outputs.push((["global", "bilateral"], floats(&gpu, &bilateral), 0.08));
-    let filter_input = gpu.upload("Global filter fixture", &source).unwrap();
-    let global = filter(&gpu, filter_input, p, true, &mut Profile::default()).unwrap();
+    outputs.push((
+        ["global", "bilateral"],
+        floats(&gpu, bilateral.buffer()),
+        0.08,
+    ));
+    let global = base(&gpu, &input, p, &mut Profile::default()).unwrap();
     outputs.push((
         ["global", "filtered"],
-        floats(&gpu, global.tiles.as_ref().unwrap()),
+        floats(&gpu, global.tiles.unwrap().buffer()),
         0.1,
     ));
-    outputs.push((["global", "edges"], floats(&gpu, &global.edges), 0.005));
+    outputs.push((
+        ["global", "edges"],
+        floats(&gpu, global.edges.unwrap().buffer()),
+        0.005,
+    ));
     for (key, scale) in [("local", 0.75), ("global_half", 0.5)] {
         let mut p = parameters();
         // Base filtering receives resolved coefficients, including linked limits.
-        p.filter = [0.08, 0.8, 0.6, if key == "local" { 0.92 } else { 0.95 }];
+        p.filtering = [0.08, 0.8, 0.6, if key == "local" { 0.92 } else { 0.95 }];
         p.reduction[0] = scale;
-        let base = base(&gpu, &input, p, true, true, true, &mut Profile::default()).unwrap();
+        let base = base(&gpu, &input, p, &mut Profile::default()).unwrap();
         outputs.push((
             [key, "restored"],
-            floats(&gpu, base.tiles.as_ref().unwrap()),
+            floats(&gpu, base.tiles.as_ref().unwrap().buffer()),
             0.12,
         ));
         outputs.push((
             [key, "seed"],
-            floats(&gpu, base.seed.as_ref().unwrap()),
+            floats(&gpu, base.seed.as_ref().unwrap().buffer()),
             0.002,
         ));
     }
@@ -119,8 +272,14 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
     p = p.full_frame();
     p.tile = [56, 52, 8, 11];
-    let copied = global_tiles(&gpu, &input, p, 3, &mut Profile::default()).unwrap();
-    let actual = floats(&gpu, &copied);
+    let mut copies = vec![];
+    let ctx = &mut crate::graph::contract::Run::kernel(&gpu, p.atlas_extent(), &mut copies);
+    let mut copied = ctx
+        .scratch_plane::<[f32; 3]>("Context tiles", Zeroed)
+        .unwrap()
+        .flatten();
+    global_tiles::<FilteredTiles>(ctx, ReadBinding::new(&input), p, copied.write()).unwrap();
+    let actual = floats(&gpu, copied.buffer());
     for tile in 0..4 {
         for y in 0..52 {
             for x in 0..56 {
@@ -137,10 +296,12 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     }
     // Compact reduced B ends in zeroed native scratch, never the following tile.
     let mut p = parameters();
-    p.filter = [0.08, 0.8, 0.6, 0.92];
+    p.filtering = [0.08, 0.8, 0.6, 0.92];
     p.reduction[0] = 0.75;
-    let first = base(&gpu, &input, p, false, true, false, &mut Profile::default()).unwrap();
-    let first = gpu.readback(first.tiles.as_ref().unwrap()).unwrap();
+    let first = base(&gpu, &input, p, &mut Profile::default()).unwrap();
+    let first = gpu
+        .readback(first.tiles.as_ref().unwrap().buffer())
+        .unwrap();
     let mut wide = Vec::new();
     for row in source.as_chunks::<240>().0 {
         wide.extend_from_slice(row);
@@ -153,8 +314,8 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
     p = p.full_frame();
     p.area[2] = 160;
-    let two = base(&gpu, &wide, p, false, true, false, &mut Profile::default()).unwrap();
-    let two = gpu.readback(two.tiles.as_ref().unwrap()).unwrap();
+    let two = base(&gpu, &wide, p, &mut Profile::default()).unwrap();
+    let two = gpu.readback(two.tiles.as_ref().unwrap().buffer()).unwrap();
     assert!(
         two[..first.len()] == first,
         "following reduced tile leaked into first base"
@@ -185,7 +346,7 @@ fn all_column_banding_presets_keep_their_windows_and_coefficients() {
         p.column_area = [0, 8, 80, 104];
         p.column[0] = row["coefficient"].as_f64().unwrap() as f32;
         p.column[1] = row["window"].as_f64().unwrap() as f32;
-        let result = column(&gpu, &input, p, &mut Profile::default()).unwrap();
+        let result = column(&gpu, &input, p, true, &mut Profile::default()).unwrap();
         let actual = floats(&gpu, &result);
         assert!(actual.iter().all(|v| v.is_finite()));
         if !test_fixtures::updating() {
@@ -247,7 +408,7 @@ fn column_conditioning_keeps_blocks_borders_gain_and_clamps() {
         }
         let scaled: Vec<f32> = source.iter().map(|v| v * gain).collect();
         let input = gpu.upload("Column component source", &scaled).unwrap();
-        let result = column(&gpu, &input, p, &mut Profile::default()).unwrap();
+        let result = column(&gpu, &input, p, true, &mut Profile::default()).unwrap();
         let actual = floats(&gpu, &result);
         if test_fixtures::updating() {
             assert!(actual.iter().all(|v| v.is_finite()));
@@ -338,30 +499,42 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     let mut block = gpu.storage("Block means", 9 * 4).unwrap();
     let mut radii = gpu.storage("Radii", 9 * 4).unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
-    let mut trace = gpu.trace(true, 3);
-    gpu.dispatch(
-        Kernel::NoiseBlock,
-        &mut [
-            (0, Read(&input)),
-            (1, Read(&uniform)),
-            (4, Write(block.write())),
-        ],
-        [1, 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::NoiseRadius,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&block)),
-            (7, Write(radii.write())),
-        ],
-        [1, 1],
-        &mut trace,
-    );
-    let mut filtered = gpu.storage("Bilateral fixture", 80 * 72 * 12).unwrap();
-    filter_bilateral(&gpu, p, &input, &mut filtered, &lookup, &radii, &mut trace).unwrap();
-    gpu.finish_trace(&trace, &mut profile).unwrap();
+    let filtered = gpu
+        .profiled(&mut profile, |gpu| {
+            gpu.dispatch(
+                noise_base::BLOCK_MEAN,
+                &mut [
+                    (0, Read(&input)),
+                    (1, Read(&uniform)),
+                    (4, Write(block.write())),
+                ],
+                [1, 1],
+            );
+            gpu.dispatch(
+                noise_base::RADIUS_MAP,
+                &mut [
+                    (1, Read(&uniform)),
+                    (4, Read(&block)),
+                    (7, Write(radii.write())),
+                ],
+                [1, 1],
+            );
+            let mut copies = vec![];
+            let ctx = &mut crate::graph::contract::Run::kernel(gpu, p.atlas_extent(), &mut copies);
+            let mut filtered = ctx
+                .scratch_plane::<[f32; 3]>("Bilateral fixture", Zeroed)?
+                .flatten();
+            filter_bilateral(
+                ctx,
+                p,
+                ReadBinding::new(&input),
+                &mut filtered,
+                ReadBinding::new(&lookup),
+                ReadBinding::new(&radii),
+            )?;
+            Ok(filtered)
+        })
+        .unwrap();
     let mut fixture = fixture!("noise-filters.json");
     let radius_bytes = gpu.readback(&radii).unwrap();
     let radii = bytemuck::cast_slice::<u8, u32>(&radius_bytes);
@@ -375,55 +548,79 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
         .map(|v| v.as_u64().unwrap() as u32)
         .collect();
     assert_eq!(radii, expected);
-    check(&floats(&gpu, &filtered), &mut fixture, "bilateral", 3, 0.08);
-    let base = base(&gpu, &input, p, true, true, false, &mut profile).unwrap();
     check(
-        &floats(&gpu, base.edges.as_ref().unwrap()),
+        &floats(&gpu, filtered.buffer()),
+        &mut fixture,
+        "bilateral",
+        3,
+        0.08,
+    );
+    let base = base(&gpu, &input, p, &mut profile).unwrap();
+    check(
+        &floats(&gpu, base.edges.as_ref().unwrap().buffer()),
         &mut fixture,
         "edges",
         1,
         0.001,
     );
-    let base = base.tiles.unwrap();
+    let base = base.tiles.unwrap().buffer().clone();
     check(&floats(&gpu, &base), &mut fixture, "base", 3, 0.1);
     let mut a = gpu.storage("Luminance A", 80 * 72 * 4).unwrap();
     let mut b = gpu.storage("Luminance B", 80 * 72 * 4).unwrap();
-    let mut trace = gpu.trace(false, 5);
     gpu.dispatch(
-        Kernel::NoiseLuminance,
+        noise_luminance::LUMINANCE,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
             (2, Write(a.write())),
         ],
         groups(p),
-        &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseDiffuse,
+        noise_luminance::DIFFUSE,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(p),
-        &mut trace,
     );
     check(&floats(&gpu, &b), &mut fixture, "noise_diffusion", 1, 0.001);
     let mut fixed = p;
     fixed.diffusion[3] = 1.;
     let fixed = gpu.uniform(&fixed).unwrap();
     gpu.dispatch(
-        Kernel::NoiseDiffuse,
+        noise_luminance::DIFFUSE,
         &mut [(0, Read(&b)), (1, Read(&fixed)), (2, Write(a.write()))],
         groups(p),
-        &mut trace,
     );
     check(&floats(&gpu, &a), &mut fixture, "fixed_diffusion", 1, 0.001);
     gpu.dispatch(
-        Kernel::NoiseOsf,
+        noise_luminance::OSF,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(p),
-        &mut trace,
     );
     check(&floats(&gpu, &b), &mut fixture, "osf", 1, 0.001);
+    let start = profile.gpu.len();
     let ratio = ratio(&gpu, &input, &base, p, &mut profile).unwrap();
+    if gpu
+        .executor()
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        let stages: Vec<_> = profile.gpu[start..]
+            .iter()
+            .map(|timing| timing.stage)
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                noise_luminance::LUMINANCE.label(),
+                noise_luminance::DIFFUSE.label(),
+                noise_luminance::DIFFUSE.label(),
+                noise_luminance::OSF.label(),
+                noise_luminance::RATIO.label(),
+                noise_stitch::STITCH.label(),
+            ]
+        );
+    }
     check(&floats(&gpu, &ratio), &mut fixture, "ratio", 1, 0.001);
     assert_eq!(floats(&gpu, &input), source());
     if test_fixtures::updating() {
@@ -463,9 +660,40 @@ fn processing_tile_projection_keeps_overlap_ramps() {
             }
         }
     }
-    let tiles = gpu.upload("Projection fixture", &values).unwrap();
-    let mut profile = Profile::default();
-    let output = floats(&gpu, &project(&gpu, &tiles, p, 3, &mut profile).unwrap());
+    let project = |params: Parameters| {
+        use crate::graph::contract::check_allocation;
+        let grid = params.atlas_extent();
+        let values = &values[..params.atlas_pixels() as usize * 3];
+        let tiles = gpu.upload("Projection fixture", values).unwrap();
+        let red = |rgb: &[f32]| rgb.iter().step_by(3).copied().collect::<Vec<_>>();
+        let edges = gpu.upload("Edge projection fixture", &red(values)).unwrap();
+        let layers = check_allocation(
+            gpu.executor(),
+            "StitchLayers",
+            &Stitch::new(params, FilteredTiles, "noise.layers"),
+            grid,
+            &[(&tiles, grid)],
+            &[true],
+        );
+        let projected = check_allocation(
+            gpu.executor(),
+            "StitchEdges",
+            &Stitch::new(params, EdgeTiles, "noise.edges"),
+            grid,
+            &[(&edges, grid)],
+            &[true],
+        );
+        let rgb = floats(&gpu, layers.buffer());
+        assert_eq!(floats(&gpu, projected.buffer()), red(&rgb));
+        rgb
+    };
+    let output = project(p);
+    let region = project(p.for_region([2, 1, 9, 6]).unwrap());
+    assert_eq!(region.len(), 7 * 5 * 3);
+    for (y, row) in region.as_chunks::<{ 7 * 3 }>().0.iter().enumerate() {
+        let start = ((y + 1) * 32 + 2) * 3;
+        assert_eq!(row, &output[start..start + row.len()]);
+    }
     if test_fixtures::updating() {
         return test_fixtures::update("noise-filters.json", |f| {
             f["projection"] = serde_json::json!(output);
@@ -498,33 +726,29 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
         .unwrap();
     let render = |p: Parameters| {
         let mut profile = Profile::default();
-        let base = base(&gpu, &input, p, false, true, true, &mut profile).unwrap();
-        let base_tiles = base.tiles.as_ref().unwrap();
-        let conditioned = column(&gpu, &input, p, &mut profile).unwrap();
+        let base = base(&gpu, &input, p, &mut profile).unwrap();
+        let base_tiles = base.tiles.as_ref().unwrap().buffer();
+        let conditioned = column(&gpu, &input, p, true, &mut profile).unwrap();
         let ratio = ratio(&gpu, &conditioned, base_tiles, p, &mut profile).unwrap();
-        let prepared = crate::nodes::color::pattern::Prepared::new(
-            [p.tile[0], p.tile[1], p.tile_count(), 4],
-            [0.1, 0.1, 0.5, 0.],
-        )
-        .unwrap();
-        let ratio = crate::nodes::color::pattern::apply(
-            &gpu,
-            &ratio,
-            base.seed.as_ref().unwrap(),
+        let prepared =
+            crate::nodes::color::pattern::Prepared::new(p, 4, [0.1, 0.1, 0.5, 0.]).unwrap();
+        let ratio = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "Pattern",
             &prepared,
-            true,
-            false,
+            p.atlas_extent(),
+            &[&ratio, base.seed.as_ref().unwrap().buffer()],
             &mut profile,
         )
         .unwrap()
-        .ratio
+        .tiles
         .unwrap();
         let restored = crate::nodes::color::texture::apply(
             &gpu,
             crate::nodes::color::texture::Inputs {
                 raw: &conditioned,
                 base: Some(base_tiles),
-                ratio: Some(&ratio),
+                ratio: Some(ratio.buffer()),
             },
             p,
             crate::nodes::color::texture::Prepared::new(
@@ -545,12 +769,19 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
                 layers: true,
                 change: true,
             },
-            &mut profile,
         )
         .unwrap();
-        let output = project(&gpu, restored.layers.as_ref().unwrap(), p, 3, &mut profile).unwrap();
+        let grid = p.atlas_extent();
+        let output = crate::graph::contract::check_allocation(
+            gpu.executor(),
+            "StitchLayers",
+            &Stitch::new(p, FilteredTiles, "noise.layers"),
+            grid,
+            &[(restored.layers.as_ref().unwrap(), grid)],
+            &[true],
+        );
         (
-            floats(&gpu, &output),
+            floats(&gpu, output.buffer()),
             floats(&gpu, restored.change.as_ref().unwrap()),
         )
     };
@@ -611,9 +842,8 @@ fn edge_map_covers_recursive_mean_outer_column() {
     let mut edges = gpu
         .storage("Recurrence edge weights", count as u64 * 4)
         .unwrap();
-    let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
-        Kernel::NoiseEdge,
+        noise_base::EDGE_MAP,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
@@ -621,9 +851,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
             (6, Read(&lookup)),
         ],
         groups(p),
-        &mut trace,
     );
-    gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
     let weights = floats(&gpu, &edges);
     for y in 8..height - 8 {
         for x in 8..width - 8 {
@@ -641,9 +869,8 @@ fn edge_map_covers_recursive_mean_outer_column() {
     let mut output = gpu.storage("Mean output", count as u64 * 12).unwrap();
     let mut accumulated = gpu.storage("Mean weights", count as u64 * 4).unwrap();
     let mut prefix = gpu.storage("Mean prefix", count as u64 * 12).unwrap();
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::NoiseMean,
+        noise_base::LOCAL_MEAN,
         &mut [
             (0, Read(&constant)),
             (1, Read(&uniform)),
@@ -653,9 +880,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
             (5, Write(prefix.write())),
         ],
         [width.div_ceil(64), 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
     let actual = floats(&gpu, &output);
     assert!(actual
         .iter()
@@ -696,13 +921,8 @@ fn compact_sensor_storage_preserves_tile_sampling_and_column_correction() {
         let local = gpu.upload("Compact sensor storage", &compact).unwrap();
         let compact_params = params.with_input_bounds(bounds).unwrap();
         for filter in [false, true] {
-            let apply = |input, params| {
-                if filter {
-                    column(&gpu, input, params, &mut Profile::default())
-                } else {
-                    raw_tiles(&gpu, input, params, &mut Profile::default())
-                }
-            };
+            let apply =
+                |input, params| column(&gpu, input, params, filter, &mut Profile::default());
             let a = apply(&whole, params).unwrap();
             let b = apply(&local, compact_params).unwrap();
             assert_eq!(
@@ -711,11 +931,135 @@ fn compact_sensor_storage_preserves_tile_sampling_and_column_correction() {
                 "region {region:?}, filter {filter}"
             );
         }
-        assert!(compact_params.validate_input(local.size() + 12).is_err());
+        compact.extend([0.; 3]);
+        let larger = gpu.upload("Extra sensor pixel", &compact).unwrap();
+        assert!(column(
+            &gpu,
+            &larger,
+            compact_params,
+            false,
+            &mut Profile::default()
+        )
+        .is_err());
         assert!(params.with_input_bounds([l + 1, t, r, b]).is_err());
         let mut global = compact_params;
         global.reduction[0] = 0.5;
         assert_eq!(global.required_sensor_bounds(), p.area);
         assert_eq!(global.full_frame().input_bounds, p.area);
     }
+}
+
+#[test]
+fn base_reserves_just_the_requested_filter_passes_and_hidden_outputs() {
+    let mut p = parameters();
+    let uniform = size_of::<Parameters>() as u64;
+    let measure = |p: Parameters, tiles, edges, seed| {
+        let node = NoiseBase(p);
+        let ports = node.handles();
+        let mut needed = [false; 3];
+        needed[ports.tiles.slot()] = tiles;
+        needed[ports.edges.slot()] = edges;
+        needed[ports.seed.slot()] = seed;
+        let extent = if p.uses_global_context() {
+            context_extent(p)
+        } else {
+            p.input_extent()
+        };
+        node.declared_scratch_bytes(
+            extent,
+            &needed,
+            &crate::graph::contract::test_outputs(&node, extent),
+        )
+        .unwrap()
+    };
+    let pixels = 80 * 72;
+    let native = measure(p, true, true, false);
+    assert_eq!(
+        native,
+        pixels * (12 + 12 + 8) + 3 * 3 * 8 + 4096 * 4 + 5 * uniform
+    );
+    assert_eq!(measure(p, true, false, false), native + pixels * 4);
+    assert_eq!(
+        measure(p, false, true, false),
+        native + pixels * 12 - pixels * 8 - 2 * uniform
+    );
+    assert_eq!(
+        measure(p, false, false, true),
+        measure(p, false, true, false) + pixels * 4 + uniform
+    );
+    p.reduction[0] = 0.75;
+    let local = measure(p, true, true, false);
+    let restore = local - measure(p, true, false, false);
+    assert_eq!(
+        local - measure(p, false, true, false),
+        restore + 60 * 54 * 8 + 2 * uniform
+    );
+    assert_eq!(
+        measure(p, false, false, true),
+        measure(p, false, true, false) - restore + uniform
+    );
+    p.reduction[0] = 0.5;
+    assert_eq!(measure(p, false, false, true), uniform);
+    assert_eq!(
+        measure(p, true, false, false) - measure(p, false, true, false),
+        40 * 36 * 8
+    );
+    assert_eq!(
+        measure(p, true, true, false),
+        measure(p, true, false, false) + measure(p, false, true, false)
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn noise_allocations_match_declarations_for_each_output_subset() {
+    fn check<N: PreparedNode>(
+        gpu: &Context,
+        kind: &'static str,
+        node: &N,
+        inputs: &[(&ReadGuard, [u32; 2])],
+    ) -> N::Output {
+        use crate::graph::{contract::check_allocation, RenderNode};
+
+        let extent = inputs[0].1;
+        let outputs = node.ports().outputs;
+        let run = |required: &[bool]| {
+            check_allocation(gpu.executor(), kind, node, extent, inputs, required)
+        };
+        let mut required = vec![false; outputs.len()];
+        for mask in 1..(1_usize << outputs.len()) - 1 {
+            for (slot, needed) in required.iter_mut().enumerate() {
+                *needed = mask & (1 << slot) != 0;
+            }
+            run(&required);
+        }
+        required.fill(true);
+        run(&required)
+    }
+
+    let gpu = Context::test();
+    let input = gpu.upload("Synthetic sensor layers", &source()).unwrap();
+    let mut p = parameters();
+    let sensor = [(&input, p.input_extent())];
+    for scale in [1., 0.75] {
+        p.reduction[0] = scale;
+        check(&gpu, "NoiseBase", &NoiseBase(p), &sensor);
+    }
+    p.reduction[0] = 0.5;
+    let (layers, edges) = check(
+        &gpu,
+        "NoiseContext",
+        &NoiseContext::new(p).unwrap(),
+        &sensor,
+    );
+    let reduced = context_extent(p);
+    check(
+        &gpu,
+        "NoiseBase",
+        &NoiseBase(p),
+        &[
+            (layers.unwrap().buffer(), reduced),
+            (edges.unwrap().buffer(), reduced),
+        ],
+    );
 }

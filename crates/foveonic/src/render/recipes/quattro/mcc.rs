@@ -35,9 +35,9 @@ pub(super) fn enabled(metadata: &Metadata) -> bool {
 }
 
 pub(super) fn prepare(metadata: &Metadata, mode: &str) -> Result<Prepared> {
-    let extent = super::calibration::color_extent(metadata)?;
+    super::calibration::validate_color_input(metadata)?;
     let sectors = sectors(metadata, mode)?;
-    Prepared::new(extent, RGB_TO_CHROMA, CHROMA_BIN_BOUNDARIES, sectors)
+    Prepared::new(RGB_TO_CHROMA, CHROMA_BIN_BOUNDARIES, sectors)
 }
 fn sectors(metadata: &Metadata, mode: &str) -> Result<[Sector; 20]> {
     let table = metadata

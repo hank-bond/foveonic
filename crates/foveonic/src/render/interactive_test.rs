@@ -1,6 +1,7 @@
 //! Verifies exact interactive checkpoint reuse, invalidation, retained ownership and safe cancellation.
 
 use super::*;
+use crate::gpu::shader;
 use std::{cell::Cell, path::PathBuf};
 
 // Exact assertions deliberately summarize failures instead of dumping full
@@ -887,10 +888,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
 #[test]
 #[ignore = "gpu originals"]
 fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
-    use crate::{
-        nodes::sensor::{camera_repair, repair::Threshold},
-        render::Keep,
-    };
+    use crate::{nodes::sensor::camera_repair, render::Keep, render::RepairThreshold as Threshold};
     let dir = crate::test_originals();
     let source = Arc::new(Source::open(dir.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
@@ -913,7 +911,7 @@ fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
     engine
         .prepared::<camera_repair::Prepared>(
             &source.metadata,
-            camera_repair::key(Threshold::Camera),
+            crate::render::recipes::merrill::repair::key(Threshold::Camera),
             Keep::Recent,
             || panic!("the render stored its repair"),
         )
@@ -1048,10 +1046,10 @@ const MOST_INVOCATIONS_PER_STORED_SAMPLE_IN_ONE_SUBMISSION: u64 = 4;
 /// Kernels an edited render of any family dispatches. Seeing them shows the
 /// observation recorded the render.
 const EXPECTED_KERNELS: [&str; 4] = [
-    "widen sensor codes",
-    "photographic tone",
-    "apply Dehaze",
-    "local apply",
+    shader::sensor::sensor_widen::SENSOR_WIDEN.label(),
+    shader::finish::photographic::tone::PHOTOGRAPHIC_TONE.label(),
+    shader::finish::dehaze::DEHAZE_APPLY.label(),
+    shader::finish::photographic::local_contrast::LOCAL_APPLY.label(),
 ];
 
 #[test]

@@ -12,7 +12,7 @@ struct Sampling { crop: vec4<u32>, extent_offset: vec4<u32>, origin: vec4<u32> }
 // image is its own whole.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= params.output_size.x || id.y >= params.output_size.y { return; }
+    if id.x >= params.output.x || id.y >= params.output.y { return; }
     let at = id.xy + sampling.extent_offset.zw;
     var point: vec2<f32>;
     if params.mapping[0].w != 0. {

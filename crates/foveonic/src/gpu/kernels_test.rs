@@ -1,4 +1,4 @@
-//! Checks every compiled shader for arithmetic that backends translate differently.
+//! Checks kernel identities, dispatch dimensions and arithmetic across GPU backends.
 
 use super::*;
 use wgpu::naga::{
@@ -6,6 +6,37 @@ use wgpu::naga::{
     valid::{Capabilities, ValidationFlags, Validator},
     BinaryOperator, Expression, ScalarKind,
 };
+
+#[test]
+fn scoped_names_follow_the_compiled_pipeline_order() {
+    let entries = SOURCES.iter().map(|s| s.entry).chain(
+        FIELD_MODULES
+            .iter()
+            .flat_map(|(_, entries)| entries.iter().copied()),
+    );
+    let mut names = std::collections::HashSet::new();
+    for (index, entry) in entries.enumerate() {
+        let label = LABELS[index];
+        assert!(names.insert(label), "duplicate {label}");
+        assert_eq!(label.rsplit("::").next(), Some(entry));
+    }
+    assert_eq!(names.len(), LABELS.len());
+    assert_eq!(
+        shader::color::code_gain::MAIN.label(),
+        "color::code_gain::main"
+    );
+    assert_eq!(shader::finish::tone::MAIN.label(), "finish::tone::main");
+    assert_eq!(
+        shader::sensor::color_field_solver::INITIALIZE.label(),
+        "sensor::color_field_solver::initialize"
+    );
+    assert!(shader::display::view::MAIN
+        .shader()
+        .contains("texture_storage_2d<rgba32float"));
+    assert!(shader::display::view_half::MAIN
+        .shader()
+        .contains("texture_storage_2d<rgba16float"));
+}
 
 /// Functions that take `%` of a signed integer. With a negative operand the
 /// Vulkan translation is undefined: an RTX 3050 returned the unsigned
@@ -58,11 +89,7 @@ fn signed_remainders(code: &str) -> Vec<String> {
 
 #[test]
 fn no_shader_takes_the_remainder_of_a_signed_integer() {
-    let mut modules: Vec<String> = kernel_sources()
-        .iter()
-        .enumerate()
-        .map(|(index, source)| kernel_code(index, &source.module))
-        .collect();
+    let mut modules: Vec<_> = SOURCES.iter().map(|source| source.module).collect();
     modules.extend(crate::gpu::color_field_modules());
     modules.sort();
     modules.dedup();
@@ -89,38 +116,32 @@ fn the_check_finds_a_signed_remainder() {
 /// reused-storage render tests.
 #[test]
 fn nodes_size_dispatches_by_the_workgroup_their_shaders_declare() {
-    use crate::nodes::{
-        color::{rgb_prefilter, uv_repair},
-        finish::resize,
-    };
+    use crate::nodes::color::{rgb_prefilter, uv_repair};
     let uv = [uv_repair::WORKGROUP_WIDTH, uv_repair::WORKGROUP_HEIGHT];
-    let sources = kernel_sources();
     for (kernel, expected) in [
         (
-            Kernel::OutputResize,
-            [resize::WORKGROUP_WIDTH, resize::WORKGROUP_HEIGHT],
-        ),
-        (
-            Kernel::RgbPrefilterRange,
+            crate::gpu::shader::color::rgb_prefilter_range::RGB_PREFILTER_RANGE,
             [
                 rgb_prefilter::RANGE_WORKGROUP_WIDTH,
                 rgb_prefilter::RANGE_WORKGROUP_HEIGHT,
             ],
         ),
         (
-            Kernel::SensorWiden,
+            crate::gpu::shader::sensor::sensor_widen::SENSOR_WIDEN,
             [super::super::SENSOR_WIDEN_WORKGROUP, 1],
         ),
-        (Kernel::UvConvert, uv),
-        (Kernel::UvClassify, uv),
-        (Kernel::RawColorChroma, uv),
+        (crate::gpu::shader::color::uv_repair_convert::UV_CONVERT, uv),
         (
-            Kernel::SparseRepair,
-            [crate::nodes::sensor::sparse_repair::WORKGROUP; 2],
+            crate::gpu::shader::color::uv_repair_classify::UV_CLASSIFY,
+            uv,
+        ),
+        (
+            crate::gpu::shader::color::raw_color_blend_chroma::RAW_COLOR_CHROMA,
+            uv,
         ),
     ] {
-        let source = &sources[kernel as usize];
-        let module = wgsl::parse_str(&kernel_code(kernel as usize, &source.module)).unwrap();
+        let source = &SOURCES[kernel.index()];
+        let module = wgsl::parse_str(source.module).unwrap();
         let entry = module
             .entry_points
             .iter()

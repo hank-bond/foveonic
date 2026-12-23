@@ -22,9 +22,6 @@ const NEIGHBORHOOD_INTENSITY_EXPONENT: f32 = 1.2;
 const NEIGHBORHOOD_INTENSITY_LAST: f32 = f32::from_bits(0x3f7ffaa6);
 const RANGE_RADIUS: u32 = 7;
 
-pub(super) fn prepare_stage1(metadata: &Metadata) -> Result<channel_noise::Prepared> {
-    prepare_stage1_on_grid(metadata, super::WorkingGrid::NATIVE)
-}
 pub(super) fn prepare_stage1_on_grid(
     metadata: &Metadata,
     grid: super::WorkingGrid,
@@ -33,14 +30,10 @@ pub(super) fn prepare_stage1_on_grid(
     let sampling = super::color_scale(metadata, grid);
     let energy = super::pool_noise_energy(super::calibration::color_extent(metadata)?, sampling);
     let model = CHANNEL_NOISE_MODEL.map(|v| v * energy);
-    let despeckle = blue_despeckle::Prepared::new(
+    let despeckle = blue_despeckle::NeighborRange::new(
         extent,
         BLUE_SPECKLE_MODEL.map(|v| v * energy as f32),
         1.,
-        0.,
-        [0, 0, extent[0] - 1, extent[1] - 1],
-        blue_despeckle::Stage::NeighborRange,
-        blue_despeckle::MissingContext::Preserve,
     )?;
     // Channel-ratio repair uses the factory Auto estimate. The color route
     // independently uses fixed daylight for its early technical filter.
@@ -71,10 +64,14 @@ pub(super) fn prepare_stage1_on_grid(
 /// adaptive camera matrix response. Its source helper uses factory Auto gains.
 pub(super) fn prepare_stage2(
     metadata: &Metadata,
+    extent: [u32; 2],
     highlight_amount: f32,
     mode: &str,
 ) -> Result<crate::nodes::color::raw_color_blend::Prepared> {
-    Ok(super::stage2::prepare(metadata, highlight_amount, "Auto", mode)?.without_color_response())
+    Ok(
+        super::stage2::prepare(metadata, extent, highlight_amount, "Auto", mode)?
+            .without_color_response(),
+    )
 }
 
 /// These factors change only the coarsest local-contrast kernel.
@@ -190,65 +187,19 @@ fn residual_controls(
     Ok((sharp, power.mul_add(f64::from(base) - 1., 1.) as f32))
 }
 
-/// Shared local contrast receives numerical controls, while this recipe selects
-/// the distinct channel-mixed adaptive sharpening response.
-pub(super) fn build_stage3(
-    graph: &mut crate::graph::Graph,
-    metadata: &Metadata,
-    rgb: usize,
-    detail: usize,
-    mode: &str,
-    controls: super::stage3::Controls,
-) -> Result<usize> {
-    let contrast = super::stage3::build_contrast(graph, metadata, rgb, mode, controls)?;
-    let prepared = if controls.grid.is_native() {
-        prepare_sharpen(metadata, controls.sharpen_level, controls.sharpen_base)?
-    } else {
-        prepare_sharpen_on_grid(
-            metadata,
-            controls.sharpen_level,
-            controls.sharpen_base,
-            controls.grid,
-        )?
-    };
-    let prepared = if let Some(rect) = controls.region {
-        prepared.with_extent([rect[2] - rect[0], rect[3] - rect[1]])?
-    } else {
-        prepared
-    };
-    graph.add(
-        crate::graph::Operation::ProportionalSharpen(std::sync::Arc::new(prepared)),
-        &[contrast, detail],
-    )
-}
-
 pub(super) fn prepare_sharpen(
     metadata: &Metadata,
-    level: usize,
-    base: f32,
+    extent: [u32; 2],
+    controls: super::stage3::Controls,
 ) -> Result<crate::nodes::finish::proportional_sharpen::Prepared> {
-    prepare_sharpen_on_grid(metadata, level, base, super::WorkingGrid::NATIVE)
-}
-fn prepare_sharpen_on_grid(
-    metadata: &Metadata,
-    level: usize,
-    base: f32,
-    grid: super::WorkingGrid,
-) -> Result<crate::nodes::finish::proportional_sharpen::Prepared> {
-    let extent = super::output_grid(metadata, grid)?.extent;
-    let normalization = (metadata.scalar("CaptureISO")? / 100.) as f32;
     crate::nodes::finish::proportional_sharpen::Prepared::new(
         extent,
-        sharpening_table(level, base)?,
-        normalization,
+        sharpening_table(controls.sharpen_level, controls.sharpen_base)?,
+        super::stage3::capture_iso_gain(metadata)?,
         2000.,
         0.2,
-        (if metadata.is_quattro_low() {
-            super::stage3::LOW_SHARPEN_SCALE
-        } else {
-            1.
-        }) * grid.factor().sqrt(),
-        false,
+        super::stage3::sharpen_scale(metadata) * controls.grid.factor().sqrt(),
+        controls.preserve_dark_detail,
     )
 }
 
@@ -268,40 +219,11 @@ fn sharpening_table(level: usize, base: f32) -> Result<Vec<f32>> {
             1., 1., 1., 1., 1., 1., 1.1, 1.2, 1.3, 1.7, 2., 2., 2., 2., 1.7,
         ],
     ];
-    const POSITIONS: [usize; 15] = [
-        0, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384,
-    ];
     if level > 6 || !base.is_finite() || !(-2. ..=2.).contains(&base) {
         return Err("invalid channel-mixed sharpening controls".into());
     }
-    let mut knots = KNOTS[level.saturating_sub(3)];
-    let base = f64::from(base);
-    let tail = knots[14];
-    for value in &mut knots[..14] {
-        *value = if base < 0. {
-            *value * 1.15 * base.mul_add(0.5, 1.)
-        } else {
-            2_f64.mul_add(base, *value * 1.15)
-        };
-    }
-    knots[14] = if base < 0. {
-        base.mul_add(0.5, 1.) * tail * 0.5
-    } else {
-        2_f64.mul_add(base, tail * 0.5)
-    };
-    let mut table = vec![0.; 16384];
-    for segment in 0..14 {
-        let first = POSITIONS[segment];
-        let end = POSITIONS[segment + 1];
-        let delta = (knots[segment + 1] - knots[segment]) as f32;
-        let origin = knots[segment] as f32;
-        for (index, value) in table.iter_mut().enumerate().take(end).skip(first) {
-            let t = ((index - first) as f64 / (end - first) as f64) as f32;
-            *value = t.mul_add(delta, origin);
-        }
-    }
-    table[16383] = knots[14] as f32;
-    Ok(table)
+    let knots = KNOTS[level.saturating_sub(3)];
+    Ok(super::stage3::adaptive_table(knots, 2., base))
 }
 
 fn range_intensity() -> Vec<f32> {

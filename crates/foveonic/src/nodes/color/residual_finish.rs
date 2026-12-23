@@ -1,21 +1,33 @@
 //! Applies residual gains and derives signed detail from reconstructed unsigned code RGB, damped by a highlight mask it can double where it reads it.
+
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Detail, Image, In, LuminanceRatio, Mask, Out, PreparedNode, Rewrite, Run,
+            UniformSlot, UnsignedCodeRgb,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{NodeParameters, ParameterVisitor},
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::residual_finish);
+}
+
 /// Detail reads each sample's eight neighbours and is zero on the outer edge.
-pub(crate) const SUPPORT: u32 = 1;
+const SUPPORT: u32 = 1;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Params {
     shape: [u32; 4],
     controls: [f32; 4],
 }
+
 impl Params {
     pub(crate) fn new(
         extent: [u32; 2],
@@ -43,9 +55,11 @@ impl Params {
             controls: [scale, threshold, adaptive, mask_control],
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
+
+    fn extent(&self) -> [u32; 2] {
         [self.shape[0], self.shape[1]]
     }
+
     pub(crate) fn with_extent(mut self, extent: [u32; 2]) -> Result<Self> {
         if extent.iter().any(|&v| v < 3)
             || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
@@ -55,114 +69,152 @@ impl Params {
         self.shape[..2].copy_from_slice(&extent);
         Ok(self)
     }
+
     /// Detail reads a mask of half its width and height, doubling it with
     /// the selected cubic phases where it reads it.
     pub(crate) fn with_half_size_mask(mut self) -> Self {
         self.shape[3] = 1;
         self
     }
-    pub(crate) fn half_size_mask(&self) -> bool {
+
+    fn half_size_mask(&self) -> bool {
         self.shape[3] != 0
     }
-    pub(crate) fn rgb_key(&self) -> Key {
-        let [_, _, adaptive_gain, _] = self.controls;
-        Key::pod(&self.extent()).with(&adaptive_gain)
+}
+
+pub struct Rgb {
+    pub params: Params,
+    pub wait_for_reconstruction: bool,
+}
+
+impl NodeParameters for Rgb {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&self.params.extent());
+        let [_, _, adaptive_gain, _] = self.params.controls;
+        visitor.scalar(&adaptive_gain);
     }
-    pub(crate) fn detail_key(&self) -> Key {
+}
+
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
         let [scale, threshold, _, mask_control] = self.controls;
-        Key::pod(&self.shape).with(&[scale, threshold, mask_control])
+        visitor.scalar(&self.shape);
+        visitor.scalar(&[scale, threshold, mask_control]);
+    }
+}
+
+pub(crate) struct RgbPorts {
+    params: UniformSlot<Self, Params>,
+    pub rgb: Rewrite<Self, UnsignedCodeRgb>,
+    pub gain: In<Self, LuminanceRatio>,
+}
+
+impl PreparedNode for Rgb {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = RgbPorts;
+    type Output = Image<UnsignedCodeRgb>;
+
+    fn node_label(&self) -> &'static str {
+        "finish reconstruction residual"
     }
 
-    fn check_inputs(&self, rgb: &ReadGuard, residual: &ReadGuard) -> Result<()> {
-        let [w, h] = self.extent();
-        let pixels = u64::from(w) * u64::from(h);
-        if rgb.size() != pixels * 12 || residual.size() != pixels * 4 {
-            return Err("residual finishing input geometry mismatch".into());
+    fn describe_ports(&self, b: &mut Builder<RgbPorts>) -> RgbPorts {
+        b.require_extent(self.params.extent());
+        RgbPorts {
+            params: b.uniform(),
+            rgb: b.rewrite(
+                "residual.rgb",
+                UnsignedCodeRgb,
+                Inherited,
+                SupportRule::Pointwise,
+                Window::Whole,
+            ),
+            gain: b.input(LuminanceRatio, SupportRule::Pointwise, Window::Whole),
         }
-        Ok(())
+    }
+
+    fn execute(&self, ctx: &mut Run<RgbPorts>, ports: RgbPorts) -> Result<Self::Output> {
+        let gain = ctx.read(ports.gain);
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        let mut target = ctx.rewrite_or_output(ports.rgb)?;
+        let (source, destination) = target.bindings();
+        let residual = gain.binding();
+        if let Some(source) = source {
+            shader::ResidualFinish {
+                source,
+                residual,
+                params,
+                destination,
+            }
+            .dispatch(ctx);
+        } else {
+            shader::ResidualFinishInPlace {
+                residual,
+                params,
+                destination,
+            }
+            .dispatch(ctx);
+        }
+        Ok(target.output)
     }
 }
 
-pub(crate) fn rgb(
-    gpu: &Context,
-    mut input: ReadGuard,
-    residual: &ReadGuard,
-    params: &Params,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    params.check_inputs(&input, residual)?;
-    let [width, height] = params.extent();
-    let groups = [width.div_ceil(8), height.div_ceil(8)];
-    let uniform = gpu.uniform(params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    let output = if gpu.take_for_rewrite(&input) {
-        gpu.dispatch(
-            Kernel::ResidualFinishInPlace,
-            &mut [
-                (1, Read(residual)),
-                (3, Read(&uniform)),
-                (4, Write(input.write())),
-            ],
-            groups,
-            &mut trace,
-        );
-        input
-    } else {
-        let mut output = gpu.storage("Residual-adjusted code RGB", input.size())?;
-        gpu.dispatch(
-            Kernel::ResidualFinish,
-            &mut [
-                (0, Read(&input)),
-                (1, Read(residual)),
-                (3, Read(&uniform)),
-                (4, Write(output.write())),
-            ],
-            groups,
-            &mut trace,
-        );
-        output
-    };
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+pub(crate) struct DetailPorts {
+    params: UniformSlot<Self, Params>,
+    pub rgb: In<Self, UnsignedCodeRgb>,
+    pub gain: In<Self, LuminanceRatio>,
+    pub mask: In<Self, Mask>,
+    pub output: Out<Self, Detail>,
 }
 
-pub(crate) fn detail(
-    gpu: &Context,
-    input: &ReadGuard,
-    residual: &ReadGuard,
-    mask: &ReadGuard,
-    params: &Params,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    params.check_inputs(input, residual)?;
-    let [w, h] = params.extent();
-    let mask_extent = if params.half_size_mask() {
-        [w / 2, h / 2]
-    } else {
-        [w, h]
-    };
-    let mask_matches = (!params.half_size_mask() || (w % 2 == 0 && h % 2 == 0))
-        && mask.size() == crate::nodes::sensor::byte_mask::bytes(mask_extent);
-    if !mask_matches {
-        return Err("residual detail mask geometry mismatch".into());
+impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = DetailPorts;
+    type Output = Image<Detail>;
+
+    fn node_label(&self) -> &'static str {
+        "derive signed residual detail"
     }
-    let uniform = gpu.uniform(params)?;
-    let mut output = gpu.storage("Damped signed residual detail", residual.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::ResidualSharp,
-        &mut [
-            (0, Read(input)),
-            (1, Read(residual)),
-            (2, Read(mask)),
-            (3, Read(&uniform)),
-            (4, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn describe_ports(&self, b: &mut Builder<DetailPorts>) -> DetailPorts {
+        b.require_extent(self.extent());
+        let halo = SupportRule::Halo {
+            radius: SUPPORT,
+            alignment: 1,
+        };
+        let (mask_grid, mask_support) = if self.half_size_mask() {
+            (Fixed(self.extent().map(|v| v / 2)), SupportRule::Global)
+        } else {
+            (Inherited, SupportRule::Pointwise)
+        };
+        DetailPorts {
+            params: b.uniform(),
+            rgb: b.input(UnsignedCodeRgb, halo, Window::Whole),
+            gain: b.input(LuminanceRatio, halo, Window::Whole),
+            mask: b.input_grid(Mask, mask_grid, mask_support, Window::Whole),
+            output: b.output("reconstruction.detail", Detail, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<DetailPorts>, ports: DetailPorts) -> Result<Self::Output> {
+        let rgb = ctx.read(ports.rgb);
+        let gain = ctx.read(ports.gain);
+        let mask = ctx.read(ports.mask);
+        let [w, h] = ctx.extent;
+        if self.half_size_mask() && (!w.is_multiple_of(2) || !h.is_multiple_of(2)) {
+            return Err("half-size mask requires even residual dimensions".into());
+        }
+        let mut output = ctx.output(ports.output)?;
+        shader::ResidualSharp {
+            source: rgb.binding(),
+            residual: gain.binding(),
+            mask: mask.binding(),
+            params: &ctx.upload_uniform(ports.params, self)?,
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

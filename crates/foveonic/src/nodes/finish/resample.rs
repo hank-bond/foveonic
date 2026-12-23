@@ -1,12 +1,14 @@
 //! Prepares camera resampling weights and leaves image calculations on the GPU.
 
-use crate::gpu::Binding::{Read, Write};
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::resample);
+}
+#[cfg(test)]
+use crate::graph::contract::{InitialContents::Zeroed, Scratch};
+use crate::graph::contract::{ReadBinding, Run, WriteBinding};
 // Adapted with owner permission from Foveonic filtering/resample{,-params}.rs at e47af35.
-use crate::{
-    gpu::{Context, Kernel},
-    profile::Profile,
-    source::Result,
-};
+use crate::source::Result;
 use bytemuck::{Pod, Zeroable};
 #[cfg(test)]
 #[path = "resample_test.rs"]
@@ -24,6 +26,13 @@ pub(crate) struct Prepared {
     starts: Vec<i32>,
 }
 impl Prepared {
+    pub(crate) fn upload_bytes(&self) -> Option<u64> {
+        use crate::render::allocation::uploaded_bytes;
+        uploaded_bytes::<Params>(1)?
+            .checked_add(uploaded_bytes::<f32>(self.weights.len())?)?
+            .checked_add(uploaded_bytes::<i32>(self.starts.len())?)
+    }
+
     pub(crate) fn new(source: [u32; 2], target: [u32; 2], tiles: u32, scale: f32) -> Result<Self> {
         if !(0.375..=3.).contains(&scale)
             || source.contains(&0)
@@ -105,56 +114,45 @@ impl Prepared {
         })
     }
 }
+#[cfg(test)]
 pub(crate) fn apply(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    apply_components(gpu, input, p, 3, profile)
-}
-pub(crate) fn apply_scalar(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    apply_components(gpu, input, p, 1, profile)
-}
-fn apply_components(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    input: Scratch<f32>,
     p: &Prepared,
     components: u32,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    let [w, h, tiles, _] = p.params.source;
+) -> Result<Scratch<f32>> {
     let [ow, oh, _, _] = p.params.output;
-    if input.size() != u64::from(w) * u64::from(h) * u64::from(tiles) * u64::from(components) * 4 {
-        return Err("polyphase input extent mismatch".into());
-    }
-    let mut output = gpu.storage(
+    let mut output = ctx.scratch_plane_over(
         "Native polyphase image",
-        u64::from(ow) * u64::from(oh) * u64::from(tiles) * u64::from(components) * 4,
+        Zeroed,
+        [ow * components, oh * p.params.source[2]],
     )?;
+    apply_into(ctx, input.read(), p, components, output.write())?;
+    Ok(output)
+}
+pub(crate) fn apply_into(
+    ctx: &mut Run<impl Sized>,
+    input_pixels: ReadBinding<f32>,
+    p: &Prepared,
+    components: u32,
+    output_pixels: WriteBinding<f32>,
+) -> Result<()> {
+    let [w, h, tiles, _] = p.params.source;
+    input_pixels.check_size([w, h, tiles, components])?;
     let mut geometry = p.params;
     geometry.source[3] = components;
-    let params = gpu.uniform(&geometry)?;
-    let weights = gpu.upload("Native polyphase coefficients", &p.weights)?;
-    let starts = gpu.upload("Native polyphase source starts", &p.starts)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::Resample,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&weights)),
-            (2, Read(&params)),
-            (3, Write(output.write())),
-            (4, Read(&starts)),
-        ],
-        [ow.div_ceil(8), (oh * tiles).div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    let [ow, oh, _, _] = geometry.output;
+    shader::Main {
+        input_pixels,
+        params: &ctx.uniform(&geometry)?,
+        coefficients: ctx
+            .upload_table("Native polyphase coefficients", &p.weights)?
+            .binding(),
+        starts: ctx
+            .upload_table("Native polyphase source starts", &p.starts)?
+            .binding(),
+        output_pixels,
+    }
+    .dispatch_over(ctx.gpu, [ow, oh * geometry.source[2]]);
+    Ok(())
 }

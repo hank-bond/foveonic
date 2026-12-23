@@ -1,12 +1,17 @@
 //! Repairs ordered mono clusters with parallel candidate scoring and stable source-order ties.
 
+mod shader {
+    use super::{Batch as Params, Job};
+    crate::gpu::bindings!(sensor::luma_cluster);
+}
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run, TableSlot, UniformSlot,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
 use std::collections::BTreeSet;
@@ -44,7 +49,7 @@ fn overlaps(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
-#[derive(Clone, Debug)]
+#[derive(NodeParameters, Clone, Debug)]
 pub struct Prepared {
     extent: [u32; 2],
     // Shared tables are fingerprinted once. Each edit asks for the key again.
@@ -182,9 +187,13 @@ impl Prepared {
         }
         let mut jobs = Vec::new();
         let mut batches = Vec::new();
+        // One uniform per dispatch. Split levels at WebGPU’s portable limit.
+        let limit = wgpu::Limits::default().max_compute_workgroups_per_dimension as usize;
         for level in levels {
-            batches.push([u32::try_from(jobs.len())?, u32::try_from(level.len())?]);
-            jobs.extend(level);
+            for batch in level.chunks(limit) {
+                batches.push([u32::try_from(jobs.len())?, u32::try_from(batch.len())?]);
+                jobs.extend_from_slice(batch);
+            }
         }
         Ok(Self {
             extent,
@@ -194,71 +203,82 @@ impl Prepared {
             candidates: candidates.into(),
         })
     }
+    pub(crate) fn is_identity(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.extent)
-            .join(self.jobs.key())
-            .join(self.batches.key())
-            .join(self.points.key())
-            .join(self.candidates.key())
-    }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.jobs.account(retained);
-        self.batches.account(retained);
-        self.points.account(retained);
-        self.candidates.account(retained);
-    }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    if input.size() != u64::from(width) * u64::from(height) * 4 {
-        return Err("luma cluster input does not match its extent".into());
+
+pub(crate) struct Ports {
+    pub blue: Rewrite<Self, CorrectedSensorBlue>,
+    work: Option<Work>,
+}
+
+struct Work {
+    jobs: TableSlot<Ports, Job>,
+    points: TableSlot<Ports, [u32; 4]>,
+    candidates: TableSlot<Ports, u32>,
+    batches: Vec<UniformSlot<Ports, Batch>>,
+}
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "repair ordered blue defect clusters"
     }
-    if prepared.jobs.is_empty() {
-        return Ok(input);
-    }
-    let mut output = gpu.own_or_copy(input, "Cluster-repaired blue")?;
-    let points = gpu.upload("Luma cluster points", &prepared.points)?;
-    let candidates = gpu.upload("Luma cluster candidates", &prepared.candidates)?;
-    let jobs = gpu.upload("Luma cluster jobs", &prepared.jobs)?;
-    let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
-    let dispatch_count = prepared
-        .batches
-        .iter()
-        .map(|b| b[1].div_ceil(maximum_groups))
-        .sum();
-    let mut trace = gpu.trace(profile.mode.gpu(), dispatch_count);
-    for &[start, count] in prepared.batches.iter() {
-        for offset in (0..count).step_by(maximum_groups as usize) {
-            let uniform = gpu.uniform(&Batch {
-                width,
-                first_job: start + offset,
-                _padding: [0; 2],
-            })?;
-            gpu.dispatch(
-                Kernel::LumaCluster,
-                &mut [
-                    (0, Read(&uniform)),
-                    (1, Read(&points)),
-                    (2, Read(&candidates)),
-                    (3, Write(output.write())),
-                    (4, Read(&jobs)),
-                ],
-                [(count - offset).min(maximum_groups), 1],
-                &mut trace,
-            );
+    type Ports = Ports;
+    type Output = Image<CorrectedSensorBlue>;
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        builder.require_extent(self.extent());
+        Ports {
+            blue: builder.rewrite(
+                "luma-clusters.blue",
+                CorrectedSensorBlue,
+                foveonic_engine::Geometry::Fixed(self.extent()),
+                SupportRule::Global,
+                Window::Whole,
+            ),
+            work: (!self.is_identity()).then(|| Work {
+                jobs: builder.table_slot("Luma cluster jobs", self.jobs.len()),
+                points: builder.table_slot("Luma cluster points", self.points.len()),
+                candidates: builder.table_slot("Luma cluster candidates", self.candidates.len()),
+                batches: builder.uniforms(self.batches.len()),
+            }),
         }
     }
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
+        let Some(work) = ports.work else {
+            return ctx.forward(ports.blue);
+        };
+        let mut output = ctx.rewrite(ports.blue)?;
+        let jobs = ctx.upload_declared(work.jobs, &self.jobs)?;
+        let points = ctx.upload_declared(work.points, &self.points)?;
+        let candidates = ctx.upload_declared(work.candidates, &self.candidates)?;
+        let [width, _] = self.extent();
+        for (&[first_job, count], slot) in self.batches.iter().zip(work.batches) {
+            let params = Batch {
+                width,
+                first_job,
+                _padding: [0; 2],
+            };
+            shader::LumaCluster {
+                params: &ctx.upload_uniform(slot, &params)?,
+                points: points.binding(),
+                candidates: candidates.binding(),
+                blue: output.binding(),
+                jobs: jobs.binding(),
+            }
+            .dispatch_groups(ctx.gpu, [count, 1]);
+        }
+        Ok(output)
+    }
 }
+
 #[cfg(test)]
 #[path = "luma_cluster_test.rs"]
 mod tests;

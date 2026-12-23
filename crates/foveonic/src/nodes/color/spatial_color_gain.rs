@@ -1,26 +1,56 @@
 //! Multiplies red and blue by prepared spatial gains while preserving green.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, NodeIdentity, PreparedNode, Run, Sensor, TableSlot, Transform,
+            UniformSlot,
+        },
+        SupportRule::Pointwise,
+        Window::Whole,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::{Axis, Params};
+    crate::gpu::bindings!(color::spatial_color_gain);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    shape: [u32; 4],
+    spacing: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Axis {
+    knot: [u32; 4],
+}
 
 pub(crate) struct Grid {
     pub extent: [u32; 2],
     pub values: Vec<f32>,
 }
+
+#[derive(Clone)]
 pub(crate) struct Prepared {
-    extent: [u32; 2],
     shape: [u32; 4],
-    tables: Vec<f32>,
-    axes: Vec<[u32; 4]>,
+    tables: Shared<f32>,
+    axes: Shared<Axis>,
     inverse_spacing: [f32; 2],
+    identity: bool,
 }
+
+pub(crate) struct Named {
+    gain: Prepared,
+    output: &'static str,
+}
+
 fn pair(v: f64) -> [f32; 2] {
     let h = v as f32;
     [h, (v - f64::from(h)) as f32]
@@ -55,31 +85,37 @@ impl Prepared {
             if knot + 1 >= red.extent[0] {
                 return Err("spatial color-gain knot outside grid".into());
             }
-            axes.push([knot, x - start, 0, 0]);
+            axes.push(Axis {
+                knot: [knot, x - start, 0, 0],
+            });
         }
         for y in 0..extent[1] {
             let q = (y as f32 / (extent[1] - 1) as f32) * (red.extent[1] - 1) as f32;
             let low = q.floor() as u32;
             let high = q.ceil() as u32;
-            axes.push([low, high, (q - low as f32).to_bits(), 0]);
+            axes.push(Axis {
+                knot: [low, high, (q - low as f32).to_bits(), 0],
+            });
         }
         let mut tables = red.values;
         tables.extend(blue.values);
         Ok(Self {
-            extent,
+            identity: tables.iter().all(|&gain| gain == 1.),
             shape: [extent[0], extent[1], red.extent[0], red.extent[1]],
-            tables,
-            axes,
+            tables: tables.into(),
+            axes: axes.into(),
             inverse_spacing: pair(1. / spacing),
         })
     }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        self.extent
+
+    pub(crate) fn named(self, output: &'static str) -> Named {
+        Named { gain: self, output }
     }
+
     /// Sample the existing native gain field at each pooled cell's center.
     /// Edge padding repeats the gain of the same completed sensor cell.
     pub(crate) fn on_grid(mut self, grid: crate::render::WorkingGrid) -> Result<Self> {
-        if grid.native != self.extent {
+        if grid.native != self.shape[..2] {
             return Err("spatial color-gain working grid differs from source".into());
         }
         let coordinate = |axis: usize, pixel: u32| {
@@ -95,64 +131,103 @@ impl Prepared {
             axes.push(self.axes[coordinate(0, x)]);
         }
         for y in 0..grid.extent[1] {
-            axes.push(self.axes[self.extent[0] as usize + coordinate(1, y)]);
+            axes.push(self.axes[self.shape[0] as usize + coordinate(1, y)]);
         }
-        self.axes = axes;
-        self.extent = grid.extent;
+        self.axes = axes.into();
         self.shape[..2].copy_from_slice(&grid.extent);
         Ok(self)
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.shape)
-            .slice(&self.tables)
-            .slice(&self.axes)
-            .with(&self.inverse_spacing)
+}
+
+impl Named {
+    pub(crate) fn passes_through(&self) -> bool {
+        self.gain.identity
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    if input.size() != u64::from(prepared.extent[0]) * u64::from(prepared.extent[1]) * 12 {
-        return Err("spatial color-gain input geometry differs".into());
+impl NodeIdentity for Named {
+    fn node_key(&self, _: &str) -> Key {
+        Key::pod(&self.gain.shape)
+            .with_shared(&self.gain.tables)
+            .with_shared(&self.gain.axes)
+            .with(&self.gain.inverse_spacing)
     }
-    if prepared.tables.iter().all(|&gain| gain == 1.) {
-        return Ok(input.clone());
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        self.gain.tables.account(bytes);
+        self.gain.axes.account(bytes);
+        Some(())
     }
-    let uniform = gpu.uniform(&[
-        prepared.shape[0],
-        prepared.shape[1],
-        prepared.shape[2],
-        prepared.shape[3],
-        prepared.inverse_spacing[0].to_bits(),
-        prepared.inverse_spacing[1].to_bits(),
-        0,
-        0,
-    ])?;
-    let tables = gpu.upload("Spatial color gain knots", &prepared.tables)?;
-    let axes = gpu.upload("Spatial color gain axes", &prepared.axes)?;
-    let mut output = gpu.storage("Spatially corrected camera RGB", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
-        Kernel::SpatialColorGain,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&tables)),
-            (3, Read(&axes)),
-            (4, Write(output.write())),
-        ],
-        [
-            prepared.extent[0].div_ceil(8),
-            prepared.extent[1].div_ceil(8),
-        ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+}
+
+pub(crate) struct Ports {
+    pub image: Transform<Self, Sensor>,
+    work: Option<Work>,
+}
+
+struct Work {
+    params: UniformSlot<Ports, Params>,
+    tables: TableSlot<Ports, f32>,
+    axes: TableSlot<Ports, Axis>,
+}
+
+impl PreparedNode for Named {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+
+    fn node_label(&self) -> &'static str {
+        "apply spatial color gain"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.gain.shape[0], self.gain.shape[1]]);
+        let passes_through = self.passes_through();
+        Ports {
+            image: b.transform(
+                self.output,
+                Sensor,
+                Inherited,
+                Pointwise,
+                Whole,
+                passes_through,
+            ),
+            work: (!passes_through).then(|| Work {
+                params: b.uniform(),
+                tables: b.table_slot("Spatial color gain knots", self.gain.tables.len()),
+                axes: b.table_slot("Spatial color gain axes", self.gain.axes.len()),
+            }),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let gain = &self.gain;
+        let (input, output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
+        };
+        let work = ports.work.ok_or("missing spatial gain bindings")?;
+        let [hi, lo] = gain.inverse_spacing;
+        let params = ctx.upload_uniform(
+            work.params,
+            &Params {
+                shape: gain.shape,
+                spacing: [hi.to_bits(), lo.to_bits(), 0, 0],
+            },
+        )?;
+        let tables = ctx.upload_declared(work.tables, &gain.tables)?;
+        let axes = ctx.upload_declared(work.axes, &gain.axes)?;
+        let mut output = ctx.output(output)?;
+        shader::SpatialColorGain {
+            source: input.binding(),
+            params: &params,
+            tables: tables.binding(),
+            axes: axes.binding(),
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

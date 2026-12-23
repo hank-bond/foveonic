@@ -567,14 +567,13 @@ impl Metadata {
         let lists: usize = self
             .lists
             .iter()
-            .map(|(k, list)| {
-                k.capacity()
+            .map(|(key, list)| {
+                key.capacity()
                     + list
-                        .names()
-                        .map(|name| {
-                            name.len()
-                                + list.get(name).map_or(0, String::capacity)
-                                + std::mem::size_of::<(String, String)>()
+                        .0
+                        .iter()
+                        .map(|(name, value)| {
+                            name.len() + value.capacity() + std::mem::size_of::<(String, String)>()
                         })
                         .sum::<usize>()
             })

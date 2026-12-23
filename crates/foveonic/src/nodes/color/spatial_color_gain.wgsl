@@ -2,10 +2,12 @@ struct Params {
     shape: vec4<u32>, spacing: vec4<u32>
 }
 
+struct Axis { knot: vec4<u32> }
+
 @group(0) @binding(0) var<storage, read> source: array<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
 @group(0) @binding(2) var<storage, read> tables: array<f32>;
-@group(0) @binding(3) var<storage, read> axes: array<vec4<u32>>;
+@group(0) @binding(3) var<storage, read> axes: array<Axis>;
 @group(0) @binding(4) var<storage, read_write> destination: array<f32>;
 
 @compute @workgroup_size(8, 8)
@@ -16,8 +18,8 @@ fn spatial_color_gain(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let i = (id.y * shape.x + id.x) * 3u;
     destination[i + 1u] = source[i + 1u];
-    let x = axes[id.x];
-    let y = axes[shape.x + id.y];
+    let x = axes[id.x].knot;
+    let y = axes[shape.x + id.y].knot;
     let fraction = bitcast<f32>(y.z);
     for (var channel = 0u;channel<2u;channel++) {
         let base = channel * shape.z * shape.w;

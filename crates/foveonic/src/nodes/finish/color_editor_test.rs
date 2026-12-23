@@ -1,5 +1,6 @@
 //! Checks six-color response, neutral protection and identical gain for color and monochrome samples.
 use super as color_editor;
+use crate::graph::contract::{check_allocation, run_for_test, test_outputs, PreparedNode};
 use crate::{color_space::ColorSpace, gpu::Context, profile::Profile};
 
 #[test]
@@ -12,9 +13,22 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
         .flat_map(|i| [if i == 0 { -1. } else { 100. }; 3])
         .collect();
     let input = gpu.upload("Mono fixture", &mono).unwrap();
-    let read = |buffer: &crate::gpu::ReadGuard| {
-        let bytes = gpu.readback(buffer).unwrap();
-        bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
+    let edit = |params: &color_editor::Prepared, guide: &crate::gpu::ReadGuard| {
+        let before = gpu.executor().activity();
+        let output = run_for_test(
+            gpu.executor(),
+            "LinearColorEditor",
+            params,
+            extent,
+            &[&input, guide],
+            &mut Profile::default(),
+        )
+        .unwrap();
+        let forwarded = output.buffer().shares_storage(&input);
+        let dispatches = gpu.executor().activity().since(before).dispatches;
+        let bytes = gpu.readback(output.buffer()).unwrap();
+        let pixels = bytemuck::cast_slice::<u8, f32>(&bytes).to_vec();
+        (pixels, forwarded, dispatches)
     };
     // Use explicit reference coordinates to isolate the response arithmetic.
     for (sector, color) in [
@@ -31,8 +45,7 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
         let guide = gpu
             .upload("Color fixture", &color.map(|v| v * 1000.).repeat(n))
             .unwrap();
-        let mut params = color_editor::Params::new(
-            extent,
+        let mut params = color_editor::Prepared::new(
             color_editor::Controls::from_lightness([0.; 8]),
             ColorSpace::Srgb,
             4096.,
@@ -42,32 +55,18 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
         );
         params.guide_matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
         assert_eq!(
-            read(
-                &color_editor::apply(
-                    &gpu,
-                    &input,
-                    &guide,
-                    params,
-                    extent,
-                    &mut Profile::default()
-                )
-                .unwrap()
-            ),
-            mono
+            params.declared_scratch_bytes(extent, &[true], &test_outputs(&params, extent)),
+            Some(0)
         );
+        let (neutral, forwarded, dispatches) = edit(&params, &guide);
+        assert_eq!(neutral, mono);
+        assert!(forwarded);
+        assert_eq!(dispatches, 0);
         for sign in [-1., 1.] {
             params.bands[[0, 2, 3, 4, 5, 7][sector]][2] = sign * 0.15;
-            let result = read(
-                &color_editor::apply(
-                    &gpu,
-                    &input,
-                    &guide,
-                    params,
-                    extent,
-                    &mut Profile::default(),
-                )
-                .unwrap(),
-            );
+            let (result, forwarded, dispatches) = edit(&params, &guide);
+            assert!(!forwarded);
+            assert_eq!(dispatches, 3);
             assert!(result.iter().all(|v| v.is_finite()));
             assert!(
                 (result[3] - 100.) * sign > 0.,
@@ -79,10 +78,7 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
                 .iter()
                 .all(|p| p[0] == p[1] && p[1] == p[2]));
             let gray = gpu.upload("Gray fixture", &vec![1000_f32; n * 3]).unwrap();
-            let gray_result = read(
-                &color_editor::apply(&gpu, &input, &gray, params, extent, &mut Profile::default())
-                    .unwrap(),
-            );
+            let (gray_result, _, _) = edit(&params, &gray);
             assert!(gray_result
                 .iter()
                 .zip(&mono)
@@ -90,8 +86,7 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
         }
     }
     let black = gpu.upload("Black guide", &vec![0_f32; n * 3]).unwrap();
-    let params = color_editor::Params::new(
-        extent,
+    let params = color_editor::Prepared::new(
         color_editor::Controls::from_lightness([-1.; 8]),
         ColorSpace::Srgb,
         4096.,
@@ -99,20 +94,49 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
         1.,
         false,
     );
-    assert_eq!(
-        read(
-            &color_editor::apply(
-                &gpu,
-                &input,
-                &black,
-                params,
-                extent,
-                &mut Profile::default()
+    let (result, _, _) = edit(&params, &black);
+    assert_eq!(result, mono);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn both_editors_require_matching_image_and_guide_grids() {
+    use super::super::advanced_color;
+    use crate::graph::contract::run_for_test_with_grids;
+    fn check(node: &impl PreparedNode) {
+        let gpu = Context::test();
+        let image = gpu.upload("editor RGB", &[0.2_f32; 5 * 3 * 3]).unwrap();
+        let guide = gpu.upload("editor guide", &[0.5_f32; 5 * 3 * 3]).unwrap();
+        let grid = [5, 3];
+        let swapped = [3, 5];
+        for (image_grid, guide_grid) in [(grid, swapped), (swapped, grid)] {
+            let before = gpu.executor().activity();
+            assert!(run_for_test_with_grids(
+                gpu.executor(),
+                node.node_label(),
+                node,
+                grid,
+                &[(&image, image_grid), (&guide, guide_grid)],
+                &mut Profile::default(),
             )
-            .unwrap()
-        ),
-        mono
-    );
+            .is_err());
+            assert_eq!(gpu.executor().activity().since(before).dispatches, 0);
+        }
+    }
+    let space = ColorSpace::Srgb;
+    let controls = color_editor::Controls::from_lightness([0.25; 8]);
+    check(&color_editor::Prepared::new(
+        controls, space, 1., 1., 1., false,
+    ));
+    check(&std::sync::Arc::new(advanced_color::Prepared::new(
+        Default::default(),
+        space,
+        1.,
+        1.,
+        0.,
+        false,
+        None,
+    )));
 }
 
 #[test]
@@ -137,8 +161,7 @@ fn gpu_color_and_monochrome_share_the_same_chromaticity_preserving_gain() {
     let color_input = gpu
         .upload("Color brightness and signed headroom", &color)
         .unwrap();
-    let params = color_editor::Params::new(
-        extent,
+    let params = color_editor::Prepared::new(
         color_editor::Controls::from_lightness([
             0.3,
             (0.3 + -0.2) * 0.5,
@@ -156,10 +179,15 @@ fn gpu_color_and_monochrome_share_the_same_chromaticity_preserving_gain() {
         false,
     );
     let read = |input: &crate::gpu::ReadGuard| {
-        let output =
-            color_editor::apply(&gpu, input, &guide, params, extent, &mut Profile::default())
-                .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = check_allocation(
+            gpu.executor(),
+            "LinearColorEditor",
+            &params,
+            extent,
+            &[(input, extent), (&guide, extent)],
+            &[true],
+        );
+        let bytes = gpu.readback(output.buffer()).unwrap();
         bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
     };
     let mono = read(&mono);
@@ -210,22 +238,21 @@ fn gpu_editor_hue_saturation_neutral_and_monochrome_contracts() {
         ] {
             let source = pixel.repeat(n);
             let input = gpu.upload(name, &source).unwrap();
-            let read = |params| {
-                let output = color_editor::apply(
-                    &gpu,
-                    &input,
-                    &input,
-                    params,
+            let read = |params: color_editor::Prepared| {
+                let output = run_for_test(
+                    gpu.executor(),
+                    "LinearColorEditor",
+                    &params,
                     extent,
+                    &[&input, &input],
                     &mut Profile::default(),
                 )
                 .unwrap();
-                let bytes = gpu.readback(&output).unwrap();
+                let bytes = gpu.readback(output.buffer()).unwrap();
                 bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
             };
             let mut c = color_editor::Controls::default();
-            let params =
-                |c, mono| color_editor::Params::new(extent, c, space, 4096., 4096., 1., mono);
+            let params = |c, mono| color_editor::Prepared::new(c, space, 4096., 4096., 1., mono);
             assert_eq!(read(params(c, false)), source);
             c.master.hue = 1.;
             c.master.saturation = 0.5;
@@ -283,18 +310,17 @@ fn gpu_editor_eight_ranges_leave_unselected_color_centers_unchanged() {
         controls.bands[selected].hue = 0.8;
         controls.bands[selected].saturation = -0.4;
         let mut params =
-            color_editor::Params::new(extent, controls, ColorSpace::Srgb, 4096., 4096., 1., false);
+            color_editor::Prepared::new(controls, ColorSpace::Srgb, 4096., 4096., 1., false);
         params.guide_matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
-        let output = color_editor::apply(
-            &gpu,
-            &input,
-            &input,
-            params,
+        let output = check_allocation(
+            gpu.executor(),
+            "LinearColorEditor",
+            &params,
             extent,
-            &mut Profile::default(),
-        )
-        .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+            &[(&input, extent), (&input, extent)],
+            &[true],
+        );
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         for (band, expected) in colors.iter().enumerate() {
             let index = (8 * 256 + band * 32 + 16) * 3;
@@ -328,7 +354,12 @@ fn gpu_color_range_picker_shares_overlap_and_neutral_protection() {
     ] {
         let source = gpu.upload("pick colors", &rgb.repeat(25)).unwrap();
         let before = gpu.executor().activity();
-        let picked = color_editor::pick(&gpu, &source, params).unwrap();
+        let picked = color_editor::pick(
+            &gpu,
+            crate::graph::contract::ReadBinding::new(&source),
+            params,
+        )
+        .unwrap();
         assert!(
             picked
                 .weights
@@ -340,7 +371,15 @@ fn gpu_color_range_picker_shares_overlap_and_neutral_protection() {
         assert_eq!(gpu.executor().activity().since(before).readback_bytes, 48);
         let mut corner = params;
         corner.shape[2..].copy_from_slice(&[0, 0]);
-        assert_eq!(color_editor::pick(&gpu, &source, corner).unwrap(), picked);
+        assert_eq!(
+            color_editor::pick(
+                &gpu,
+                crate::graph::contract::ReadBinding::new(&source),
+                corner
+            )
+            .unwrap(),
+            picked
+        );
     }
 }
 
@@ -363,6 +402,11 @@ fn gpu_color_picker_neighborhood_stays_inside_the_active_crop() {
         })
         .collect();
     let guide = gpu.upload("cropped color", &pixels).unwrap();
-    let picked = color_editor::pick(&gpu, &guide, params).unwrap();
+    let picked = color_editor::pick(
+        &gpu,
+        crate::graph::contract::ReadBinding::new(&guide),
+        params,
+    )
+    .unwrap();
     assert_eq!(picked.weights, [1., 0., 0., 0., 0., 0., 0., 0.]);
 }

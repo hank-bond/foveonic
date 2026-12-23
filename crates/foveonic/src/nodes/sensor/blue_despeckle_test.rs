@@ -2,72 +2,45 @@
 use super::*;
 #[test]
 fn rejects_invalid_geometry_and_noise() {
-    assert!(Prepared::new(
-        [19, 17],
-        [1.; 3],
-        1.,
-        10.,
-        [3, 3, 16, 14],
-        Stage::General,
-        MissingContext::Reject
-    )
-    .is_ok());
-    assert!(Prepared::new(
-        [19, 17],
-        [1.; 3],
-        1.,
-        10.,
-        [3, 3, 16, 14],
-        Stage::DarkPairs,
-        MissingContext::Reject
-    )
-    .is_err());
-    assert!(Prepared::new(
-        [19, 18],
-        [f32::NAN; 3],
-        1.,
-        10.,
-        [3, 3, 16, 14],
-        Stage::DarkPairs,
-        MissingContext::Reject
-    )
-    .is_err());
+    assert!(Prepared::general([19, 17], [1.; 3], 1., [3, 3, 16, 14]).is_ok());
+    assert!(Prepared::dark_pairs([19, 17], [1.; 3], 1., 10.).is_err());
+    assert!(Prepared::dark_pairs([19, 18], [f32::NAN; 3], 1., 10.).is_err());
 }
 
 #[test]
 #[ignore = "gpu"]
 fn physical_bottom_pairs_preserve_pixels_without_inventing_tail_context() {
-    let extent = [24_u32, 20_u32];
-    let mut pixels = vec![100_f32; (extent[0] * extent[1]) as usize];
-    let x = 10;
-    let y = extent[1] - 6;
-    pixels[(y * extent[0] + x) as usize] = 0.;
-    pixels[((y + 1) * extent[0] + x) as usize] = 0.;
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let source = gpu
-        .upload("Dark pair at physical bottom context", &pixels)
-        .unwrap();
-    let prepared = |policy| {
-        Prepared::new(
+    // At height 20 the last row of the enlarged window is missing.
+    for height in [20, 22] {
+        let extent = [24, height];
+        let first = 14 * 24 + 10;
+        let second = first + 24;
+        let mut pixels = vec![100_f32; (24 * height) as usize];
+        pixels[first] = 0.;
+        pixels[second] = 0.;
+        let source = gpu.upload("Dark pair near the bottom", &pixels).unwrap();
+        let prepared = Prepared::dark_pairs(extent, [1., 0., 0.], 1., 10.).unwrap();
+        let output = crate::graph::contract::check_allocation(
+            gpu.executor(),
+            "BlueDespeckle",
+            &prepared,
             extent,
-            [1., 0., 0.],
-            1.,
-            10.,
-            [0, 0, extent[0] - 1, extent[1] - 1],
-            Stage::DarkPairs,
-            policy,
-        )
-        .unwrap()
-    };
-    let keep = prepared(MissingContext::Preserve);
-    let reject = prepared(MissingContext::Reject);
-    assert!(keep.key() != reject.key());
-    let output = apply(&gpu, &source, &keep, &mut Default::default()).unwrap();
-    let actual = gpu.readback(&output).unwrap();
-    assert_eq!(bytemuck::cast_slice::<u8, f32>(&actual), pixels);
-    assert!(apply(&gpu, &source, &reject, &mut Default::default()).is_err());
-    assert_eq!(
-        gpu.readback(&source).unwrap(),
-        bytemuck::cast_slice::<f32, u8>(&pixels)
-    );
+            &[(&source, extent)],
+            &[true],
+        );
+        let mut expected = pixels.clone();
+        if height == 22 {
+            expected[first] = 100.;
+            expected[second] = 100.;
+        }
+        assert_eq!(
+            gpu.readback(output.buffer()).unwrap(),
+            bytemuck::cast_slice::<f32, u8>(&expected)
+        );
+        assert_eq!(
+            gpu.readback(&source).unwrap(),
+            bytemuck::cast_slice::<f32, u8>(&pixels)
+        );
+    }
 }

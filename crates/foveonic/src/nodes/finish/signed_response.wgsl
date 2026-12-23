@@ -15,13 +15,16 @@ const SATURATION_FRACTION_BITS: u32 = 12u;
 const SATURATION_ROUNDING: i32 = 2048;
 struct Params {
     size: vec4<u32>,
-    matrix: array<vec4<i32>, 3>,
+    row0: vec4<i32>,
+    row1: vec4<i32>,
+    row2: vec4<i32>,
     detail_q14: vec4<i32>,
 }
+struct Table { values: array<i32> }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> source: array<f32>;
 @group(0) @binding(2) var<storage, read> detail: array<f32>;
-@group(0) @binding(4) var<storage, read> tables: array<i32>;
+@group(0) @binding(4) var<storage, read> tables: Table;
 @group(0) @binding(5) var<storage, read_write> output_rgb: array<f32>;
 
 fn index16(value: i32) -> u32 { return u32(value & LUT_MASK); }
@@ -36,18 +39,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         var value = i32(source[pixel * 3u + c]) + addition;
         if params.size.z == MODE_LINEAR_PHOTOGRAPHIC {
             value = i32(round(clamp(source[pixel * 3u + c], LINEAR_CODE_MIN, f32(SIGNED_CODE_MAX))));
-        } else { value = min(tables[index16(value)], SIGNED_CODE_MAX); }
+        } else { value = min(tables.values[index16(value)], SIGNED_CODE_MAX); }
         if params.size.z == MODE_LINEAR_DETAIL {
             output_rgb[pixel * 3u + c] = f32(value);
             continue;
         }
-        value = tables[LUT_LEN + index16(value)];
-        rgb[c] = tables[(2u + c) * LUT_LEN + index16(value)];
+        value = tables.values[LUT_LEN + index16(value)];
+        rgb[c] = tables.values[(2u + c) * LUT_LEN + index16(value)];
     }
     if params.size.z == MODE_LINEAR_DETAIL { return; }
+    let matrix = array(params.row0, params.row1, params.row2);
     var candidate: vec3<i32>;
     for (var c = 0u; c < 3u; c++) {
-        let m = params.matrix[c].xyz;
+        let m = matrix[c].xyz;
         let code = (m.x * rgb.x + m.y * rgb.y + m.z * rgb.z + SATURATION_ROUNDING) >> SATURATION_FRACTION_BITS;
         candidate[c] = code;
     }
@@ -60,6 +64,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let code = candidate[c];
         // The prepared response retains photographic rendering, while removing
         // the recipe-selected profile encoding. Keep these values until output.
-        output_rgb[pixel * 3u + c] = bitcast<f32>(tables[5u * LUT_LEN + index16(code)]);
+        output_rgb[pixel * 3u + c] = bitcast<f32>(tables.values[5u * LUT_LEN + index16(code)]);
     }
 }

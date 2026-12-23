@@ -23,7 +23,7 @@ impl Prepared {
 
     /// A patch showing `output` of the photograph from `storage`, a
     /// rectangle of the image frame in the frame's own coordinates that the
-    /// patch graph's footprints planned. Without a plan the patch covers the
+    /// patch graph's support rules planned. Without a plan the patch covers the
     /// whole frame, which is how the plan is made.
     pub(super) fn new(
         mut encode: EncodeParams,

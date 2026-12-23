@@ -5,7 +5,12 @@ edition = "2021"
 rust-version = "1.88"
 publish = false
 
+[build-dependencies]
+naga = { version = "31", features = ["wgsl-in"] }
+
 [dependencies]
+foveonic-derive = { path = "../foveonic-derive" }
+foveonic-engine = { path = "../foveonic-engine" }
 arrayvec = { version = "0.7", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

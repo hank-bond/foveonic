@@ -60,18 +60,17 @@ fn expand(knots: &[f32]) -> Result<Vec<f32>> {
         .collect())
 }
 
-pub(super) fn chroma(metadata: &Metadata) -> Result<crate::nodes::sensor::fppd::Prepared> {
+pub(super) fn chroma(metadata: &Metadata) -> Result<crate::nodes::sensor::fppd::Color> {
     let mut gains = Vec::new();
     for channel in ['R', 'G', 'B'] {
         let knots = metadata.fixed::<GAIN_KNOTS>(&format!("StillFPPDGain_{channel}"))?;
         gains.extend(expand(&knots.map(|v| v as f32))?);
     }
-    let prepared = crate::nodes::sensor::fppd::Prepared::new(
+    let prepared = crate::nodes::sensor::fppd::Color::new(
         super::calibration::color_extent(metadata)?,
         CHROMA_GRID,
         [CORRECTION_COLUMNS, CORRECTION_ROWS],
         gains,
-        false,
     )?;
     Ok(if metadata.is_quattro_low() {
         prepared.without_blue()
@@ -80,7 +79,7 @@ pub(super) fn chroma(metadata: &Metadata) -> Result<crate::nodes::sensor::fppd::
     })
 }
 
-pub(super) fn luma(metadata: &Metadata) -> Result<crate::nodes::sensor::fppd::Prepared> {
+pub(super) fn luma(metadata: &Metadata) -> Result<crate::nodes::sensor::fppd::Mono> {
     let heights = metadata.fixed::<GAIN_KNOTS>("FPPDTargetImageHeight")?;
     let mut angles = [[0_f32; GAIN_KNOTS]; 2];
     for (side, name) in ["UpperRayAngleForInCamera", "LowerRayAngleForInCamera"]
@@ -132,12 +131,11 @@ pub(super) fn luma(metadata: &Metadata) -> Result<crate::nodes::sensor::fppd::Pr
                 .then_some(y * extent[0] + x)
         })
         .collect();
-    crate::nodes::sensor::fppd::Prepared::new(
+    crate::nodes::sensor::fppd::Mono::new(
         extent,
         LUMA_GRID,
         [CORRECTION_COLUMNS, CORRECTION_ROWS],
         gains,
-        true,
     )?
     .with_defects(defects)
 }

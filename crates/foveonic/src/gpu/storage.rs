@@ -21,11 +21,6 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Creating a large buffer costs more than the work it holds, mostly for fresh
 /// memory pages. Smaller requests are not worth keeping spare.
 const MIN_RECYCLED_BYTES: u64 = 1 << 20;
-/// A cached image keeps its whole buffer resident, so a reused buffer may be at
-/// most half again as large as the request.
-fn fits(capacity: u64, size: u64) -> bool {
-    capacity >= size && capacity * 2 <= size * 3
-}
 /// Warm spare kept between consecutive renders on unified memory, so repeated
 /// interactive edits recycle large output buffers (including Half-scale
 /// Merrill and Quattro working buffers) without fresh VM allocation or
@@ -64,23 +59,25 @@ impl UploadKey {
     }
 }
 
-struct CachedUpload {
-    key: UploadKey,
-    buffer: ReadGuard,
+/// A table copy is part of the submission that first reads it. Until that
+/// work succeeds another graph cannot safely rely on the copy.
+pub(crate) struct TableUpload {
+    pub(super) key: UploadKey,
+    pub(crate) buffer: ReadGuard,
 }
 
 /// Caches immutable uploaded LUTs across consecutive edits on one device.
 /// Shared-table entries hold a `Weak` to the CPU `Shared<T>` owner so dead tables
 /// never alias freshly allocated tables at the same address.
 #[derive(Default)]
-pub(super) struct UploadCache(Mutex<VecDeque<CachedUpload>>);
+pub(super) struct UploadCache(Mutex<VecDeque<TableUpload>>);
 
 /// Move the entries `stale` names into `dropped`, which the caller frees
 /// after it has released the cache's lock.
 fn remove_where(
-    entries: &mut VecDeque<CachedUpload>,
-    dropped: &mut Vec<CachedUpload>,
-    stale: impl Fn(&CachedUpload) -> bool,
+    entries: &mut VecDeque<TableUpload>,
+    dropped: &mut Vec<TableUpload>,
+    stale: impl Fn(&TableUpload) -> bool,
 ) {
     for entry in std::mem::take(entries) {
         if stale(&entry) {
@@ -92,7 +89,7 @@ fn remove_where(
 }
 
 impl UploadCache {
-    fn entries(&self) -> crate::platform::sync::MutexGuard<'_, VecDeque<CachedUpload>> {
+    fn entries(&self) -> crate::platform::sync::MutexGuard<'_, VecDeque<TableUpload>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -117,15 +114,15 @@ impl UploadCache {
         found
     }
 
-    pub(super) fn insert(&self, key: UploadKey, buffer: ReadGuard) {
-        buffer.transfer(Owner::UploadCache);
+    pub(super) fn insert(&self, upload: TableUpload) {
+        upload.buffer.transfer(Owner::UploadCache);
         let mut dropped = Vec::new();
         {
             let mut entries = self.entries();
             remove_where(&mut entries, &mut dropped, |entry| {
-                !entry.key.is_live() || entry.key.matches(&key)
+                !entry.key.is_live() || entry.key.matches(&upload.key)
             });
-            entries.push_back(CachedUpload { key, buffer });
+            entries.push_back(upload);
             while entries.len() > MAX_CACHED_UPLOADS {
                 if let Some(evicted) = entries.pop_front() {
                     dropped.push(evicted);
@@ -337,9 +334,8 @@ impl Recycler {
         size >= MIN_RECYCLED_BYTES
     }
 
-    /// The smallest spare buffer that holds `size` within the fit limit, and
-    /// its charge, which the caller moves to the new owner. Its previous
-    /// contents remain; `Context::storage` clears `0..size`, while
+    /// Take a spare of exactly the requested size and transfer its charge.
+    /// Its previous contents remain; `Context::storage` clears `0..size`, while
     /// `Context::output_storage` requires callers to overwrite `0..size` before reading.
     pub(super) fn take(&self, size: u64) -> Option<(wgpu::Buffer, Charge)> {
         // Clearing a range needs the copy alignment.
@@ -350,14 +346,10 @@ impl Recycler {
         let index = spare
             .buffers
             .iter()
-            .enumerate()
-            .filter(|(_, spare)| fits(spare.buffer.size(), size))
-            .min_by_key(|(_, spare)| spare.buffer.size())
-            .map(|(index, _)| index)?;
+            .position(|spare| spare.buffer.size() == size)?;
         let taken = spare.buffers.remove(index)?;
-        let capacity = taken.buffer.size();
-        spare.bytes -= capacity;
-        spare.live += capacity;
+        spare.bytes -= size;
+        spare.live += size;
         spare.high = spare.high.max(spare.live);
         Some((taken.buffer, taken.charge))
     }
@@ -451,7 +443,7 @@ impl Drop for ReuseScope {
 
 struct Allocation {
     buffer: wgpu::Buffer,
-    /// The bytes requested. A recycled buffer can be larger.
+    /// The logical length exposed to the shader.
     size: u64,
     recycler: Option<Arc<Recycler>>,
     /// Taken when the buffer returns as spare.
@@ -475,6 +467,7 @@ impl fmt::Debug for Allocation {
 }
 impl Drop for Allocation {
     fn drop(&mut self) {
+        trace_buffers!("RELEASE {}.{}", self.id, self.generation);
         // Every GPU method submits its commands before its guards drop, so a
         // later user's commands follow this buffer's last use in queue order.
         if let (Some(recycler), Some(charge)) = (&self.recycler, self.charge.take()) {
@@ -523,12 +516,14 @@ impl ReadGuard {
         charge: Charge,
         label: &str,
     ) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        trace_buffers!("ALLOC {id}.0 {size} {} {label}", buffer.size());
         Self(Arc::new(Allocation {
             buffer,
             size,
             recycler,
             charge: Some(charge),
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id,
             generation: 0,
             label: label.into(),
             last_writer: "allocation/upload",
@@ -538,7 +533,7 @@ impl ReadGuard {
     pub fn size(&self) -> u64 {
         self.0.size
     }
-    /// The memory held, for accounting. A recycled buffer can exceed `size`.
+    /// Device storage includes any alignment padding added to the logical length.
     pub(crate) fn capacity(&self) -> u64 {
         self.0.buffer.size()
     }
@@ -609,6 +604,16 @@ impl Allocation {
     }
 }
 impl WriteGuard<'_> {
+    #[cfg(test)]
+    pub(super) fn trace_copy(&self, source: &ReadGuard, bytes: u64) {
+        let (id, generation) = source.identity();
+        trace_buffers!(
+            "COPY {id}.{generation} {}.{} {bytes}",
+            self.0.id,
+            self.0.generation
+        );
+    }
+
     pub(super) fn raw(&self) -> &wgpu::Buffer {
         &self.0.buffer
     }
@@ -616,6 +621,16 @@ impl WriteGuard<'_> {
         self.0.last_writer = stage;
     }
 }
+#[cfg(test)]
+impl fmt::Debug for Binding<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(g) => write!(f, "r{}.{}", g.0.id, g.0.generation),
+            Self::Write(g) => write!(f, "w{}.{}", g.0.id, g.0.generation),
+        }
+    }
+}
+
 impl Binding<'_> {
     pub(super) fn binding(&self) -> wgpu::BindingResource<'_> {
         match self {

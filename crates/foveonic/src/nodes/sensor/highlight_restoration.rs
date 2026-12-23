@@ -1,13 +1,30 @@
 //! Preserves native highlight evidence and reconstructs saturated RGB through directional interpolation.
-use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+
+use super::{dynamic_range::Recovery, pool::Prepared as BlockGrid};
+use crate::graph::{
+    contract::{
+        Builder, Clipping, Image, In,
+        InitialContents::{Unspecified, Zeroed},
+        Mask, Out, PreparedNode, Returned, Run, Sensor, Slot, TableSlot, UniformSlot,
     },
-    profile::Profile,
-    recipe::Key,
+    SupportRule::Global,
+    Window::Whole,
+};
+use crate::{
+    recipe::{Key, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+mod restoration {
+    use super::Params;
+    crate::gpu::bindings!(sensor::highlight_restoration);
+}
+mod evidence {
+    use super::{BlockGrid, Params};
+    crate::gpu::bindings!(sensor::highlight_evidence);
+}
+
 // Thresholds are linear sensor-code levels before normalization.
 const CLIPPING_CEILING: f32 = 14000.;
 const GREEN_MASK_LEVEL: f32 = 13000.;
@@ -15,7 +32,7 @@ const MINIMUM_CAMERA_LEVEL: f32 = 5000.;
 const DIRECTIONAL_GREEN_DIFFERENCE: f32 = 9000.;
 const NEUTRALIZATION_START: f32 = 11000.;
 const NEUTRALIZATION_SPAN: f32 = 3500.;
-const WORK_FLOATS_PER_PIXEL: u64 = 7;
+const WORK_FLOATS_PER_PIXEL: usize = 7;
 // These tags are shared by the directional and channel-extension shaders.
 const DIRECTIONAL_ONLY: u32 = 0;
 const CHANNEL_EXTENSION: u32 = 1;
@@ -23,19 +40,20 @@ const CHANNEL_LIMITS_ONLY: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Params {
-    shape: [u32; 4],
-    rectangle: [u32; 4],
-    gains: [f32; 4],
-    thresholds: [f32; 4],
-    neutralization: [f32; 4],
-    ceilings: [f32; 4],
-    controls: [u32; 4],
+    pub(super) shape: [u32; 4],
+    pub(super) rectangle: [u32; 4],
+    pub(super) gains: [f32; 4],
+    pub(super) thresholds: [f32; 4],
+    pub(super) neutralization: [f32; 4],
+    pub(super) ceilings: [f32; 4],
+    pub(super) controls: [u32; 4],
 }
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    matrix: Vec<[f32; 2]>,
+    matrix: Shared<[f32; 2]>,
 }
+
 impl Prepared {
     pub(crate) fn new(
         extent: [u32; 2],
@@ -69,7 +87,8 @@ impl Prepared {
                 let high = v as f32;
                 [high, (v - f64::from(high)) as f32]
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         Ok(Self {
             params: Params {
                 shape: [w, h, w * h, DIRECTIONAL_ONLY],
@@ -116,32 +135,11 @@ impl Prepared {
         self.params.thresholds[1] = green_level * self.params.gains[1];
         Ok(self)
     }
-    pub(crate) fn has_recovery_mask(&self) -> bool {
+    fn has_recovery_mask(&self) -> bool {
         self.params.shape[3] != DIRECTIONAL_ONLY
     }
     fn extends_channels(&self) -> bool {
         self.params.shape[3] == CHANNEL_EXTENSION
-    }
-    /// What `apply` allocates: restored RGB and its byte masks, and beside
-    /// them the work planes, uploads and color cells. The generic estimate
-    /// from the small masks would fall below the work planes.
-    pub(crate) fn allocation(&self) -> Option<crate::render::allocation::GpuAllocation> {
-        use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-        let extent = self.extent();
-        let masks = 1 + u64::from(self.has_recovery_mask());
-        let outputs = image_bytes(extent, 3)?
-            .checked_add(masks.checked_mul(super::byte_mask::bytes(extent))?)?;
-        let mut temporary = image_bytes(extent, 1)?
-            .checked_mul(WORK_FLOATS_PER_PIXEL)?
-            .checked_add(uploaded_bytes::<Params>(1)?)?
-            .checked_add(uploaded_bytes::<[f32; 2]>(self.matrix.len())?)?;
-        if self.has_recovery_mask() {
-            temporary = temporary.checked_add(super::dynamic_range::temporary_bytes(
-                extent,
-                self.extends_channels(),
-            ))?;
-        }
-        GpuAllocation::new(outputs, temporary)
     }
     /// Numerical RGB and original recovery evidence share one padded grid.
     /// Native detection coverage prevents pooled boundaries from widening.
@@ -164,7 +162,7 @@ impl Prepared {
         self.params.controls[0] != 0
     }
 
-    pub(crate) fn evidence(&self, grid: crate::nodes::sensor::pool::Prepared) -> Result<Evidence> {
+    pub(crate) fn evidence(&self, grid: BlockGrid) -> Result<Evidence> {
         if self.extent() != grid.extent() || !grid.valid_output_geometry() {
             return Err("highlight evidence grid differs from native source".into());
         }
@@ -179,7 +177,7 @@ impl Prepared {
         [self.params.shape[0], self.params.shape[1]]
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.matrix)
+        Key::pod(&self.params).with_shared(&self.matrix)
     }
 }
 
@@ -187,85 +185,117 @@ impl Prepared {
 #[derive(Clone, Debug)]
 pub struct Evidence {
     params: Params,
-    matrix: Vec<[f32; 2]>,
-    grid: crate::nodes::sensor::pool::Prepared,
+    matrix: Shared<[f32; 2]>,
+    grid: BlockGrid,
 }
+
+pub(crate) const EVIDENCE_BYTES_PER_CELL: u64 = 32;
+
 impl Evidence {
-    pub(crate) fn grid(&self) -> crate::nodes::sensor::pool::Prepared {
+    fn row_grid(&self) -> Option<[u32; 2]> {
+        const MAX_CELL_AREA: u64 = 65_536;
+        (self.grid.largest_cell_area() > MAX_CELL_AREA)
+            .then(|| [self.grid.logical_extent()[0], self.grid.extent()[1]])
+    }
+
+    pub(crate) fn grid(&self) -> BlockGrid {
         self.grid
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).with(&self.grid).slice(&self.matrix)
+        Key::pod(&self.params)
+            .with(&self.grid)
+            .with_shared(&self.matrix)
     }
-    pub(crate) fn apply(
-        &self,
-        gpu: &Context,
-        input: &ReadGuard,
-        profile: &mut Profile,
-    ) -> Result<ReadGuard> {
-        let native = self.grid.extent();
-        if input.size() != u64::from(native[0]) * u64::from(native[1]) * 12 {
-            return Err("highlight evidence source geometry mismatch".into());
+}
+
+type EvidenceRow = [[f32; 4]; 3];
+pub(crate) struct EvidencePorts {
+    pub input: In<Self, Sensor>,
+    pub output: Out<Self, Clipping>,
+    params: UniformSlot<Self, Params>,
+    grid: UniformSlot<Self, BlockGrid>,
+    matrix: TableSlot<Self, [f32; 2]>,
+    rows: Option<([u32; 2], Slot<Self, EvidenceRow>)>,
+}
+
+impl crate::graph::contract::NodeIdentity for Evidence {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
+    }
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        self.matrix.account(bytes);
+        Some(())
+    }
+}
+
+impl PreparedNode for Evidence {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = EvidencePorts;
+    type Output = Image<Clipping>;
+    fn node_label(&self) -> &'static str {
+        "pool original highlight evidence"
+    }
+    fn describe_ports(&self, b: &mut Builder<EvidencePorts>) -> EvidencePorts {
+        b.require_extent(self.grid.extent());
+        EvidencePorts {
+            input: b.input(Sensor, Global, Whole),
+            output: b.output(
+                "highlight-restoration.evidence",
+                Clipping,
+                Fixed(self.grid.output_extent()),
+            ),
+            params: b.uniform(),
+            grid: b.uniform(),
+            matrix: b.table_slot("Highlight evidence camera matrices", self.matrix.len()),
+            rows: self.row_grid().map(|extent| {
+                let rows = b.plane(
+                    "Original highlight evidence rows",
+                    Unspecified,
+                    Fixed(extent),
+                );
+                (extent, rows)
+            }),
         }
-        let [w, h] = self.grid.output_extent();
-        let mut output = gpu.storage(
-            "Pooled original highlight evidence",
-            u64::from(w) * u64::from(h) * 32,
-        )?;
-        let params = gpu.uniform(&self.params)?;
-        let grid = gpu.uniform(&self.grid)?;
-        let matrix = gpu.upload("Highlight evidence camera matrices", &self.matrix)?;
-        let [logical_width, logical_height] = self.grid.logical_extent();
-        // Large native cells need bounded per-invocation work. Ordinary cells
-        // keep the single pass. Large cells retain ordered row and column means.
-        let split = self.grid.largest_cell_area() > 65_536;
-        let mut trace = gpu.trace(profile.mode.gpu(), if split { 2 } else { 1 });
-        if split {
-            let mut rows = gpu.storage(
-                "Original highlight evidence rows",
-                u64::from(logical_width) * u64::from(native[1]) * 48,
-            )?;
-            gpu.dispatch(
-                Kernel::HighlightEvidenceRows,
-                &mut [
-                    (0, Read(input)),
-                    (1, Read(&params)),
-                    (2, Read(&matrix)),
-                    (4, Write(rows.write())),
-                    (9, Read(&grid)),
-                ],
-                [logical_width.div_ceil(8), native[1].div_ceil(8)],
-                &mut trace,
-            );
-            gpu.dispatch(
-                Kernel::HighlightEvidenceColumns,
-                &mut [
-                    (1, Read(&params)),
-                    (4, Write(output.write())),
-                    (9, Read(&grid)),
-                    (11, Read(&rows)),
-                ],
-                [logical_width.div_ceil(8), logical_height.div_ceil(8)],
-                &mut trace,
-            );
+    }
+    fn execute(&self, ctx: &mut Run<EvidencePorts>, ports: EvidencePorts) -> Result<Self::Output> {
+        let pixels = ctx.read(ports.input).binding();
+        let mut output = ctx.output(ports.output)?;
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
+        let grid = ctx.upload_uniform(ports.grid, &self.grid)?;
+        let matrix = ctx.upload_declared(ports.matrix, &self.matrix)?;
+        let logical = self.grid.logical_extent();
+        // Bound per-invocation work for large cells while retaining the ordered row and column means.
+        if let Some((extent, rows)) = ports.rows {
+            let mut rows = ctx.acquire(rows)?.flatten();
+            evidence::HighlightEvidenceRows {
+                pixels,
+                p: &params,
+                matrix: matrix.binding(),
+                output: rows.write(),
+                blocks: &grid,
+            }
+            .dispatch_over(ctx.gpu, extent);
+            evidence::HighlightEvidenceColumns {
+                p: &params,
+                output: output.binding(),
+                blocks: &grid,
+                row_evidence: rows.read(),
+            }
+            .dispatch_over(ctx.gpu, logical);
         } else {
-            gpu.dispatch(
-                Kernel::HighlightEvidence,
-                &mut [
-                    (0, Read(input)),
-                    (1, Read(&params)),
-                    (2, Read(&matrix)),
-                    (4, Write(output.write())),
-                    (9, Read(&grid)),
-                ],
-                [logical_width.div_ceil(8), logical_height.div_ceil(8)],
-                &mut trace,
-            );
+            evidence::HighlightEvidence {
+                pixels,
+                p: &params,
+                matrix: matrix.binding(),
+                output: output.binding(),
+                blocks: &grid,
+            }
+            .dispatch_over(ctx.gpu, logical);
         }
-        gpu.finish_trace(&trace, profile)?;
         Ok(output)
     }
 }
+
 fn reference_inverse(matrix: [f64; 9]) -> Result<[f32; 9]> {
     // This helper deliberately narrows first and eliminates without row pivoting.
     let mut rows: [[f32; 6]; 3] = std::array::from_fn(|y| {
@@ -299,115 +329,149 @@ fn reference_inverse(matrix: [f64; 9]) -> Result<[f32; 9]> {
     }
     Ok(result)
 }
+
+pub(crate) struct ClippingInputs {
+    pub controls: In<Ports, Clipping>,
+    pub unfiltered: In<Ports, Sensor>,
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Sensor>,
+    pub clipping: Option<ClippingInputs>,
+    pub rgb: Out<Self, Sensor>,
+    pub mask: Out<Self, Mask>,
+    recovery: Option<Recovery>,
+    params: UniformSlot<Self, Params>,
+    matrix: TableSlot<Self, [f32; 2]>,
+    work: Slot<Self, [f32; WORK_FLOATS_PER_PIXEL]>,
+}
+
+impl Ports {
+    pub(crate) fn flags(&self) -> Option<&Out<Self, Mask>> {
+        self.recovery.as_ref().map(|recovery| &recovery.flags)
+    }
+}
+
 pub(crate) struct Output {
-    pub rgb: ReadGuard,
-    pub mask: ReadGuard,
-    pub recovery_mask: Option<ReadGuard>,
+    rgb: Image<Sensor>,
+    mask: Image<Mask>,
+    recovery_mask: Option<Image<Mask>>,
 }
-pub(crate) struct EvidenceInput<'a> {
-    pub controls: &'a ReadGuard,
-    pub unfiltered: &'a ReadGuard,
+
+impl Returned for Output {
+    fn visit(self, mut f: impl FnMut(crate::graph::contract::Product)) {
+        self.rgb.visit(&mut f);
+        self.mask.visit(&mut f);
+        self.recovery_mask.visit(f);
+    }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    evidence: Option<EvidenceInput<'_>>,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [w, h] = prepared.extent();
-    let cells = u64::from(w) * u64::from(h);
-    if input.size() != cells * 12 {
-        return Err("highlight RGB geometry mismatch".into());
+
+impl crate::graph::contract::NodeIdentity for Prepared {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
+        self.key()
     }
-    if prepared.requires_evidence() != evidence.is_some()
-        || evidence.as_ref().is_some_and(|evidence| {
-            evidence.controls.size() != cells * 32 || evidence.unfiltered.size() != input.size()
-        })
-    {
-        return Err("highlight clipping evidence geometry mismatch".into());
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        self.matrix.account(bytes);
+        Some(())
     }
-    let (evidence, unfiltered) = evidence
-        .map(|evidence| (evidence.controls, evidence.unfiltered))
-        .unwrap_or((input, input));
-    let params = gpu.uniform(&prepared.params)?;
-    let matrix = gpu.upload("Highlight camera matrices", &prepared.matrix)?;
-    // One RGB work plane and four scalar classifications share one allocation.
-    let mut work = gpu.storage(
-        "Directional highlight work",
-        cells * WORK_FLOATS_PER_PIXEL * size_of::<f32>() as u64,
-    )?;
-    let mut rgb = gpu.storage("Restored RGB", cells * 12)?;
-    // Byte masks start zeroed (`byte_mask.wgsl`).
-    let mut mask = gpu.storage(
-        "Highlight green mask",
-        super::byte_mask::bytes(prepared.extent()),
-    )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 3);
-    let recovery_mask = if prepared.has_recovery_mask() {
-        Some(super::dynamic_range::prepare(
-            gpu,
-            input,
+}
+
+impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    fn node_label(&self) -> &'static str {
+        "restore directional highlights"
+    }
+    type Ports = Ports;
+    type Output = Output;
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        let extent = self.extent();
+        builder.require_extent(extent);
+        let rgb = builder.output("highlight-restoration.rgb", Sensor, Inherited);
+        let mask = builder.output("highlight-restoration.mask", Mask, Inherited);
+        builder.always_written(&rgb);
+        builder.always_written(&mask);
+        Ports {
+            rgb,
+            mask,
+            recovery: self.has_recovery_mask().then(|| {
+                let flags = builder.output("highlight-restoration.recovery-flags", Mask, Inherited);
+                builder.always_written(&flags);
+                Recovery::declare(builder, flags, extent, self.extends_channels())
+            }),
+            params: builder.uniform(),
+            matrix: builder.table_slot("Highlight camera matrices", self.matrix.len()),
+            // One RGB work plane and four scalar classifications share one allocation.
+            work: builder.plane("Directional highlight work", Zeroed, Inherited),
+            input: builder.input(Sensor, Global, Whole),
+            clipping: self.requires_evidence().then(|| ClippingInputs {
+                controls: builder.input(Clipping, Global, Whole),
+                unfiltered: builder.input(Sensor, Global, Whole),
+            }),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Output> {
+        let pixels = ctx.read(ports.input).binding();
+        let (evidence, unfiltered) = if let Some(c) = ports.clipping {
+            (
+                ctx.read(c.controls).binding().flatten(),
+                ctx.read(c.unfiltered).binding(),
+            )
+        } else {
+            // The shader skips evidence reads when clipping inputs are absent.
+            (pixels, pixels)
+        };
+        let p = &ctx.upload_uniform(ports.params, &self.params)?;
+        let table = ctx.upload_declared(ports.matrix, &self.matrix)?;
+        let matrix = table.binding();
+        let mut work = ctx.acquire(ports.work)?.flatten();
+        let mut rgb = ctx.zeroed(ports.rgb, "Restored RGB")?;
+        // Coverage and flags use atomic OR on packed bytes.
+        let mut mask = ctx.zeroed(ports.mask, "Highlight green mask")?;
+        let recovery_mask = if let Some(recovery) = ports.recovery {
+            Some(recovery.prepare(
+                ctx, pixels, evidence, unfiltered, p, matrix, &mut work, &mut mask,
+            )?)
+        } else {
+            restoration::HighlightPrepare {
+                pixels,
+                p,
+                matrix,
+                work: work.write(),
+                green_mask: mask.binding(),
+                evidence,
+                unfiltered,
+            }
+            .dispatch(ctx);
+            None
+        };
+        restoration::HighlightClassify {
+            pixels,
+            p,
+            work: work.write(),
             evidence,
             unfiltered,
-            &params,
-            &matrix,
-            &mut work,
-            &mut mask,
-            prepared.extent(),
-            prepared.extends_channels(),
-            profile,
-        )?)
-    } else {
-        gpu.dispatch(
-            Kernel::HighlightPrepare,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&params)),
-                (2, Read(&matrix)),
-                (3, Write(work.write())),
-                (5, Write(mask.write())),
-                (8, Read(evidence)),
-                (10, Read(unfiltered)),
-            ],
-            [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
-        );
-        None
-    };
-    gpu.dispatch(
-        Kernel::HighlightClassify,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&params)),
-            (3, Write(work.write())),
-            (8, Read(evidence)),
-            (10, Read(unfiltered)),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::HighlightFinish,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&params)),
-            (2, Read(&matrix)),
-            (3, Read(&work)),
-            (4, Write(rgb.write())),
-            (8, Read(evidence)),
-            (10, Read(unfiltered)),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(Output {
-        rgb,
-        mask,
-        recovery_mask,
-    })
+        }
+        .dispatch(ctx);
+        restoration::HighlightFinish {
+            pixels,
+            p,
+            matrix,
+            work: work.read(),
+            output: rgb.binding(),
+            evidence,
+            unfiltered,
+        }
+        .dispatch(ctx);
+        Ok(Output {
+            rgb,
+            mask,
+            recovery_mask,
+        })
+    }
 }
+
 #[cfg(test)]
 #[path = "highlight_restoration_test.rs"]
 mod tests;
