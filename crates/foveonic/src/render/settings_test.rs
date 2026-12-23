@@ -213,6 +213,48 @@ fn merrill_noise_method_changes_have_a_distinct_interactive_identity() {
 }
 
 #[test]
+fn layer_alignment_defaults_off_round_trips_and_follows_the_detail_switches() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.merrill_align_layers);
+    assert!(!settings.layer_alignment_selected());
+    settings.merrill_align_layers = true;
+    assert!(settings.layer_alignment_selected());
+    assert_eq!(
+        Settings::default().changed_parameters(&settings),
+        ["merrill-align-layers"]
+    );
+    let encoded = serde_json::to_value(&settings).unwrap();
+    assert_eq!(encoded["merrill_align_layers"], true);
+    assert_eq!(
+        serde_json::from_value::<Settings>(encoded).unwrap(),
+        settings
+    );
+    for rendering in [Rendering::Color, Rendering::Monochrome] {
+        let mut color_off = settings.clone();
+        color_off.rendering = rendering;
+        color_off
+            .reconstruction
+            .get_or_insert_default()
+            .detail_enabled = false;
+        assert_eq!(
+            color_off.layer_alignment_selected(),
+            rendering == Rendering::Monochrome
+        );
+        let mut mono_off = settings.clone();
+        mono_off.rendering = rendering;
+        mono_off.monochrome.detail_enabled = false;
+        assert_eq!(
+            mono_off.layer_alignment_selected(),
+            rendering == Rendering::Color
+        );
+        let mut section_off = settings.clone();
+        section_off.rendering = rendering;
+        section_off.parameters.processing_sections.detail = false;
+        assert!(!section_off.layer_alignment_selected());
+    }
+}
+
+#[test]
 fn monochrome_native_methods_follow_mono_noise_and_independent_banding_policy() {
     let mut settings = Settings {
         rendering: Rendering::Monochrome,

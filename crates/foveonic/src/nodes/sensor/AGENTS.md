@@ -36,6 +36,8 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[highlight.rs](./highlight.rs)** Projects original camera clipping evidence and recovers highlights on the working grid.
 - **[highlight_restoration.rs](./highlight_restoration.rs)** Preserves native highlight evidence and reconstructs saturated RGB through directional interpolation.
 - **[hlp_calibration.rs](./hlp_calibration.rs)** Applies sparse blue correction and ordered shading while retaining pre-color scratch samples.
+- **[layer_alignment.rs](./layer_alignment.rs)** Moves the middle and bottom Merrill layers onto the top layer along measured center-to-corner curves.
+- **[layer_offsets.rs](./layer_offsets.rs)** Measures from a photograph how far its middle and bottom sensor layers sit from the top layer, from the center to the corners.
 - **[luma_cluster.rs](./luma_cluster.rs)** Repairs ordered mono clusters with parallel candidate scoring and stable source-order ties.
 - **[merrill_areas.rs](./merrill_areas.rs)** States where a Merrill photograph and its image frame lie on the stored sensor.
 - **[mod.rs](./mod.rs)** Prepares and corrects original camera layers before rendering-specific reconstruction.

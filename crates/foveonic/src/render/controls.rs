@@ -374,6 +374,8 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("fine-size", "Fine boundary size")]),
     control("/reconstruction/texture/coarse_size", "coarse size", &offered([Merrill], BOUNDARY))
         .flags(&[flag("coarse-size", "Coarse boundary size")]),
+    control("/merrill_align_layers", "layer alignment", &offered([Merrill], Value::Switch))
+        .flags(&[flag("align-layers", "Move the lower Merrill layers onto the top layer by offsets measured in each photo")]),
     control("/merrill_noise_method", "noise method", &offered([Merrill], Value::Choice(&[
         ("reference", "reference"),
         ("rows", "multiscale_rows"),

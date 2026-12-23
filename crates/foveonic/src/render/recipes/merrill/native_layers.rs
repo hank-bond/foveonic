@@ -10,10 +10,16 @@ use crate::{
         Graph,
     },
     interactive::Execution,
-    nodes::sensor::{banding, calibrated_defects, calibration, despeckle, highlight},
+    nodes::sensor::{
+        banding, calibrated_defects, calibration, despeckle, highlight, layer_alignment,
+        layer_offsets,
+    },
     profile::Profile,
     recipe::Key,
-    render::{HighlightMode, Keep, MerrillNoiseMethod, ProcessingQuality, Settings},
+    render::{
+        source_preparation::StatisticKind, HighlightMode, Keep, MerrillNoiseMethod,
+        ProcessingQuality, Settings,
+    },
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -416,6 +422,41 @@ pub(super) fn prepare_working(
         None
     };
     Ok((couplings, rows, speckles))
+}
+
+/// Prepares layer alignment while it is selected. The photograph's offsets are
+/// measured once and kept with its other source statistics. Reduced originals
+/// and photographs without enough shared detail get zero offsets, which copy
+/// every sample, so the stage stays available for inspection.
+pub(super) fn prepare_alignment(
+    engine: &crate::render::Engine,
+    source: super::super::RecipeInput<'_>,
+    settings: &Settings,
+    image_frame: [u32; 4],
+    grid: Option<crate::render::WorkingGrid>,
+    profile: &mut Profile,
+) -> Result<Option<layer_alignment::Prepared>> {
+    if !settings.layer_alignment_selected() {
+        return Ok(None);
+    }
+    let metadata = source.metadata();
+    let offsets = if layer_offsets::supported(metadata) {
+        let values: layer_offsets::Values = profile.measure("measure layer offsets", || {
+            engine.source_statistic(
+                source,
+                StatisticKind::LayerOffsets,
+                layer_offsets::key(metadata),
+                |original| Ok(bytemuck::cast(layer_offsets::measure(original)?)),
+            )
+        })?;
+        bytemuck::cast(values)
+    } else {
+        layer_offsets::Offsets::default()
+    };
+    let extent = metadata.record.extent;
+    let prepared =
+        layer_alignment::Prepared::new(extent.stored, image_frame, extent.window, offsets)?;
+    Ok(Some(prepared.on_grid(grid)))
 }
 
 #[cfg(test)]

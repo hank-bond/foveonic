@@ -80,8 +80,8 @@ impl AutoExposureCompensation {
     }
 }
 
-const SENSOR_WIDTH: usize = 4928;
-const SENSOR_HEIGHT: usize = 3264;
+pub(crate) const SENSOR_WIDTH: usize = 4928;
+pub(crate) const SENSOR_HEIGHT: usize = 3264;
 
 /// Processing selection belongs to input and recipes, never pixel operations.
 #[derive(

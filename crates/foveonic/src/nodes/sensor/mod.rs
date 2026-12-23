@@ -21,6 +21,8 @@ pub(crate) mod fixed_point;
 pub(crate) mod highlight;
 pub(crate) mod highlight_restoration;
 pub(crate) mod hlp_calibration;
+pub(crate) mod layer_alignment;
+pub(crate) mod layer_offsets;
 pub(crate) mod luma_cluster;
 pub(crate) mod merrill_areas;
 pub(crate) mod multiscale;

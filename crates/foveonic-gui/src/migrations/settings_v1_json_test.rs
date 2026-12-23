@@ -6,6 +6,9 @@ use foveonic::render::Settings;
 use foveonic::source::ProcessingFamily;
 use serde_json::json;
 
+/// Controls added after this format, which its files say nothing about.
+const NEWER_CONTROLS: &[&str] = &["/merrill_align_layers"];
+
 /// The library 0.11.1 brought over unchanged from `settings.json`: for each
 /// family a whole-editor preset "{family} newer look", a Tone preset "Shared
 /// tone" and a Tone family default.
@@ -26,7 +29,8 @@ fn today(recipe: &Value, family_name: &str, scope: Scope) -> Value {
 }
 
 /// The fixture's presets and defaults arrive as the entries today's editor
-/// saves for the same recipe, family and scope. Its Tone presets of one
+/// saves for the same recipe, family and scope, without the controls added
+/// since, so that applying one leaves those as they are. Its Tone presets of one
 /// name from three families agree, so they arrive as one.
 #[test]
 fn whole_recipes_become_the_entries_todays_editor_saves() {
@@ -48,7 +52,9 @@ fn whole_recipes_become_the_entries_todays_editor_saves() {
             .find(|arrived| arrived["name"] == name)
             .unwrap_or_else(|| panic!("{name} arrived"));
         for (id, value) in expected.as_object().unwrap() {
-            assert_eq!(&arrived["entries"][id], value, "{name} {family} {id}");
+            let arrived = arrived["entries"].get(id);
+            let expected = (!NEWER_CONTROLS.contains(&id.as_str())).then_some(value);
+            assert_eq!(arrived, expected, "{name} {family} {id}");
         }
     }
     let names: Vec<_> = presets

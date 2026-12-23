@@ -133,6 +133,7 @@ impl Section {
             _ if under("/reconstruction/detail_enabled") => detail,
             _ if [
                 "/reconstruction/texture",
+                "/merrill_align_layers",
                 "/monochrome/detail_enabled",
                 "/monochrome/texture",
             ]

@@ -163,6 +163,19 @@ pub(super) fn build(
         calibrated = band.id(&band.ports.image)?;
         finish!();
     }
+    // Repairs come first. Interpolation would spread a defect to its neighbors.
+    if let Some(alignment) = native_layers::prepare_alignment(
+        engine,
+        source,
+        settings,
+        image_frame,
+        preview.as_ref().map(|grid| grid.grid),
+        profile,
+    )? {
+        let aligned = graph.connect(alignment, "", |p| Ok([p.input.bind(calibrated)]))?;
+        calibrated = aligned.id(&aligned.ports.output)?;
+        finish!();
+    }
     if settings.is_monochrome() {
         return match super::monochrome::build(
             source.metadata(),

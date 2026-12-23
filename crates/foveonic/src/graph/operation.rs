@@ -30,6 +30,7 @@ pub enum Operation {
     BoxContrast(crate::nodes::finish::box_contrast::Prepared),
     ColumnGain(crate::nodes::sensor::column_gain::Prepared),
     CalibratedDefects(crate::nodes::sensor::calibrated_defects::Prepared),
+    AlignLayers(crate::nodes::sensor::layer_alignment::Prepared),
     Multiscale(std::sync::Arc<crate::nodes::sensor::multiscale::Prepared>),
     ShieldNoise(std::sync::Arc<crate::nodes::sensor::shield_noise::Prepared>),
     RowGuard(std::sync::Arc<crate::nodes::sensor::row_guard::Prepared>),
@@ -261,6 +262,7 @@ impl Operation {
             | Self::BoxContrast(_)
             | Self::ColumnGain(_)
             | Self::CalibratedDefects(_)
+            | Self::AlignLayers(_)
             | Self::Multiscale(_)
             | Self::ShieldNoise(_)
             | Self::RowGuard(_)

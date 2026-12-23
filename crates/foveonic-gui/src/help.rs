@@ -289,6 +289,9 @@ pub fn editing(label: &str) -> Option<&'static str> {
         "Smooth / Crisp" => {
             "Balances smoother rendering against crisper texture. It selects the camera's linked detail-restoration, local-contrast and sharpening settings. The middle position is the normal starting point. Color and luminance noise remain separate controls."
         }
+        "Align layers" => {
+            "The lens places each color at a slightly different size, so the lower sensor layers do not sit exactly on the top layer. This option measures the difference from the center to the corners in each photo and moves the middle and bottom layers back by a fraction of a pixel. Compare high-contrast edges and fine branches halfway to the corners at 200% zoom for thin color fringes. The effect is small in distant scenes and larger at close focus. The first use on a photo takes longer because the photo is measured. Photos with too little shared detail and LOW or MED files stay unchanged. Off by default."
+        }
         "Fine detail" => {
             "Restores the smallest brightness textures after noise cleanup, including hair edges and pores. 0 suppresses this texture, 1 restores it at unit strength, and higher values enhance it. Coarse detail controls broader texture separately. Noise and real texture can occupy the same scale."
         }
@@ -566,6 +569,9 @@ pub fn inspection(name: &str) -> Option<&'static str> {
         }
         "despeckle.layers" => {
             "Sensor readings after the extra search for isolated bright, dark, or colored dots. Use this to check remaining speckles before general noise reduction."
+        }
+        "aligned.layers" => {
+            "Sensor layers after the middle and bottom layers were moved onto the top layer by the offsets measured in this photo."
         }
         "banding.layers" => {
             "Sensor readings after small per-row bias correction. Compare with despeckle to inspect horizontal banding changes before general noise reduction. The three gray layers are not finished color channels."

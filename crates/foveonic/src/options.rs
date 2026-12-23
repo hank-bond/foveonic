@@ -159,6 +159,8 @@ mod tests {
             banding.merrill_banding.method,
             MerrillBandingMethod::Directional
         );
+        assert!(settings(Merrill, &["--align-layers"]).merrill_align_layers);
+        assert!(!settings(Merrill, &["--align-layers", "--no-align-layers"]).merrill_align_layers);
         let haze = |flags: &[&str]| settings(Merrill, flags).dehaze.shadow;
         assert_eq!(
             haze(&["--haze-color", "0.08,0.1,0.12"]),

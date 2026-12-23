@@ -43,6 +43,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(highlight_evidence, precise, byte_mask, highlight_common),
         shader!(highlight_restoration, precise, byte_mask, highlight_common),
         shader!(hlp_calibration),
+        shader!(layer_alignment, boundary),
         shader!(luma_cluster),
         shader!(multiscale, &clipping, boundary, calibration_common),
         shader!(ordered_blue_repair, precise, defect_map, defect_search),
