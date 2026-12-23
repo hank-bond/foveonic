@@ -5,7 +5,7 @@ use crate::{
     rendering::{
         matching,
         smart::patch_region,
-        view_plan::{answers, ImageState, Regions, Rendered, ViewMode, SETTLE},
+        view_plan::{answers, ImageState, Regions, Rendered, ViewMode, VIEW_SETTLE},
     },
     viewport::PixelRegion,
 };
@@ -276,6 +276,103 @@ fn a_zoomed_photo_draws_its_patch_once_both_layers_arrive() {
     assert!(app.to_render().is_empty());
 }
 
+fn zoom_in_while_rendering() -> Loop {
+    let mut app = Loop::new();
+    let photo = looks("a.x3f", 0.);
+    app.plan(vec![fit(photo.clone())]);
+    app.render();
+    zoom_in(&mut app, photo);
+    app
+}
+
+fn zoom_in(app: &mut Loop, photo: PhotoLooks) {
+    let mut wide = zoomed(photo.clone(), 0, 0);
+    wide.placement = Placement::Zoomed {
+        visible: Some(PixelRegion {
+            top_left: [0, 0],
+            bottom_right: [999, 799],
+            extent: [1000, 800],
+        }),
+        fit_scale: quarter(),
+    };
+    app.plan(vec![wide]);
+    let pending = app.to_render()[0].id;
+    app.plan(vec![zoomed(photo.clone(), 100, 100)]);
+    app.now += VIEW_SETTLE;
+    app.plan(vec![zoomed(photo, 100, 100)]);
+    assert!(!app.view_images.waiting());
+    assert_eq!(
+        app.to_render().first().map(|p| p.id),
+        Some(pending),
+        "keep the covering render"
+    );
+}
+
+#[test]
+fn a_previous_failure_of_the_small_patch_does_not_cancel_a_covering_render() {
+    let mut app = Loop::new();
+    let photo = looks("a.x3f", 0.);
+    app.plan(vec![fit(photo.clone())]);
+    app.render();
+    app.plan(vec![zoomed(photo.clone(), 100, 100)]);
+    let failed = app.to_render()[0].clone();
+    app.view_images.fail(failed.into());
+    app.plan(vec![fit(photo.clone())]);
+    zoom_in(&mut app, photo);
+}
+
+#[test]
+fn zooming_inside_an_outstanding_patch_uses_its_result() {
+    let mut app = zoom_in_while_rendering();
+    let photo = looks("a.x3f", 0.);
+    let id = app.to_render()[0].id;
+    app.render();
+    app.plan(vec![zoomed(photo.clone(), 100, 100)]);
+    assert!(app.to_render().is_empty());
+    assert_eq!(app.drawn(&photo)[1], Some(id));
+}
+
+#[test]
+fn a_pending_native_patch_survives_tile_resizing_until_the_request_leaves_its_bounds() {
+    let mut app = zoom_in_while_rendering();
+    let original = app.to_render()[0].settings.parameters.preview_region;
+    let resized = |left| {
+        let mut photo = zoomed(looks("a.x3f", 0.), left, 100);
+        photo.placement = Placement::Zoomed {
+            visible: Some(visible(left, 100)),
+            fit_scale: Scale::new(8).unwrap(),
+        };
+        photo
+    };
+    let patch = |app: &Loop| app.to_render()[0].settings.parameters.preview_region;
+    for left in [100, 500] {
+        app.plan(vec![resized(left)]);
+        app.now += VIEW_SETTLE;
+        app.plan(vec![resized(left)]);
+        assert_eq!(patch(&app), original);
+    }
+    // The requested margin now extends one pixel beyond the outstanding patch.
+    app.plan(vec![resized(601)]);
+    assert_eq!(patch(&app), original);
+    app.now += VIEW_SETTLE;
+    app.plan(vec![resized(601)]);
+    assert_eq!(patch(&app), Some(regions(601, 100).patch));
+}
+
+#[test]
+fn a_smaller_patch_can_render_after_the_covering_request_fails_or_changes() {
+    let small = Some(regions(100, 100).patch);
+    let mut app = zoom_in_while_rendering();
+    let failed = app.to_render()[0].clone();
+    app.view_images.fail(failed.into());
+    app.plan(vec![zoomed(looks("a.x3f", 0.), 100, 100)]);
+    assert_eq!(app.to_render()[0].settings.parameters.preview_region, small);
+
+    let mut app = zoom_in_while_rendering();
+    app.plan(vec![zoomed(looks("a.x3f", 1.), 100, 100)]);
+    assert_eq!(app.to_render()[0].settings.parameters.preview_region, small);
+}
+
 #[test]
 fn a_moving_view_plans_only_the_region_it_rests_on() {
     let mut app = Loop::new();
@@ -283,14 +380,15 @@ fn a_moving_view_plans_only_the_region_it_rests_on() {
     app.render();
     app.plan(vec![zoomed(looks("a.x3f", 0.), 100, 100)]);
     app.render();
-    let step = SETTLE / 4;
+    let step = VIEW_SETTLE / 4;
     for left in [200, 300, 400] {
         app.now += step;
         let outcome = app.plan(vec![zoomed(looks("a.x3f", 0.), left, 100)]);
         assert!(app.to_render().is_empty(), "nothing renders while moving");
-        assert!(app.view_images.waiting() && outcome.repaint_after.is_some());
+        assert!(app.view_images.waiting());
+        assert_eq!(outcome.repaint_after, Some(VIEW_SETTLE));
     }
-    app.now += SETTLE;
+    app.now += VIEW_SETTLE;
     app.plan(vec![zoomed(looks("a.x3f", 0.), 400, 100)]);
     let [patch] = &app.to_render()[..] else {
         panic!("expected one patch");
@@ -362,6 +460,15 @@ fn the_loupe_on_an_unedited_photo_places_its_lens_then_renders_its_patch() {
     let id = patch.id;
     app.render();
     assert_eq!(app.drawn(&looks("a.x3f", 0.))[1], Some(id));
+
+    let moved = app.plan(vec![
+        loupe(Some(regions(500, 100))),
+        fit(looks("b.x3f", 0.)),
+    ]);
+    assert_eq!(
+        moved.repaint_after,
+        Some(crate::rendering::view_plan::SETTLE)
+    );
 }
 
 #[test]

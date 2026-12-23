@@ -25,6 +25,18 @@ pub(crate) struct PhotoView {
     /// gets its own id, so compare images with `matches`, not by id.
     pub request: RenderRequest,
     pub mode: ViewMode,
+    /// The native region still requested, which can cover several successive views.
+    pending_patch: Option<[u32; 4]>,
+}
+
+impl PhotoView {
+    fn covering_patch(&self, view: &Self, needed: [u32; 4]) -> Option<[u32; 4]> {
+        let area = self.pending_patch?;
+        (area != needed
+            && super::smart::contains(area, needed)
+            && super::matching::same_view(&self.request, &view.request))
+        .then_some(area)
+    }
 }
 
 /// How the viewport shows a photo before planning settles it.
@@ -103,10 +115,14 @@ pub(crate) fn plan_photos<T: Rendered>(
     for input in inputs {
         let path = input.path.clone();
         let mut settle = |regions: Regions| {
+            let rest = match input.placement {
+                Placement::Zoomed { .. } => super::view_plan::VIEW_SETTLE,
+                _ => super::view_plan::SETTLE,
+            };
             let (settled, wait) = motion
                 .entry(path.clone())
                 .or_insert_with(|| Motion::new(regions, planning.now))
-                .settle(regions, planning.now);
+                .settle(regions, planning.now, rest);
             if let Some(wait) = wait {
                 repaint_after = Some(repaint_after.map_or(wait, |earlier| earlier.min(wait)));
             }
@@ -122,33 +138,50 @@ pub(crate) fn plan_photos<T: Rendered>(
             loading.push(path);
             continue;
         };
-        let view = PhotoView {
+        let mut view = PhotoView {
+            pending_patch: None,
             mode: view_mode(&input, &mut request, &mut settle),
             request,
         };
-        // A request that failed would fail again, so it is not rendered again.
-        let done = |image: Option<Use>| {
-            image.map(|mut image| {
-                image.ready |= failed(&image.request);
-                image
-            })
-        };
-        let Plan { patch, whole, full } = plan(
+        let Plan {
+            mut patch,
+            whole,
+            full,
+        } = plan(
             &view.mode,
             &view.request,
             &input.images,
             planning.background_completion,
         );
-        views.insert(path.clone(), view);
+        if let Some(image) = patch.as_mut().filter(|p| !p.ready) {
+            let request = &mut image.request;
+            let needed = request.settings.parameters.preview_region;
+            if let Some(area) =
+                needed.and_then(|region| previous_views.get(&path)?.covering_patch(&view, region))
+            {
+                request.settings.parameters.preview_region = Some(area);
+                // A failed larger render must not suppress a new, smaller request.
+                if failed(request) {
+                    request.settings.parameters.preview_region = needed;
+                }
+            }
+        }
         // Each image in use is a request of its own, issued in order.
         let mut issue = |image: Option<Use>| {
-            done(image).map(|mut image| {
+            image.map(|mut image| {
+                // A failed request counts as done until it changes.
+                image.ready |= failed(&image.request);
                 request_id = request_id.next();
                 image.request.id = request_id;
                 image
             })
         };
         let (patch, whole, full) = (issue(patch), issue(whole), issue(full));
+        view.pending_patch = patch
+            .as_ref()
+            .filter(|image| !image.ready)
+            .and_then(|image| image.request.settings.parameters.preview_region);
+        views.insert(path.clone(), view);
         let first = patch
             .as_ref()
             .or(whole.as_ref())

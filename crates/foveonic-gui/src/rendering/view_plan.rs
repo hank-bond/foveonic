@@ -239,8 +239,8 @@ impl Rendered for super::worker::RenderResult {
     }
 }
 
-/// How long a zoomed view's visible region must stay unchanged before a patch is
-/// planned for it. People release the pointer 100–200 ms after they stop moving.
+/// The GPU hold and patch planner wait together after a pan or zoom.
+pub(crate) const VIEW_SETTLE: std::time::Duration = std::time::Duration::from_millis(32);
 pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 
 /// A zoomed photo's view while it moves: its visible region and the region a
@@ -270,18 +270,19 @@ impl Motion {
         &mut self,
         view: Regions,
         now: web_time::Instant,
+        rest: std::time::Duration,
     ) -> (Regions, Option<std::time::Duration>) {
         if view != self.latest {
             self.latest = view;
             self.changed = now;
         }
         let rested = now.saturating_duration_since(self.changed);
-        if rested >= SETTLE {
+        if rested >= rest {
             self.settled = self.latest;
         }
         (
             self.settled,
-            (self.settled != self.latest).then(|| SETTLE - rested),
+            (self.settled != self.latest).then(|| rest - rested),
         )
     }
 }

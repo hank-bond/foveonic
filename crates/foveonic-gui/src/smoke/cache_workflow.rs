@@ -196,7 +196,7 @@ impl Driver {
             let mut milestone = row.clone();
             milestone["event"] = "drag-patch-accepted".into();
             milestone["since_last_move_ms"] = (since.as_secs_f64() * 1000.).into();
-            milestone["stale"] = (since >= crate::rendering::view_plan::SETTLE
+            milestone["stale"] = (since >= crate::rendering::view_plan::VIEW_SETTLE
                 && !visible
                     .is_some_and(|visible| crate::rendering::smart::contains(region, visible)))
             .into();

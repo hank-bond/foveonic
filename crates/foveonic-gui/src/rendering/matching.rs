@@ -99,10 +99,14 @@ pub(crate) fn can_share_pixel_work(a: &RenderRequest, b: &RenderRequest) -> bool
 /// apart from labels that do not change the image. Request ids and source
 /// identity are left to the coordinator.
 pub(crate) fn same_delivery_request(a: &RenderRequest, b: &RenderRequest) -> bool {
+    a.preview_scale == b.preview_scale && same_view(a, b)
+}
+
+/// The overview's scale can change independently of its native detail.
+pub(crate) fn same_view(a: &RenderRequest, b: &RenderRequest) -> bool {
     same_request_context(a, b)
         && a.framing_preview == b.framing_preview
         && same_render_settings(&a.settings, &b.settings)
-        && a.preview_scale == b.preview_scale
 }
 
 #[cfg(test)]

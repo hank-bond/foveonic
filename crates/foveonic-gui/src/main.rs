@@ -1389,16 +1389,17 @@ impl App {
     /// comparison apply only once the image shows the chosen output: an image
     /// of an older request would show its samples with the wrong meaning.
     fn mapping_for(&self, image: Option<&worker::RenderResult>) -> viewport::Mapping {
-        if self.before.active != editor::Rendition::Current {
-            return viewport::Mapping::normal(-1);
-        }
-        let shows_output = image.is_some_and(|image| image.request.output == self.output);
+        let current = self.before.active == editor::Rendition::Current;
+        let shows_output =
+            current && image.is_some_and(|image| image.request.output == self.output);
         let channel = if shows_output { self.channel } else { -1 };
         let has_pair = shows_output && image.is_some_and(|image| image.comparison.is_some());
         let mut mapping = self.comparison.mapping(channel, has_pair);
         if let Some(image) = image {
+            mapping.photographic =
+                channel < 0 && image.has_photo_pixels() && !image.request.comparison;
             let description = image.texture.description();
-            if matches!(description.space, foveonic::image::Space::LinearRgb(_)) {
+            if current && matches!(description.space, foveonic::image::Space::LinearRgb(_)) {
                 mapping.signal_scale = 4095. / description.linear_white as f32;
             }
         }
@@ -1696,10 +1697,13 @@ impl App {
                 frame.display_window(false),
             )
         });
-        let detail = patch.map(|detail| viewport::ImageLayer {
-            texture: detail.texture.clone(),
-            coverage: detail.detail_region(),
-            identity: detail.diagnostic_identity(false),
+        let detail = patch.map(|frame| {
+            let layer = viewport::ImageLayer {
+                texture: frame.texture.clone(),
+                coverage: frame.detail_region(),
+                identity: frame.diagnostic_identity(false),
+            };
+            (layer, self.mapping_for(Some(frame)))
         });
         let preview = if content.is_some() {
             None
@@ -1727,8 +1731,8 @@ impl App {
                 srgb_target,
                 identity,
             );
-            if let Some(layer) = detail {
-                viewport.show_region(ui, layer, window, mapping, srgb_target);
+            if let Some((layer, detail_mapping)) = detail {
+                viewport.show_region(ui, layer, window, detail_mapping, srgb_target);
             }
         } else if let Some((texture, native_extent)) = preview {
             let crop = if crop_active {

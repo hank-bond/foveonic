@@ -322,10 +322,13 @@ class ScenarioCheckTests(unittest.TestCase):
             check_cache_workflow(native, inputs)
         whole['exposure'] = 0.125
         drag = next(row for row in rows if row['event'] == 'drag-patch-current')
-        drag['since_last_move_ms'] = 521
+        for delay in (32, 432):
+            drag['since_last_move_ms'] = delay
+            check_cache_workflow(native, inputs)
+        drag['since_last_move_ms'] = 433
         with self.assertRaisesRegex(ValueError, 'latency target'):
             check_cache_workflow(native, inputs)
-        drag['since_last_move_ms'] = 2
+        drag['since_last_move_ms'] = 31
         with self.assertRaisesRegex(ValueError, 'latency target'):
             check_cache_workflow(native, inputs)
         drag['covered_by'] = 'full-size'

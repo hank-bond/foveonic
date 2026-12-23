@@ -1,5 +1,6 @@
 //! Tracks which kinds of display motion are in force and when each rests.
 
+use crate::rendering::view_plan::{SETTLE, VIEW_SETTLE};
 use foveonic::priority::Motion;
 use web_time::Instant;
 
@@ -25,16 +26,18 @@ pub(crate) struct DisplayMotion {
 impl DisplayMotion {
     /// Take in a frame's movements and end the motions that have rested.
     pub(crate) fn observe(&mut self, moved: Moved, now: Instant) {
-        let arms = |motion| match motion {
-            Motion::PhotoView => moved.viewport || moved.loupe,
-            Motion::BrowserScroll => moved.browser_scrolled,
-            Motion::WindowResize => moved.window_resized,
-            Motion::ViewportWork => false,
+        let rest = |motion| match motion {
+            Motion::PhotoView if moved.loupe => Some(SETTLE),
+            Motion::PhotoView => moved.viewport.then_some(VIEW_SETTLE),
+            Motion::BrowserScroll => moved.browser_scrolled.then_some(SETTLE),
+            Motion::WindowResize => moved.window_resized.then_some(SETTLE),
+            Motion::ViewportWork => None,
         };
         for motion in Motion::ALL {
             let until = &mut self.until[motion.index()];
-            if arms(motion) {
-                *until = Some(now + crate::rendering::view_plan::SETTLE);
+            if let Some(wait) = rest(motion) {
+                // A pan must not shorten a loupe hold on the same GPU tier.
+                *until = (*until).max(Some(now + wait));
             } else if until.is_some_and(|until| until <= now) {
                 *until = None;
             }
@@ -69,7 +72,6 @@ impl DisplayMotion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::view_plan::SETTLE;
 
     #[test]
     fn each_movement_arms_its_own_kind_of_motion() {
@@ -155,6 +157,27 @@ mod tests {
     }
 
     #[test]
+    fn a_viewport_move_keeps_an_existing_loupe_hold() {
+        let start = Instant::now();
+        let mut motion = DisplayMotion::default();
+        motion.observe(
+            Moved {
+                loupe: true,
+                ..Default::default()
+            },
+            start,
+        );
+        motion.observe(
+            Moved {
+                viewport: true,
+                ..Default::default()
+            },
+            start + VIEW_SETTLE,
+        );
+        assert_eq!(motion.until(Motion::PhotoView), Some(start + SETTLE));
+    }
+
+    #[test]
     fn a_motion_rests_after_the_settle_time_and_the_other_continues() {
         let start = Instant::now();
         let mut motion = DisplayMotion::default();
@@ -167,7 +190,9 @@ mod tests {
             start,
         );
         // The grid keeps scrolling after the view has stopped.
-        let later = start + SETTLE;
+        let later = start + VIEW_SETTLE;
+        assert_eq!(motion.next_rest(), Some(later));
+        assert_eq!(motion.until(Motion::BrowserScroll), Some(start + SETTLE));
         motion.observe(
             Moved {
                 browser_scrolled: true,

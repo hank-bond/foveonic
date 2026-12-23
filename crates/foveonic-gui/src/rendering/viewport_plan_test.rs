@@ -128,6 +128,7 @@ fn a_photo_whose_settings_are_loading_waits_and_keeps_its_last_view() {
         PhotoView {
             request: request("a.x3f", 0.),
             mode: ViewMode::Fit,
+            pending_patch: None,
         },
     )]);
     let publication = run_with(vec![loading], Some("a.x3f"), previous, |_| false);

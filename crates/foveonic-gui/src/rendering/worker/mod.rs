@@ -114,10 +114,8 @@ impl RenderResult {
             .as_ref()
             .map(|profile| profile.signature())
     }
-    /// Whole edited photographs can outlive their viewport and seed browser previews.
-    pub fn is_photographic(&self) -> bool {
-        self.request.rendition == crate::editor::Rendition::Current
-            && self.request.output == "final"
+    pub(crate) fn has_photo_pixels(&self) -> bool {
+        self.request.output == "final"
             && !self.request.framing_preview
             && self
                 .artifact
@@ -125,20 +123,19 @@ impl RenderResult {
                 .parameters
                 .color_range_preview
                 .is_none()
+    }
+
+    /// Whole edited photographs can outlive their viewport and seed browser previews.
+    pub fn is_photographic(&self) -> bool {
+        self.request.rendition == crate::editor::Rendition::Current
+            && self.has_photo_pixels()
             && self.artifact.settings.parameters.preview_region.is_none()
             && !self.request.detail
     }
     pub fn is_current_detail(&self) -> bool {
         self.request.rendition == crate::editor::Rendition::Current
-            && self.request.output == "final"
-            && !self.request.framing_preview
+            && self.has_photo_pixels()
             && self.comparison.is_none()
-            && self
-                .artifact
-                .settings
-                .parameters
-                .color_range_preview
-                .is_none()
             && self.request.detail
     }
     pub fn detail_region(&self) -> [u32; 4] {

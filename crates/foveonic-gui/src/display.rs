@@ -135,6 +135,8 @@ pub(crate) struct ViewParams {
     pub(crate) rotation: [[f32; 4]; 2],
     pub(crate) rect: [f32; 4],
     pub(crate) circle: [f32; 4],
+    /// Texture pixels per display pixel in XY and photographic filter strength in Z.
+    pub(crate) sampling: [f32; 4],
     pub(crate) options: [f32; 4],
     pub(crate) primaries: [[f32; 4]; 3],
     pub(crate) color_transform: egui_wgpu::ColorTransform,

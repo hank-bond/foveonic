@@ -19,6 +19,7 @@ pub struct Mapping {
     pub input: bool,
     pub difference_gain: f32,
     pub signal_scale: f32,
+    pub photographic: bool,
 }
 impl Mapping {
     pub fn normal(channel: i32) -> Self {
@@ -27,6 +28,7 @@ impl Mapping {
             input: false,
             difference_gain: 0.,
             signal_scale: 1.,
+            photographic: false,
         }
     }
     fn apply(self, mut params: Params) -> Params {
@@ -57,6 +59,18 @@ impl Params {
                 Self::new(visible, image, space, channel, srgb_target),
             )
         })
+    }
+
+    fn filter_photo(&mut self, texture: [u32; 2], displayed: egui::Vec2, zoom: f32) {
+        // Fade to the native view's bilinear sampling as zoom reaches 1:1.
+        const FADE_WIDTH: f32 = 0.05;
+        let strength = ((1. - zoom) / FADE_WIDTH).clamp(0., 1.);
+        self.sampling = [
+            texture[0] as f32 / displayed.x,
+            texture[1] as f32 / displayed.y,
+            strength,
+            0.,
+        ];
     }
 
     fn clip_circle(&mut self, lens: egui::Rect, visible: egui::Rect) {
@@ -109,6 +123,7 @@ impl Params {
                 image.height() / canvas.height(),
             ],
             circle: [0.; 4],
+            sampling: [0.; 4],
             primaries: foveonic::color_space::TiffColorSpace::Srgb.transform(match space {
                 Space::LinearRgb(space) | Space::ToneMappedRgb(space) => space,
                 _ => foveonic::image::ColorSpace::Srgb,
@@ -486,6 +501,13 @@ fn show_layer(
     };
     if let Some(circle) = view.circle {
         params.clip_circle(circle, visible);
+    } else if mapping.photographic {
+        let density = painter.ctx().pixels_per_point();
+        params.filter_photo(
+            layer.texture.description().extent,
+            tile.size() * density,
+            view.points_per_pixel.x * density,
+        );
     }
     painter.add(egui_wgpu::Callback::new_paint_callback(
         visible,
@@ -1330,6 +1352,15 @@ impl Viewport {
         };
         if let Some(view) = self.framing {
             params.rotate(view.angle(), view.native_extent, view.extent());
+        } else if mapping.photographic {
+            let density = ui.ctx().pixels_per_point();
+            if let Some(percent) = self.zoom_percent(density) {
+                params.filter_photo(
+                    texture.description().extent,
+                    image.size() * density,
+                    percent / 100.,
+                );
+            }
         }
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             visible,
@@ -1792,7 +1823,7 @@ mod tests {
                 channel: 1,
                 input: false,
                 difference_gain: 32.,
-                signal_scale: 1.,
+                ..Mapping::normal(1)
             }
             .apply(normal);
             assert_eq!(mapped.options, [1., expected, -3., 1.]);
@@ -3009,6 +3040,28 @@ mod linear_code_scale_tests {
 mod composition_zoom_tests {
     use super::*;
     #[test]
+    fn photo_filter_uses_the_displayed_texture_and_fades_to_native_sampling() {
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 400.));
+        let mut params = Params::new(
+            canvas,
+            canvas,
+            Space::ToneMappedRgb(ColorSpace::Srgb),
+            -1,
+            true,
+        );
+        assert_eq!(params.sampling, [0.; 4]);
+        let pixels = canvas.size() * 2.;
+        params.filter_photo([1176, 784], pixels, 0.25);
+        assert_eq!(params.sampling, [0.98, 0.98, 1., 0.]);
+        params.filter_photo([4704, 3136], pixels, 0.25);
+        assert_eq!(params.sampling, [3.92, 3.92, 1., 0.]);
+        for (zoom, weight) in [(0.975, 0.5), (1., 0.), (2., 0.)] {
+            params.filter_photo([1200, 800], pixels * zoom, zoom);
+            assert!((params.sampling[2] - weight).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn fitting_small_composition_does_not_count_as_an_explicit_zoom() {
         let mut viewport = Viewport {
             last_canvas: Some((egui::vec2(1200., 800.), [200, 150])),
@@ -3052,6 +3105,7 @@ mod loupe_tests {
             ("rotation", offset_of!(Params, rotation)),
             ("rect", offset_of!(Params, rect)),
             ("circle", offset_of!(Params, circle)),
+            ("sampling", offset_of!(Params, sampling)),
             ("options", offset_of!(Params, options)),
             ("primaries", offset_of!(Params, primaries)),
             ("color_transform", offset_of!(Params, color_transform)),

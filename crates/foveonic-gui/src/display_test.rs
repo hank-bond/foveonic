@@ -115,8 +115,8 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
         format: wgpu::TextureFormat::Rgba32Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
+            width: 6,
+            height: 6,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -125,12 +125,18 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
+    // Bilinear sampling at the center sees solid green. The surrounding black
+    // pixels must contribute when the photograph is reduced for display.
+    let mut pixels = [[[0_f32, 0., 0., 1.]; 6]; 6];
+    for row in &mut pixels[2..4] {
+        row[2..4].fill([0., 1., 0., 1.]);
+    }
     queue.write_texture(
         source.as_image_copy(),
-        bytemuck::cast_slice(&[0_f32, 1., 0., 1.]),
+        bytemuck::cast_slice(&pixels),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(16),
+            bytes_per_row: Some(6 * 16),
             rows_per_image: None,
         },
         source.size(),
@@ -148,15 +154,23 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
     });
     use foveonic::color_space::{ColorSpace, TiffColorSpace};
     let primaries = TiffColorSpace::Srgb.transform(ColorSpace::AdobeRgb);
-    for (extended, gamut) in [false, true].into_iter().flat_map(|extended| {
+    let colors = [false, true].into_iter().flat_map(|extended| {
         [
             None,
             Some(TiffColorSpace::AdobeRgb),
             Some(TiffColorSpace::Srgb),
             Some(TiffColorSpace::ProPhotoRgb),
         ]
-        .map(|gamut| (extended, gamut))
-    }) {
+        .map(|gamut| (extended, gamut, [0.; 4], 1.))
+    });
+    let filtered = [
+        (false, None, [1., 3., 1., 0.], 3. / 4.),
+        (false, None, [1.5, 3., 1., 0.], 17. / 24.),
+        (false, None, [3., 3., 0.5, 0.], 13. / 18.),
+        (false, None, [3., 3., 1., 0.], 4. / 9.),
+        (false, None, [6., 6., 1., 0.], 1. / 9.),
+    ];
+    for (extended, gamut, sampling, green) in colors.chain(filtered) {
         let transform = gamut
             .map(|space| {
                 egui_wgpu::ColorTransform::new(
@@ -169,6 +183,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
             rotation: [[1., 0., 0., 0.], [0., 1., 0., 0.]],
             rect: [0., 0., 1., 1.],
             circle: [0.; 4],
+            sampling,
             options: [-1., 1., 1., 0.],
             primaries,
             color_transform: transform,
@@ -256,12 +271,12 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
                 1.,
             ]
         } else {
-            [0., encode(primaries[1][1].clamp(0., 1.)), 0., 1.]
+            [0., encode((green * primaries[1][1]).clamp(0., 1.)), 0., 1.]
         };
         for (a, b) in actual.into_iter().zip(expected) {
             assert!(
                 (a - b).abs() < 0.0005,
-                "extended={extended}: {actual:?} != {expected:?}"
+                "extended={extended} sampling={sampling:?}: {actual:?} != {expected:?}"
             );
         }
     }

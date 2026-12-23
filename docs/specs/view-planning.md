@@ -104,6 +104,8 @@ Until an image with the current look arrives, the stored image of that kind stay
 
 The coordinator receives the images in use with the photos they belong to and makes work match them in one rule: render what is missing; a planned photo keeps work matching an image in use; a loading photo keeps its work; a history photo keeps only finished images; all other work stops. Export is separate. The coordinator has no other rules for photos.
 
+When a queued or running native patch covers the entire next requested patch, including its margin, keep that request while the source and view settings match. A change to the fitted overview scale alone does not change native detail. Partial overlap requires a new request. Once a patch arrives, its actual bounds need only cover the visible region.
+
 A render that fails is recorded with its request. The request counts as done until it changes, so one failing photo neither retries forever nor holds back other photos' whole images.
 
 ### Clearing and freshness
@@ -112,7 +114,7 @@ An image is current when it was rendered for the view's request: its look, outpu
 
 ### Settling and up to date
 
-The viewport owns settling: a moving view settles when its region has rested for 120 ms, and only settled regions reach the planner. The viewport is up to date when no image in use is missing and no view is settling.
+The viewport sends the first region to the planner immediately. Changed regions settle after 32 ms without a change in a zoomed view and 120 ms under the loupe. The viewport is up to date when no image in use is missing and no view is settling.
 
 ### Drawing
 

@@ -17,6 +17,8 @@ Processing quality and working resolution must remain distinct. Native viewport 
 
 The loupe always requests native RGB detail with the selected processing policy. Its detail resource must not replace the main overview merely because it has finer sampling. Images from different policies must not replace or overlay one another, even when their working resolutions match. Completed older edits may continue progressive feedback within the same policy.
 
+Below 100% zoom, Fit and explicit zoom must use the same display filtering for photographs. Choose the filter from the texture actually displayed and its size in physical pixels. Returning from native detail can leave a finer texture on screen until the next edit. Keep the sampling at 100% and above, inspection, loupe, navigator and framing previews unchanged. Display filtering must not affect preview resolution, processing quality, saved edits or exports.
+
 ## Layout and interaction
 
 Automatic layout should maximize useful photograph area in the available viewport, using each photograph's saved composition aspect ratio. It may reorder photographs independently of browser order. Layout must preserve photograph identity, authored edits, selection and persistent view state. It must retain the readable minimum tile and overflow policy. Layout search must stay bounded by visible capacity and must not enumerate photograph permutations on each frame.

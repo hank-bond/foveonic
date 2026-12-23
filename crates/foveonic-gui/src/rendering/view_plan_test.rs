@@ -324,17 +324,17 @@ fn a_moving_view_plans_its_previous_region_until_it_rests() {
     let after = |ms| start + std::time::Duration::from_millis(ms);
     let mut motion = Motion::new(initial, start);
     let moved = regions([140, 100, 540, 400], [120, 80, 560, 420]);
-    let (settled, wait) = motion.settle(moved, after(10));
+    let (settled, wait) = motion.settle(moved, after(10), SETTLE);
     assert_eq!(settled, initial, "still moving");
     assert_eq!(wait, Some(SETTLE));
     let further = regions([180, 100, 580, 400], [160, 80, 600, 420]);
-    assert_eq!(motion.settle(further, after(100)).0, initial);
+    assert_eq!(motion.settle(further, after(100), SETTLE).0, initial);
     assert_eq!(
-        motion.settle(further, after(219)).0,
+        motion.settle(further, after(219), SETTLE).0,
         initial,
         "the rest restarts with each move"
     );
-    assert_eq!(motion.settle(further, after(220)), (further, None));
+    assert_eq!(motion.settle(further, after(220), SETTLE), (further, None));
 }
 
 #[test]

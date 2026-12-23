@@ -13,8 +13,8 @@ def same_numeric(left, right):
 
 
 CACHE_WORKFLOW_DELTAS = (0.125, 0.125, -0.125, 0.25)
-# View planning settles a moving view after 120 ms; a patch then has the 400 ms loupe target.
-DRAG_SETTLE_MS = 120
+# A drag has the viewport rest plus the 400 ms patch target.
+DRAG_SETTLE_MS = 32
 PATCH_TARGET_MS = 400
 WARM_EDITS = ('exposure-1', 'exposure-2', 'exposure-3')
 
