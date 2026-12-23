@@ -4,7 +4,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
-**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. The [filter and table migration](#filters-tables-and-resize) covers all the generic estimates seen in the mixed edit replay. The [remaining static declarations](#repair-monochrome-tone-and-reconstruction) bring coverage to 110 of 111 processing variants. Next evaluate [ColorField sizing](#colorfield-sizing-study) and [which estimates change admission](#what-changes-the-graph-estimate). Keep the maintained performance suite unchanged this round.
+**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. The [filter and table migration](#filters-tables-and-resize) covers all the generic estimates seen in the mixed edit replay. The [remaining static declarations](#repair-monochrome-tone-and-reconstruction) bring coverage to 110 of 111 processing variants. [ColorField sizing](#colorfield-sizing-study) remains open. The [sequential execution tick](#sequential-execution-tick) showed why width matters. The [cheaper admission tick](#cheaper-admission-tick) compares ways to avoid repeated graph preparation. The [scheduling comparison](#can-we-simplify-how-many-photos-run-together) covers how many graphs advance and how much GPU work stays queued. Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
 
@@ -1192,3 +1192,322 @@ The generic estimate undershot for dense recovery and overshot on the Merrill or
 Once the memory contract is stable, start a separate tick with one active graph and asynchronous GPU submission. The [one-photo cap](#could-one-active-photo-be-enough) kept all the existing scheduling machinery. Compare a genuinely serial implementation with remaining-graph admission at matched budgets and retention. Measure time to the last photo first and GPU saturation second. Prefer an improvement in both. When the measures disagree, rank by latency and investigate why coverage changed. Trace repeated preparation before deferral, submission pacing and the cost of giving up retained results to run more photos.
 
 Revisit per-tick selection only if the simpler choices leave a measurable gap. The [first trials](#first-isolated-trials-on-m1-pro-metal) found extra work on opening and zoom with next-step-only admission. Preserve progress, priority and cancellation across mixed families. A paused graph still holds inputs. With 1,000 MiB available, two graphs holding 300 MiB each can take turns through 300 MiB steps. If each holds 400 MiB and each needs 300 MiB more, neither can advance until something is released.
+
+### Sequential execution tick
+
+**Question.** When does starting more photos improve the time to deliver a whole edit? On `a2a6933f`, compare the current [scheduler](../crates/foveonic/src/render/scheduler.rs), its one-photo cap and an isolated scheduler with one active graph. The latter holds an optional job and removes group admission, overflow retirement and multi-job stepping. It returns to the host after each step. All three keep the same priority queue, retention policy, asynchronous [GPU tick](../crates/foveonic/src/gpu/scheduling.rs), retry and completion rules. A finishing job still waits for its submissions. A serial graph can have several submissions in flight.
+
+**Inputs and timing.** Use Universal controls on quarter-scale Speed inputs from the mixed selection, in order, on the M1 Pro. Each longer selection extends the previous one. The files are blue-parking-sign, dp2-quattro, sd14, sunlit-red-flower, dp1, dp1-quattro-pblog, rocks-and-tree-shadows and sd10, all X3F. Keep the displayed result and texture per photo. Open, then apply the same 13 settled changes across shadows, saturation, sharpening and returns to earlier controls. Time from submission through the last display texture submission for each change. Exclude opening, original decode and sensor preparation. Record the first result and time through final trim and GPU drain separately. Measure Metal coverage in another pass by taking the union of command buffer intervals over the drained time. Check fence identifiers against submissions. A single coverage pass gives direction only.
+
+**The whole edit and the first photo favour different widths.** Keep the ability to advance several graphs together. With eight photos and 3,072 MiB the current scheduler finished the sequence about 25% sooner than the single-job prototype in the median and won in all three blocks. The single-job prototype delivered the first photo much earlier. At 576 MiB the same selection showed no consistent latency win either way. The four-photo result at 448 MiB favoured the serial prototype in the median but reversed in one of three blocks.
+
+Each cell gives **current / cap one / single-job prototype**. Width is the most photos the current scheduler advanced together after opening. Times are milliseconds. Sum 13 last-photo latencies per run, then take the median of three runs, rotating the three schedules through each position. Treat this as a directional comparison.
+
+| Photos | MiB | Width | Last photo, sum | GPU coverage (%) | First photo, sum | Opening |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 576 | 1 | 135 / 145 / 141 | 46 / 45 / 48 | 135 / 145 / 141 | 95 / 88 / 92 |
+| 2 | 576 | 2 | 277 / 327 / 313 | 52 / 45 / 48 | 267 / 157 / 152 | 190 / 199 / 210 |
+| 4 | 576 | 2 | 640 / 650 / 609 | 44 / 44 / 42 | 216 / 162 / 157 | 311 / 333 / 324 |
+| 8 | 576 | 1 | 2310 / 2269 / 2322 | 49 / 48 / 47 | 355 / 322 / 305 | 574 / 556 / 539 |
+| 2 | 704 | 2 | 287 / 397 / 348 | 48 / 50 / 45 | 279 / 191 / 170 | 174 / 212 / 197 |
+| 4 | 448 | 1 | 718 / 763 / 606 | 44 / 43 / 42 | 208 / 190 / 165 | 317 / 344 / 342 |
+| 4 | 1536 | 4 | 490 / 656 / 629 | 43 / 43 / 43 | 451 / 167 / 166 | 325 / 347 / 349 |
+| 8 | 3072 | 8 | 917 / 1242 / 1225 | 49 / 40 / 42 | 857 / 159 / 177 | 497 / 557 / 548 |
+
+**Hold the selection fixed.** Eight photos at 3,072 MiB, using the existing scheduler. With eight targets the uncapped run reached width eight. Each width made 104 starts and 2,564 dispatches. The caps of two and four ran after the three main schedules so small differences in their ranking need confirmation. Individual edit columns give medians for the first shadows change, the second shadows change, the first saturation change and the first sharpening change.
+
+| Width | Last photo, sum | First photo, sum | Coverage | Shadows | Shadows again | Saturation | Sharpening |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1242 | 159 | 40% | 276 | 48 | 164 | 73 |
+| 2 | 1031 | 324 | 47% | 237 | 25 | 130 | 63 |
+| 4 | 995 | 490 | 50% | 243 | 26 | 118 | 51 |
+| 8 | 917 | 857 | 49% | 268 | 21 | 124 | 47 |
+
+Including final trim and GPU drain left the main result intact, 940 ms for all eight together versus 1,239 ms in the serial prototype. The difference between 1,242 ms under the existing cap and 1,225 ms in the single-job prototype before drain is small compared with the spread across runs. Removing multi-job bookkeeping alone has no demonstrated payoff here.
+
+### What did a different estimate change?
+
+A diagnostic substituted the 75,246,208 bytes of observed scratch for the 120,200,976 bytes declared by TwoScaleNoise on the matching 48,771,072-byte output path. This is a sensitivity test for these inputs. The opening measurement is unsafe as a general bound. In separate runs at eight photos and 576 MiB, six later executions in the current scheduler and one in the serial scheduler used 87,439,072 bytes of scratch with the same declared and output sizes. The declaration covered all of them. Keep the graph's output charge, release credit, delivery and headroom intact.
+
+With four photos and 448 MiB, the second opening job fell short by 33.7 MiB under the declaration and 12.1 MiB under the substitution. At 472 MiB that difference changed the decision. The original order admitted photos 1, 3 and 4 together while 2 waited. The smaller estimate admitted 1 and 2 together, leaving less room for the other two. Maximum width fell from three to two and opening took 34 ticks instead of 29. At eight photos and 896 MiB the smaller estimate reduced opening attempts from 13 to 11 and ticks from 27 to 23. Neither example establishes a speedup.
+
+The nine tested combinations covered two photos at 576 and 704 MiB, four at 448, 472, 576 and 1,536 MiB and eight at 576, 896 and 3,072 MiB. After opening, the substitution left edit starts, ticks and dispatch counts unchanged throughout. Keep the declared allowance. Measure a real fit decision before adding precision.
+
+### The price of deciding a job cannot run
+
+In two separate diagnostic passes, time [beginning the graph](../crates/foveonic/src/render/scheduler.rs) on attempts that end in a fit rejection. Measure the fit check including host inventory and the cost of abandoning the candidate separately. Exclude opening, queue scans and host startup. The timings below sum CPU-side elapsed intervals across the 13 changes. They can overlap outstanding GPU work. They do not directly measure the end-to-end savings from avoiding a rejection.
+
+| Photos and target | Delivered | Rejected attempts | Preparing rejected graphs | Checking fit | Abandoning |
+|---|---:|---:|---:|---:|---:|
+| 4 at 448 MiB | 52 | 78 | 46–52 ms | 6–7 ms | <1 ms |
+| 8 at 576 MiB | 104 | 352 | 285–296 ms | 58–60 ms | 3 ms |
+| 8 at 896 MiB | 104 | 327 | 243–248 ms | 50–51 ms | 2–3 ms |
+
+At the two lower targets, edits advanced one photo at a time even with the cap off. Each [change in memory](../crates/foveonic/src/render/queue.rs) makes deferred candidates eligible again. On each tick the scheduler can try a different waiting photo even while the first graph continues. The 352 rejected attempts were complete enough to create a graph and run the fit check.
+
+### Why did one active graph do more work?
+
+At eight photos and 576 MiB, both one-photo schedulers ran 4,931 dispatches after opening. The current scheduler ran 4,841. Node logs showed two more ToneMask runs on photo seven, on the ninth and thirteenth edits. Each rebuild cost 45 dispatches. The cache trace showed a 960,000-byte `tonal-ranges.guide` being released before those renders.
+
+[Planning](../crates/foveonic/src/interactive.rs) updates the recipe that ranks optional results. A job that fails to fit never commits its outputs, yet its plan can influence the next trim. Here the scheduler tried photo seven six times before it could run the ninth change. The guide survived until that edit.
+
+**Isolate the effect.** Keep the current scheduler. Save the previous plan before each attempt in two disposable trials. In just one trial restore that plan after an unsuccessful attempt. Both made 456 starts and produced 112 matching results. Restoring the plan reproduced the two releases and raised the dispatch count from 4,841 to 4,931. This tests the effect of the whole plan, including which identities stay alive. The experiment cannot isolate the guide’s rank or recency. The copy was for the experiment only.
+
+### Checks and limits
+
+All three schedules matched on 462 readbacks per schedule including image descriptions, views and pixels across eight selections and budget combinations. Caps of two and four also matched the 112 results at eight photos and 3,072 MiB. The readback pass synchronizes each delivery and stays separate from timing. The one-photo cap and the single-job implementation matched on starts, ticks, dispatches, sensor and working GPU bytes in each readback case.
+
+Both implementations passed ten focused scheduler tests covering queue order, waiting, cancellation, retries, viewport rest and exclusive and speculative work. In a separate preemption test an edit interrupted thumbnails, finished first and all three jobs reported completion. A second test exposed a trade-off. A same-tier job for another photo that the host could finish immediately started on tick one with normal admission. It waited until tick 24 behind the active render with either one-photo scheduler. The harness used an immediate host completion to represent a held result.
+
+These are reduced Speed renders with a recording host. The target governs trimming. At eight photos and 576 MiB, opening ended about 151 MiB above target in the readback runs. Subsequent edits returned to target. These tests do not establish a hard device limit, discrete GPU performance, native zoom, continuous drag behaviour, exports or time to screen presentation.
+
+### Cheaper admission tick
+
+**Question.** Can the scheduler avoid preparing a graph it will reject, while still admitting smaller jobs and delivering ready results? Run the [sequential trial](#sequential-execution-tick) workload against four isolated alternatives. Keep the existing check before actually admitting a peer. The first foreground job still runs alone when necessary.
+
+| Alternative | What it does | Cost or limitation |
+|---|---|---|
+| Stop | After the first rejected graph, stop trying peers of that tier until memory changes. | Skips smaller jobs and the chance to serve an immediate hit. |
+| Check active work | After the host asks for a render, check whether the work already running exceeds the budget by itself. If it does, defer before preparing the graph. | Another inventory when there is room. Preparing a rejected job can itself affect retention. |
+| Remember bytes | After rejecting a graph, save its estimated remaining bytes on the queued job. Compare against current holdings before trying it again. | The job's demand can shrink after a cache hit. The previous estimate can delay a job that fits. |
+| Keep recipe | Save the prepared final-image recipe and artifact plan after a rejection. Release the working-photo guard, execution and live inputs. Rebuild the traversal on retry. | Retains CPU storage and depends on a previous region decision. |
+
+**Work after opening.** Each cell counts fresh recipe builds / GPU dispatches over 13 edits. The early checks still call the host. The recipe trial counts each saved description offered on retry as a reuse. It still sets up a traversal every time. The recording host keeps requests unchanged until they run.
+
+| Photos | MiB | Current | Stop | Check active work | Remember bytes | Keep recipe |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 472 | 130 / 1,275 | 91 / 1,275 | 54 / 1,275 | 91 / 1,275 | 52 / 1,346 |
+| 8 | 576 | 456 / 4,841 | 195 / 4,931 | 104 / 4,931 | 195 / 4,841 | 104 / 5,272 |
+| 8 | 3072 | 104 / 2,564 | 104 / 2,564 | 104 / 2,564 | 104 / 2,564 | 104 / 2,564 |
+
+At four photos and 472 MiB, checking active work skipped 76 of 78 rejected preparations. At eight and 576 MiB it skipped all 352. In one separate diagnostic pass these rejected graph preparations took 312 ms in the current scheduler. Checking active work cost 82 ms across the edits. At 3,072 MiB, all eight advanced together, and the extra checks cost 12 ms with no rejections. These are elapsed CPU intervals with possible overlap. The latency runs below exclude the diagnostic timers.
+
+**What happened to the smaller jobs?** At 472 MiB, stopping after the first rejection took the opening from three photos together to one and from 29 to 58 ticks. Checking active work preserved all three and the original 29 ticks. Stopping also delayed a simulated immediate hit behind a rejected render. The other approaches let the host finish it on the next tick.
+
+### Timing the admission alternatives
+
+M1 Pro, same target per selection and same display and retention settings. Sum last-photo delivery times over 13 edits and take the median. Each alternative ran once in each position over five rotations in the two tight cases. Use three rotations at 3,072 MiB. Take GPU coverage in a separate pass through GPU drain. All results are directional.
+
+Cells show last-photo sum in ms / first-photo sum in ms / GPU coverage.
+
+| Photos | MiB | Current | Stop | Check active work | Remember bytes | Keep recipe |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 472 | 730 / 213 / 43% | 779 / 213 / 43% | 764 / 190 / 42% | 746 / 218 / 47% | 802 / 283 / 46% |
+| 8 | 576 | 2,449 / 369 / 51% | 2,514 / 362 / 49% | 2,440 / 359 / 48% | 2,278 / 377 / 50% | 2,407 / 396 / 48% |
+| 8 | 3072 | 979 / 917 / 50% | 994 / 932 / 47% | 973 / 909 / 46% | 977 / 921 / 50% | 946 / 890 / 48% |
+
+At a fixed 576 MiB, medians for current → check active work across four rotations at one, two and four photos were 142 → 142 ms, 299 → 295 ms and 679 → 712 ms. At eight photos, the difference in the table was small compared with the range within either set of five trials. The second shadows change did get faster in both tight cases, 26.4 → 21.5 ms at four and 118 → 99 ms at eight. Remembering bytes won three of five blocks at eight and one of five at four. The current scheduler beat stopping in all five four-photo blocks.
+
+### What a deferred job changes
+
+- Checking active work repeated the [two guide rebuilds](#why-did-one-active-graph-do-more-work) at eight photos and 576 MiB. Remembering bytes still planned each waiting photo once and avoided both rebuilds here.
+- Keeping a recipe charged up to 22.6 MiB for four photos and 47.0 MiB for eight. These are gross charges across the queue. The prototype counted shared payloads independently, so these figures can overstate additional storage. It ran 71 and 431 extra dispatches respectively. A retry also kept the region chosen by the [artifact plan](../crates/foveonic/src/render/artifacts.rs) before trimming. A whole-image hit used to select that region could be gone when a patch retries.
+- Both queued-state prototypes cleared their saved work whenever the host updated a job. The [GUI host](../crates/foveonic-gui/src/rendering/worker/host.rs) refreshes queued ranks every tick. Replaying that call on a deferred native edit discarded the saved recipe and left no reuse on the next attempt. The timing trials give both prototypes the opportunity to reuse their state. They do not establish that the GUI would see that benefit.
+- [Native change tracking](../crates/foveonic/src/render/driver.rs) remembers settings at preparation. On a warm photo a rejected exposure change left an empty change list on retry. Skipping preparation kept exposure in the list. The host uses this list to [decide whether to cancel](../crates/foveonic-gui/src/rendering/worker/mod.rs) on a different control change. Decide when an edit counts as attempted before relying on this behaviour. The test checked the change list. A live GUI replacement during a retry remains untested.
+
+### Cancellation and waiting targets
+
+**What did review catch?** The first early check deferred an already-cancelled native candidate until tick 24. The usual preparation path would have detected cancellation on tick one. In a separate build, check for interruption immediately before deferring. Let an interrupted job follow the existing path. Use the [scheduler's fit check](../crates/foveonic/src/render/scheduler.rs) with only the admitted jobs. Report only the known shortfall and leave the candidate estimate absent. Keep the ordinary path if any active estimate is missing.
+
+**Is a previous byte count necessary?** A second variant of this correction used the [queue's wait marker](../crates/foveonic/src/render/queue.rs). Only check active work early for targets that have already waited for memory. This gives a newly queued target a first attempt to set retention priorities. It stores no estimate or recipe. The marker survives replacement and priority changes, so an updated request can inherit a previous wait. The marker currently serves diagnostics. Do not make a correctness decision depend on a timestamp.
+
+Four paired trials with alternating order in a new build. Compare only within each row. The waiting-target check left starts, ticks, maximum width and dispatches unchanged. Count the preparations skipped during the 13 edits.
+
+| Photos | Target | Skipped | Last-photo sum, current → waiting targets | First-photo sum | GPU coverage |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 472 MiB | 37 of 78 | 707 → 767 ms | 204 → 226 ms | 44% → 41% |
+| 8 | 576 MiB | 261 of 352 | 2,474 → 2,443 ms | 367 → 409 ms | 49% → 49% |
+
+**Checks.** The four prototypes and the current scheduler produced matching pixels, descriptions and views for 378 deliveries per schedule. Independent review identified the interruption, native settings, queue refresh, region reuse and shared accounting issues. The corrected active-work check passed 18 current scheduler tests and four focused probes, including cancellation on tick one. Both follow-ups matched 280 deliveries apiece at four photos and 472 MiB and eight photos at 576 and 3,072 MiB. The waiting-target variant exercised the skip in the mixed replay. Its interaction tests did not exercise replacing a deferred request and then rejecting that replacement again while the first job was still running.
+
+### Decision after the admission tick
+
+Keep the current scheduler. Reducing preparation calls alone did not reliably reduce time to the last photo. The active-work check saved preparation but incurred inventory work and changed which buffers survived. Waiting until the second attempt preserved the work counts here, yet lost all four trials at four photos. Neither result justifies new queued state or changing the order of cancellation and memory decisions.
+
+See [the follow-up timeline](#where-the-scheduler-waits) for candidate preparation, GPU submission and completion. Look for a gap where the GPU was waiting for the CPU to submit useful work. Revisit rejection cost if it accounts for that gap. Keep native edit tracking and retention after abandoned plans as separate ownership questions. The prototypes remain outside production. No discrete GPU, live GUI drag or export timings were taken in this tick.
+
+## Where the scheduler waits
+
+**What did we already try?** These studies used earlier renderers and different workloads. Use them to choose experiments. Compare times only within each study.
+
+- [Width and depth](../docs/wide-rendering-experiments.md#width-and-depth). Interleaving two photos while waiting after each operation left eight-photo Merrill reconstruction at 101 ms. [At 100 µs polling](../docs/wide-rendering-experiments.md#completion-polling), serial took 41.66 ms. Advancing four operations on one photo before checking completion took 33.13 ms. Advancing four photos together took 28.91 ms. Busy polling brought no consistent gain.
+- [Waiting one step behind](./archived/render-scheduler.md#discoveries) recovered most fresh-render throughput. [Two steps](./archived/coherence-cleanup.md#found-later) traded much of the memory saving for a small overall gain. Waiting after every step actually won a short warm single-photo case. Making depth follow spare memory stayed on the [backlog](./backlog.md). The [later scheduler](./archived/smooth-editing-performance.md#scheduling-and-ui-smoothness) also kept multi-photo work in flight.
+- [Delaying submission](../docs/optimization-log.md#keep-submitting-each-dispatch-as-it-is-recorded-on-apple-and-discrete-gpus) to combine dispatches lost time on both Metal and Vulkan in most cases. Submitting immediately lets encoding and execution overlap. [Removing a wait after display conversion](./archived/coherence-cleanup.md#found-later) together with larger reply channels took an eight-photo warm edit from 104 to 77 ms.
+
+### What happened in the current renderer?
+
+Reuse the [sequential workload](#sequential-execution-tick) on the M1 Pro. Compare the same scheduler with its width cap set to one and then removed. Alternate order across four pairs per budget. Times below are means of 13-edit sums in ms through the last texture handoff in each edit. Use the earlier uninstrumented trials for latency comparisons. These traces explain where time went.
+
+| Selection and target | Active photos, cap → current | Ticks | Tick completion checks | Time inside checks | Last photo |
+|---|---|---|---|---|---|
+| 4 at 448 MiB | 1 → 1 | 350 → 350 | 233 → 233 | 187 → 163 | 733 → 714 |
+| 8 at 576 MiB | 1 → 1 | 1,083 → 1,081 | 722 → 720 | 480 → 351 | 2,457 → 2,366 |
+| 8 at 3,072 MiB | 1 → 8 | 700 → 94 | 466 → 71 | 347 → 31 | 1,254 → 975 |
+
+**When all eight fit**, each schedule issued 2,564 dispatches. The [tick](../crates/foveonic/src/gpu/scheduling.rs) checked completion less often and the CPU had more work to do before each check. All four pairs finished sooner, by 63–515 ms. The eight edits with 32–64 dispatches accounted for 192 ms of the mean 279 ms difference. Those same edits also won in each of the three earlier pairs without tracing. This grouping came from looking at the results. The checks include immediate returns and exclude [submission admission](../crates/foveonic/src/gpu/ledger.rs) inside steps.
+
+**When only one fit**, both schedules already advanced one photo at a time. For eight at 576 MiB, rejected preparation and fit checks took 356 ms. Only 190 ms coincided with no measured command buffers outstanding. Removing those attempts also changed retained work and added 90 dispatches. Each schedule won two pairs. At four and 448 MiB, the tick, submission and dispatch counts matched and the cap won one pair. Neither case establishes a consistent advantage for serial execution.
+
+**Cross-check on the Metal timeline.** Match every command buffer to commit entry by fence and order, check that GPU start and end fall between commit and drain, then clip to the last handoff. Independent review checked the interval unions. At 3,072 MiB, time covered by at least one command buffer fell from 582 to 467 ms. Time with buffers submitted but no measured span running fell from 339 to 192 ms. Time with none outstanding moved from 333 to 316 ms and went both directions across pairs. These intervals describe the same wall time as the CPU measurements. They cannot separately establish shader utilization, driver overhead or time saved by removing a wait.
+
+**Next experiment to consider.** Keep immediate dispatch and vary only how far a single photo advances before the next completion check. Hold the active photo count, retention and work counts fixed. Check peak storage, interruption latency and first and last delivery for warm edits and fresh renders before contemplating any scheduling policy. No production change.
+
+## Can submission limits replace the tick wait?
+
+**Experiment.** Keep dispatch, work selection, memory trimming, cancellation and the [submission ledger](../crates/foveonic/src/gpu/ledger.rs) intact. The ledger bounds queued Viewport work to a predicted 8 ms. An unmeasured operation runs alone. A lower priority lets at most one other submission stay ahead. Compare four ways to end an ongoing [scheduler tick](../crates/foveonic/src/render/scheduler.rs). Every trial keeps the existing wait when a finishing job has a last submission. Direct execution outside the scheduler stays unchanged.
+
+| Trial | When can the scheduler skip waiting for the previous tick? |
+|---|---|
+| Current | Keep the existing rule. Wait if this tick submitted and there was an earlier submission. |
+| Ledger | Always on ongoing ticks |
+| Device | When the device reports room for the sum of all active jobs’ remaining GPU estimates |
+| Target | When the existing group admission check passes, including both the device limit and the app target |
+
+The last two fall back to the current rule if a required estimate or device reading is missing. They check after stepping the group. This can limit how much earlier work carries forward. Neither check reserves storage before a node allocates. The target covers live graph and host holdings. A GPU allocation can stay in flight after those owners release it. On this Mac the app preference guides retention separately from the device limit.
+
+### Repeated edits and storage
+
+Same M1 Pro, mixed reduced Speed selection, displayed textures and 13 edits as the [earlier scheduling trial](#sequential-execution-tick). Median sum in ms to the last texture handoff, four blocks. Each arm ran once in each position per case. Check openings separately. In each case the edit sequences matched on starts, ticks, maximum width, dispatches and submissions. The app preference sets a trimming target in MiB.
+
+| Photos | Target | Current | Ledger | Device | Target check |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 576 | 138 | 133 | 136 | 133 |
+| 2 | 576 | 291 | 326 | 305 | 303 |
+| 4 | 448 | 706 | 741 | 714 | 694 |
+| 8 | 576 | 2,424 | 2,229 | 2,252 | 2,424 |
+| 8 | 3,072 | 1,018 | 1,005 | 980 | 989 |
+
+The clearest tradeoff came at eight photos and 576 MiB. Ledger won three pairs by 178–312 ms and lost one by 193 ms. At two it lost every pair by 14–49 ms. At 3,072 MiB each alternative won twice. Median opening time for the eight at 576 MiB was 568 ms current and 572 ms Ledger after preparing the reduced inputs.
+
+**Why fewer waits can disappoint.** At eight and 576 MiB, Ledger reduced the median count of waits that found unfinished submissions from 296 to 117. These include the drain at the end. Separate waits to get a place on the GPU queue went from 1,070 to 1,128. At 3,072 MiB the former count barely changed, 28 to 26. Counts do not measure time. A wait can move to submission admission or the end of the job.
+
+**When did the checks change the decision?** Device allowed advancing as often as Ledger in the edit sequences. The reported GPU limit on this Mac was about 22.5 GiB. Target returned to the current rule on every ongoing edit tick at four and 448 MiB and eight and 576 MiB. It allowed advancing on the roomy selection. A separate four-photo check at 576 MiB reached width two and permitted advancing on 114 of 305 ticks. It gained 66 ms in one pair and lost 25 ms in another. Permission to advance includes ticks that would have waited for nothing anyway.
+
+Separate memory runs used the GPU attribution window with counters and no pixel readback. Peak held plus in-flight GPU storage over the edits, in MiB. These are single samples and exclude driver overhead. The one-photo checks here used half-scale Speed with a different selection from the timing rows.
+
+| Selection | App target | Current | Ledger | Device | Target check |
+|---|---:|---:|---:|---:|---:|
+| 4 mixed | 448 | 456 | 466 | 476 | 456 |
+| 8 mixed | 576 | 680 | 693 | 693 | 680 |
+| 8 mixed | 3,072 | 1,250 | 1,250 | 1,249 | 1,250 |
+| Merrill | 3,072 | 646 | 676 | 676 | 676 |
+| Quattro | 3,072 | 739 | 739 | 770 | 770 |
+
+### Native slider response
+
+The maintained slider harness requires at least two photos. The one-photo launch stopped at scenario validation. Use two, four and eight instead. Run a mixed Universal sharpening scrub, 48 movements, three drags per launch, three launch pairs for each selection, reversing order in the middle pair. Verify each launch's policy marker, successful scenario and timing eligibility. All 72 measured drags ran in background windows with profiling off. Times describe UI updates, before physical presentation.
+
+| Selection | Input to update, p90 in ms, current → Ledger | Release to last update, median ms | Median updates per photo |
+|---|---|---|---|
+| 2 at 2 GiB | 8.9 → 8.9 | 0 → 0 | 36.5 → 39.5 |
+| 4 at 2 GiB | 17.4 → 17.4 | 8.5 → 8.3 | 35.5 → 34.5 |
+| 8 at 2 GiB | 25.6 → 25.7 | 16.6 → 16.5 | 23 → 23 |
+| 8 at 896 MiB | 25.4 → 25.3 | 8.6 → 16.7 | 23 → 23 |
+
+The [scenario summary](../scripts/profiling/interaction_latency.py) counts an interval over 1.5 times its drag's median as long. There were three of 1,764 intervals with the current rule and one of 1,764 with Ledger. These counts are too small to rank smoothness. At 896 MiB, all three launch medians favoured the current rule for final delivery. With 2 GiB, the time from input to a displayed revision showed little change. The scenario measures revisions that appeared. It also counts updates so skipping more revisions cannot look like faster delivery by itself.
+
+### Simulated allocation ceilings
+
+Use the allocator’s test limit starting with the first edit. Choose a ceiling just above the current peak. The GPU still reports its normal budget, so this tests a surprise refusal. These runs include verification readbacks. They are diagnostics on a Mac with ample physical memory.
+
+- Four at 448 MiB with a 460 MiB ceiling. Current and Target had no shortages. Ledger reported one shortage, ran 1,321 dispatches instead of 1,275 and returned all matching images.
+- Eight at 576 MiB with a 683 MiB ceiling. Current and Target completed with matching images and no shortages. Ledger returned only seven of the eight images on the first edit. The original harness stopped at the failed-job assertion before dumping the error. Two logged Ledger repeats and one Device repeat also delivered seven.
+
+**Repeat the first edit with error reporting.** The same 683 MiB ceiling applied to tracked allocations. In the hidden case the scheduler still saw Metal’s usual limit. In the reported case the test device also advertised that ceiling and used tracked usage in place of driver usage. Keep the app preference at 576 MiB. A separate variant restored the ordinary tick wait only for a retried job. Both runs per cell agreed on the number of newly delivered photos. Exclude old retained textures. Every delivered image and view matched the original unconstrained run.
+
+| Rule | Hidden | Reported |
+|---|---|---|
+| Current | 8 | 8 |
+| Ledger | 7 | 7 |
+| Device | 7 | 8 |
+| Target | 8 | 8 |
+| Ledger with ordinary retry | 8 after one shortage | Untested |
+
+When only seven arrived, the second photo hit two allocation refusals. The failures included the ToneMask fine guide and CodeCrop output. The same latency allowance permitted more live storage than could fit. Restoring the ordinary wait on retry delivered all eight, at 559 dispatches versus 534 with the current rule. These ceilings were selected to expose the difference in peaks. They say nothing about how often users would encounter a shortage.
+
+### Checks on completion and interruption
+
+Each arm passed the same 42 scheduler tests on Metal, including cancellation, retry, failure injection and recovery. Skip the separate driver watchdog abort test. The original and three variants agreed on the pixels, descriptions and views of 294 deliveries each, covering opening and 13 edits at one photo, four and both eight-photo targets. Two photos ran in timing only. These tests are distinct from the probes below.
+
+- After warming the device, replace a native render mid-flight and submit a peer. Six uncapped replacements saw both the preceding and the current tick unfinished in the ledger. The current schedule saw none. All six delivered the expected replacement and peer pixels. Seven additional replacements per schedule with a marked failure also matched, but none caught two ticks outstanding simultaneously.
+- A [browser scroll](../crates/foveonic/src/priority.rs) held the worker while it retired a lower-priority render on both schedules. The probe started a Thumbnail job, armed a viewport demand and browser motion between ticks, yielded on higher demand and queued an edit. The worker reached the motion wait before starting the edit. Releasing motion let both jobs finish. The scheduler handles interruptions before setting the new tier. The probe used a recording host. Check a real [GUI worker](../crates/foveonic-gui/src/rendering/worker/host.rs) export interrupted by an edit before deciding whether this needs a change.
+
+### A Metal failure can reach the wrong job
+
+**Reproduced in the existing stepped executor.** Repeat the [overlapping render test](../crates/foveonic/src/render/scheduler_test.rs) on a Mac with two warmed native photos. Change Shadows to 0.25 and step A then B together with the Thumbnail allowance so both submissions can be outstanding. Mark the second submission failed using the existing Metal hook. Each render makes one dispatch. Complete the shared tick and finish A and B separately.
+
+| Marked failure | Metal fence | A | B |
+|---|---:|---|---|
+| Neither | — | Rendered | Rendered |
+| A | 385 | Failed | Rendered |
+| B | 387 | Failed | Rendered |
+
+In the last row, B returned a rendered image even with no added delay or stall. A separate 20 ms pause before polling confirmed one device failure and two outstanding submissions. The [Metal completion](../vendor/wgpu-hal/src/metal/mod.rs) increments one queue-wide count. Both callbacks, submissions 193 and 194 here, saw one. The first [ledger callback](../crates/foveonic/src/gpu/ledger.rs) consumed the increase. The second saw no change. These IDs identify this run only.
+
+This violates the [failed-work requirement](../docs/specs/render-scheduling.md#execution). The backend test hook marks completion as failed and still runs the shader. It demonstrates wrong acceptance in the executor, without demonstrating damaged pixels or an actual driver abort. This test calls tick completion directly. It establishes a problem shared across schedules, independent of changing depth.
+
+### Decision after the depth trials
+
+Keep the existing one-tick wait. The eight-photo, low-target gain is worth remembering. It came with higher peaks, inconsistent results at other widths and no reliable improvement during native scrubbing. The full group check redoes the scheduler’s memory inventory and has no demonstrated general advantage. Keep the trials out of production.
+
+Prioritize the Metal result before changing how much work can be outstanding. Start with both failure orders in the existing overlapping-render test. Verify the failed job cannot publish or keep work when one poll observes multiple completions. Check that later independent jobs can still succeed. Review how to preserve failure identity at the point where the backend still has it.
+
+Independent review prompted the two interruption probes, the failure controls and memory measurements without image readback. These trials cover Metal. Discrete GPUs, actual low-memory hardware and physical screen presentation remain untested.
+
+## Can we simplify how many photos run together?
+
+**Goal.** Preserve repeated edit latency and responsiveness while fitting a smaller device. Use the existing node declarations and measured GPU times. Compare each change with the one above it. These are disposable experiments on `a2a6933f`.
+
+| Trial | When does the scheduler check memory? | What paces ongoing work? |
+|---|---|---|
+| Current | Check the remaining graphs when a photo joins. Recheck the group's target between ticks and requeue the newest job if needed. | Existing tick wait and submission limits |
+| Join | Keep admission. Recheck between ticks only on an app preference change. | Same as current |
+| Join with deeper queue | Same as Join | Submission limits, with the tick wait restored during a retry |
+| Next step | Use each job's next node cost to admit peers and choose which jobs advance each tick. Count paused jobs' live buffers. | Same as the deeper queue |
+
+The join checks estimate room to finish. They do not reserve bytes. The next-step trial charges delivery with the last step. When no step fits, it tries to make room for the oldest job and advances it alone. Other jobs keep their buffers. All trials still wait for finishing work. The first speculative job keeps its separate admission check.
+
+### Repeated edits across budgets
+
+Same M1 Pro, quarter-scale Speed selection and 13 settled edits as the [sequential trial](#sequential-execution-tick). Each cell gives the median sum of times to the last display texture submission in ms across four blocks. Each policy ran in every position once per case. Exclude opening and keep readback separate. All three alternatives matched Current on 434 image and view digests each including opening.
+
+| Photos | App target in MiB | Current | Join | Join with deeper queue | Next step |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 576 | 136 | 131 | 138 | 134 |
+| 2 | 576 | 312 | 331 | 313 | 336 |
+| 4 | 576 | 693 | 733 | 686 | 657 |
+| 8 | 576 | 2,493 | 2,373 | 2,290 | 2,229 |
+| 8 | 896 | 1,309 | 1,285 | 1,290 | 1,342 |
+| 8 | 3,072 | 999 | 992 | 1,021 | 970 |
+
+**Where the time went.** Every timed policy executed the same dispatch counts per edit. Neither join trial changed starts, ticks, submissions or width. Current never had to requeue a job for overflow in these runs. At eight photos and 576 MiB, Current advanced just one job throughout the edits, so the group check already returned immediately. Treat the apparent Join gain there cautiously.
+
+Both deeper schedules beat Current in all four blocks at eight photos and 576 MiB. Next step reduced starts from 456 to 378 and ticks from 1,081 to 1,052. It paused jobs for 560 individual turns and reached width eight on only one edit. At 896 MiB it gained width only on the first three edits and lost to Current on total time in all four blocks. The sum of times to the first photo rose from 276 to 377 ms. At four photos and 576 MiB Next step saved 36 ms to the last photo while adding 96 ms to the first across the 13 edits.
+
+**Native slider check.** Eight photos, 896 MiB, Universal sharpening, two launches per policy in opposite orders with three scrubs each. All eight launches passed. The 90th percentile from input to an app update stayed between 25.1 and 25.5 ms. Median release to final update in table order was 16.7, 8.1, 16.8 and 17.0 ms. Join saved about one refresh at release in this small sample. These measure app updates, leaving physical presentation unmeasured.
+
+**GPU activity.** In one separate pass, check Metal fence IDs against submissions and divide the union of command buffer intervals by elapsed edit time through drain. In table order this gave 44.0%, 43.3%, 44.4% and 44.3% at four photos and 576 MiB. With eight photos it gave 48.1%, 50.0%, 49.2% and 47.8% at 576 MiB and 45.0%, 43.1%, 43.7% and 43.0% at 896 MiB. The next-step latency win at 576 MiB came without a visible gain in GPU coverage in this pass.
+
+### Changes in device headroom
+
+Independent review suggested changing reported device room while keeping the app preference fixed. Start two original-file jobs and report a device budget smaller than the safety margin for one tick. Current returned the newer job to the queue. Both join trials advanced both jobs. Next step paused one and kept its storage live. Every trial finished both images after room returned. This probe observes the response to a simulated change. It does not force allocation failure.
+
+Current and both join trials passed all 17 focused [scheduler checks](../crates/foveonic/src/render/scheduler_test.rs). Next step passed 16. At a sustained zero usable limit, it delivered both jobs one at a time but recorded 46 over-limit events instead of two. Each event follows another attempt to release cache, empty spare storage and wait for released work. Repeating that work on every step is a cost of this particular fallback.
+
+**Allocation refusals.** Open normally and start enforcing a test allocation ceiling on the first edit. With eight photos and a 576 MiB app target, try that edit at 683 MiB once with the limit reported to the scheduler and once with it hidden. All eight results matched in both runs. Both deeper schedules hit one refusal per run and recovered on retry. Current and Join needed no retry. Only one photo advanced at a time during this edit under every policy. Starting fewer photos cannot address that particular shortage.
+
+With four photos at 448 MiB and a reported 460 MiB ceiling, run all 13 edits without pixel readback. All finished. Join with deeper queue retried once on edit three. The other three schedules needed no retry. These are single simulations on a Mac. They leave real 4 GB device behaviour open.
+
+**Tracked GPU peaks.** In separate runs without readback or an artificial device ceiling, these are the largest edit peaks in MiB. The app target guides trimming and can be lower than a transient peak.
+
+| Photos | Target | Current | Join | Join with deeper queue | Next step |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 576 | 575 | 575 | 584 | 593 |
+| 8 | 576 | 680 | 680 | 680 | 693 |
+| 8 | 896 | 876 | 876 | 884 | 881 |
+
+### Scheduling decision for review
+
+Keep the remaining-graph fit check, recheck the group between ticks and keep the current wait. The one place where queue depth consistently helped also exposed extra retries. Choosing individual steps adds paused jobs that keep their buffers and gives no consistent benefit across targets. Checking only when jobs join gives up the response to a changing device budget. A production version would need to recover that behaviour.
+
+Resolve the [Metal failure attribution](#a-metal-failure-can-reach-the-wrong-job) independently. Validate the existing scheduler on the real 4 GB card with one, two, four and eight photos. Record whether every target finishes, retries, first and last delivery times and peak use. Revisit scheduling if those runs show a concrete shortfall. Keep these experiments outside production and the maintained suite.
