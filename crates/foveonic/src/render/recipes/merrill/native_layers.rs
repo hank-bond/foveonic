@@ -11,8 +11,8 @@ use crate::{
     },
     interactive::Execution,
     nodes::sensor::{
-        banding, calibrated_defects, calibration, despeckle, highlight, layer_alignment,
-        layer_offsets,
+        banding, calibrated_defects, calibration, defringe, despeckle, highlight, layer_alignment,
+        layer_differences, layer_offsets,
     },
     profile::Profile,
     recipe::Key,
@@ -424,10 +424,31 @@ pub(super) fn prepare_working(
     Ok((couplings, rows, speckles))
 }
 
-/// Prepares layer alignment while it is selected. The photograph's offsets are
-/// measured once and kept with its other source statistics. Reduced originals
-/// and photographs without enough shared detail get zero offsets, which copy
-/// every sample, so the stage stays available for inspection.
+/// Alignment and the correction of what it leaves.
+pub(super) struct Alignment {
+    layers: layer_alignment::Prepared,
+    defringe: Option<defringe::Prepared>,
+}
+impl Alignment {
+    pub fn append(
+        self,
+        graph: &mut Graph,
+        input: OutputId<CalibratedLayers>,
+    ) -> Result<OutputId<CalibratedLayers>> {
+        let aligned = graph.connect(self.layers, "", |p| Ok([p.input.bind(input)]))?;
+        let output = aligned.id(&aligned.ports.output)?;
+        let Some(defringe) = self.defringe else {
+            return Ok(output);
+        };
+        let defringed = graph.connect(defringe, "", |p| Ok([p.input.bind(output)]))?;
+        defringed.id(&defringed.ports.output)
+    }
+}
+
+/// Prepares layer alignment while it is selected. The photograph's offsets and
+/// remaining differences are measured once and kept with its other statistics.
+/// Reduced originals and photographs without enough shared detail get zeros,
+/// which copy every sample, so the stages stay available for inspection.
 pub(super) fn prepare_alignment(
     engine: &crate::render::Engine,
     source: super::super::RecipeInput<'_>,
@@ -435,7 +456,7 @@ pub(super) fn prepare_alignment(
     image_frame: [u32; 4],
     grid: Option<crate::render::WorkingGrid>,
     profile: &mut Profile,
-) -> Result<Option<layer_alignment::Prepared>> {
+) -> Result<Option<Alignment>> {
     if !settings.layer_alignment_selected() {
         return Ok(None);
     }
@@ -454,9 +475,30 @@ pub(super) fn prepare_alignment(
         layer_offsets::Offsets::default()
     };
     let extent = metadata.record.extent;
-    let prepared =
+    let layers =
         layer_alignment::Prepared::new(extent.stored, image_frame, extent.window, offsets)?;
-    Ok(Some(prepared.on_grid(grid)))
+    let defringe = if settings.defringe_selected() {
+        let map = if offsets.is_unmeasured() {
+            layer_differences::UNMEASURED
+        } else {
+            profile.measure("measure layer differences", || {
+                engine.source_statistic(
+                    source,
+                    StatisticKind::LayerDifferences,
+                    layer_differences::key(metadata),
+                    |original| layer_differences::measure(original, &offsets),
+                )
+            })?
+        };
+        let prepared = defringe::Prepared::new(extent.stored, image_frame, &map)?;
+        Some(prepared.on_grid(grid))
+    } else {
+        None
+    };
+    Ok(Some(Alignment {
+        layers: layers.on_grid(grid),
+        defringe,
+    }))
 }
 
 #[cfg(test)]

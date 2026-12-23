@@ -172,8 +172,7 @@ pub(super) fn build(
         preview.as_ref().map(|grid| grid.grid),
         profile,
     )? {
-        let aligned = graph.connect(alignment, "", |p| Ok([p.input.bind(calibrated)]))?;
-        calibrated = aligned.id(&aligned.ports.output)?;
+        calibrated = alignment.append(&mut graph, calibrated)?;
         finish!();
     }
     if settings.is_monochrome() {

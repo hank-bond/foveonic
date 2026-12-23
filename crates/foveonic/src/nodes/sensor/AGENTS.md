@@ -28,6 +28,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[color_field.rs](./color_field.rs)** Owns original evidence and working-grid GPU brightness/color recovery.
 - **[column_gain.rs](./column_gain.rs)** Applies per-column affine gains while preserving triplet or six-channel sensor storage.
 - **[defect_set.rs](./defect_set.rs)** Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
+- **[defringe.rs](./defringe.rs)** Reduces the color fringes that alignment leaves by matching the Merrill layers' local position and sharpness.
 - **[despeckle.rs](./despeckle.rs)** Prepares camera-based thresholds and bounded dependency rounds for GPU speckle repair.
 - **[dynamic_range.rs](./dynamic_range.rs)** Reconstructs near-saturated channels from GPU cell colors and ordered global color-ratio fits.
 - **[estimated_iso.rs](./estimated_iso.rs)** Estimates processing ISO from camera histograms and reference metadata.
@@ -37,6 +38,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[highlight_restoration.rs](./highlight_restoration.rs)** Preserves native highlight evidence and reconstructs saturated RGB through directional interpolation.
 - **[hlp_calibration.rs](./hlp_calibration.rs)** Applies sparse blue correction and ordered shading while retaining pre-color scratch samples.
 - **[layer_alignment.rs](./layer_alignment.rs)** Moves the middle and bottom Merrill layers onto the top layer along measured center-to-corner curves.
+- **[layer_differences.rs](./layer_differences.rs)** Maps what still separates the lower sensor layers from the top layer after alignment: small local displacements and differences in blur.
 - **[layer_offsets.rs](./layer_offsets.rs)** Measures from a photograph how far its middle and bottom sensor layers sit from the top layer, from the center to the corners.
 - **[luma_cluster.rs](./luma_cluster.rs)** Repairs ordered mono clusters with parallel candidate scoring and stable source-order ties.
 - **[merrill_areas.rs](./merrill_areas.rs)** States where a Merrill photograph and its image frame lie on the stored sensor.

@@ -7,7 +7,7 @@ use foveonic::source::ProcessingFamily;
 use serde_json::json;
 
 /// Controls added after this format, which its files say nothing about.
-const NEWER_CONTROLS: &[&str] = &["/merrill_align_layers"];
+const NEWER_CONTROLS: &[&str] = &["/merrill_align_layers", "/merrill_defringe"];
 
 /// The library 0.11.1 brought over unchanged from `settings.json`: for each
 /// family a whole-editor preset "{family} newer look", a Tone preset "Shared

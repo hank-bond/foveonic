@@ -268,6 +268,7 @@ pub fn image_outputs(
                 | "highlight.layers"
                 | "banding.layers"
                 | "aligned.layers"
+                | "defringe.layers"
                 | "noise.layers"
                 | "column.layers"
                 | "red-detail.layers"
@@ -554,6 +555,24 @@ mod tests {
                 assert_eq!(before, Some(input));
                 assert_eq!(compared(&settings, "noise.layers"), Some("aligned.layers"));
             }
+            settings.merrill_defringe = true;
+            let names = super::output_names(&settings, family, None);
+            assert!(names.contains(&"defringe.layers"));
+            assert!(super::image_outputs(&settings, family, None)
+                .iter()
+                .filter(|output| output.name == "defringe.layers")
+                .all(|output| output.channels == super::Channels::Layers));
+            assert_eq!(
+                compared(&settings, "defringe.layers"),
+                Some("aligned.layers")
+            );
+            if rendering == Rendering::Color {
+                assert_eq!(compared(&settings, "noise.layers"), Some("defringe.layers"));
+            }
+            settings.merrill_align_layers = false;
+            let names = super::output_names(&settings, family, None);
+            assert!(!names.contains(&"defringe.layers"));
+            settings.merrill_defringe = false;
         }
     }
 

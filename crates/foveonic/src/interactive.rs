@@ -193,6 +193,10 @@ impl Settings {
             "merrill-align-layers"
         );
         changed!(
+            self.merrill_defringe != next.merrill_defringe,
+            "merrill-defringe"
+        );
+        changed!(
             self.merrill_banding != next.merrill_banding,
             "merrill-banding"
         );

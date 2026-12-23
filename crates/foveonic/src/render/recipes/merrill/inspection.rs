@@ -33,6 +33,9 @@ pub(super) fn outputs(settings: &Settings) -> Vec<&'static str> {
     if settings.layer_alignment_selected() {
         names.push("aligned.layers");
     }
+    if settings.defringe_selected() {
+        names.push("defringe.layers");
+    }
     if settings.is_monochrome() {
         names.extend(["mono.mix", "mono.directional"]);
         if settings.reference_banding_selected() {
@@ -111,6 +114,7 @@ pub(super) fn comparison(settings: &Settings, output: &str) -> Option<&'static s
         ),
         ("banding.layers", settings.reference_rows_selected()),
         ("aligned.layers", settings.layer_alignment_selected()),
+        ("defringe.layers", settings.defringe_selected()),
     ] {
         if enabled {
             if output == name {

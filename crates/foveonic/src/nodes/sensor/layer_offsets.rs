@@ -6,19 +6,19 @@ use crate::{
     source::{Metadata, Result, SensorSamples, Source, SENSOR_HEIGHT, SENSOR_WIDTH},
 };
 
-const LAYERS: usize = 3;
-const BOTTOM: usize = 0;
-const MIDDLE: usize = 1;
-const TOP: usize = 2;
+pub(super) const LAYERS: usize = 3;
+pub(super) const BOTTOM: usize = 0;
+pub(super) const MIDDLE: usize = 1;
+pub(super) const TOP: usize = 2;
 
 /// Side of the square blocks that are each measured on their own, in pixels.
-const BLOCK: usize = 128;
+pub(super) const BLOCK: usize = 128;
 /// Smoothing before the derivatives keeps the detail that the layers share
 /// and drops most of the noise near the sampling limit.
-const SMOOTHING: [f64; 5] = [1. / 16., 4. / 16., 6. / 16., 4. / 16., 1. / 16.];
+pub(super) const SMOOTHING: [f64; 5] = [1. / 16., 4. / 16., 6. / 16., 4. / 16., 1. / 16.];
 /// Weights of the samples one and two steps away in a slope. Two samples alone
 /// read fine detail as too flat, which makes offsets come out too large.
-const SLOPE: [f64; 2] = [8. / 12., -1. / 12.];
+pub(super) const SLOPE: [f64; 2] = [8. / 12., -1. / 12.];
 /// The smoothing and the slopes read this far outside a block.
 const MARGIN: usize = SMOOTHING.len() / 2 + SLOPE.len();
 /// Blocks with a sample at or above this code may be clipped.
@@ -163,55 +163,77 @@ fn blocks(
     Ok(rows.into_iter().flatten().collect())
 }
 
-/// One layer of a block: its smoothed samples and their slopes along x and y,
-/// each with its mean removed.
-struct Detail([Vec<f64>; 3]);
-impl Detail {
-    fn new(plane: &[u16], width: usize, [left, top]: [usize; 2]) -> Self {
-        // The slopes read smoothed samples on each side of the block.
-        const SIDE: usize = BLOCK + 2 * SLOPE.len();
-        const READ: usize = BLOCK + 2 * MARGIN;
-        let read =
-            |x: usize, y: usize| f64::from(plane[(top - MARGIN + y) * width + left - MARGIN + x]);
-        let mut columns = vec![0.; READ * SIDE];
-        for (y, row) in columns.as_chunks_mut::<READ>().0.iter_mut().enumerate() {
-            for (x, value) in row.iter_mut().enumerate() {
-                *value = (0..SMOOTHING.len())
-                    .map(|i| SMOOTHING[i] * read(x, y + i))
-                    .sum();
+/// Filters a square along both axes. The result leaves out the samples whose
+/// kernel would reach outside.
+pub(super) fn filter(samples: &[f64], side: usize, kernel: &[f64]) -> Vec<f64> {
+    let inner = side + 1 - kernel.len();
+    let mut columns = vec![0.; side * inner];
+    for (y, row) in columns.chunks_exact_mut(side).enumerate() {
+        for (i, weight) in kernel.iter().enumerate() {
+            for (value, sample) in row.iter_mut().zip(&samples[(y + i) * side..]) {
+                *value += weight * sample;
             }
         }
-        let mut smooth = vec![0.; SIDE * SIDE];
-        let rows = smooth.as_chunks_mut::<SIDE>().0.iter_mut();
-        for (row, columns) in rows.zip(columns.as_chunks::<READ>().0) {
-            for (x, value) in row.iter_mut().enumerate() {
-                *value = (0..SMOOTHING.len())
-                    .map(|i| SMOOTHING[i] * columns[x + i])
-                    .sum();
-            }
-        }
-        let gather = |term: &dyn Fn(usize) -> f64| {
-            let mut values: Vec<f64> = (0..BLOCK * BLOCK)
-                .map(|i| term((i / BLOCK + SLOPE.len()) * SIDE + i % BLOCK + SLOPE.len()))
-                .collect();
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            values.iter_mut().for_each(|value| *value -= mean);
-            values
-        };
-        let slope = |i: usize, step: usize| {
-            SLOPE[0] * (smooth[i + step] - smooth[i - step])
-                + SLOPE[1] * (smooth[i + 2 * step] - smooth[i - 2 * step])
-        };
-        Self([
-            gather(&|i| smooth[i]),
-            gather(&|i| slope(i, 1)),
-            gather(&|i| slope(i, SIDE)),
-        ])
     }
+    let mut result = Vec::with_capacity(inner * inner);
+    for row in columns.chunks_exact(side) {
+        let sums = row.windows(kernel.len()).map(|window| dot(window, kernel));
+        result.extend(sums);
+    }
+    result
+}
+
+/// Smoothed samples of a block and of the surroundings that its slopes read.
+pub(super) struct Smooth(pub Vec<f64>);
+impl Smooth {
+    pub(super) const SIDE: usize = BLOCK + 2 * SLOPE.len();
+    /// One value per pixel of the block with their mean removed.
+    pub(super) fn term(&self, value: impl Fn(usize) -> f64) -> Vec<f64> {
+        let mut values: Vec<f64> = (0..BLOCK * BLOCK)
+            .map(|i| value((i / BLOCK + SLOPE.len()) * Self::SIDE + i % BLOCK + SLOPE.len()))
+            .collect();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        values.iter_mut().for_each(|value| *value -= mean);
+        values
+    }
+    pub(super) fn slope(&self, i: usize, step: usize) -> f64 {
+        SLOPE[0] * (self.0[i + step] - self.0[i - step])
+            + SLOPE[1] * (self.0[i + 2 * step] - self.0[i - 2 * step])
+    }
+}
+
+/// One layer of a block: its smoothed samples and their slopes along x and y.
+fn detail(plane: &[u16], width: usize, [left, top]: [usize; 2]) -> [Vec<f64>; 3] {
+    const READ: usize = BLOCK + 2 * MARGIN;
+    let samples: Vec<f64> = (top - MARGIN..top + BLOCK + MARGIN)
+        .flat_map(|y| &plane[y * width + left - MARGIN..][..READ])
+        .map(|&code| f64::from(code))
+        .collect();
+    let smooth = Smooth(filter(&samples, READ, &SMOOTHING));
+    [
+        smooth.term(|i| smooth.0[i]),
+        smooth.term(|i| smooth.slope(i, 1)),
+        smooth.term(|i| smooth.slope(i, Smooth::SIDE)),
+    ]
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// Whether two sets of values without their means correlate by more than `minimum`.
+pub(super) fn share_detail(a: &[f64], b: &[f64], minimum: f64) -> bool {
+    dot(a, b) > minimum * (dot(a, a) * dot(b, b)).sqrt()
+}
+
+pub(super) fn clipped(planes: &[Vec<u16>; LAYERS], width: usize, [left, top]: [usize; 2]) -> bool {
+    planes.iter().any(|plane| {
+        (top..top + BLOCK).any(|y| {
+            plane[y * width + left..][..BLOCK]
+                .iter()
+                .any(|&code| code >= CLIPPED_CODE)
+        })
+    })
 }
 
 fn measure_block(
@@ -220,18 +242,10 @@ fn measure_block(
     corner: [usize; 2],
     position: [f64; 2],
 ) -> Block {
-    let clipped = planes.iter().any(|plane| {
-        (corner[1]..corner[1] + BLOCK).any(|y| {
-            plane[y * width + corner[0]..][..BLOCK]
-                .iter()
-                .any(|&code| code >= CLIPPED_CODE)
-        })
-    });
-    if clipped {
+    if clipped(planes, width, corner) {
         return [None; 2];
     }
-    let layers: [Detail; LAYERS] =
-        std::array::from_fn(|layer| Detail::new(&planes[layer], width, corner));
+    let layers: [_; LAYERS] = std::array::from_fn(|layer| detail(&planes[layer], width, corner));
     // Each layer's noise is its own. Weighing the fit of one lower layer with
     // the other keeps the top layer's noise from shrinking the result.
     [(BOTTOM, MIDDLE), (MIDDLE, BOTTOM)].map(|(target, witness)| {
@@ -243,57 +257,71 @@ fn measure_block(
 /// by its slope, so the target is a gain times the reference less the
 /// displacement times the reference's slopes.
 fn displacement(
-    reference: &Detail,
-    target: &Detail,
-    witness: &Detail,
+    reference: &[Vec<f64>; 3],
+    target: &[Vec<f64>; 3],
+    witness: &[Vec<f64>; 3],
     position: [f64; 2],
 ) -> Option<Sample> {
-    let (reference, target, witness) = (&reference.0, &target.0[0], &witness.0);
-    let shared = dot(&reference[0], target);
-    let energy = dot(&reference[0], &reference[0]) * dot(target, target);
-    if shared <= MINIMUM_CORRELATION * energy.sqrt() {
+    if !share_detail(&reference[0], &target[0], MINIMUM_CORRELATION) {
         return None;
     }
-    let cross = |rows: &[Vec<f64>; 3], columns: &[Vec<f64>; 3]| -> [[f64; 3]; 3] {
+    let fit = witness_fit(reference, &target[0], witness)?;
+    let [gain, x, y] = fit.terms;
+    let offset = [-x / gain, -y / gain];
+    if gain <= 0. || offset[0].hypot(offset[1]) >= MAXIMUM_BLOCK_OFFSET {
+        return None;
+    }
+    Some(Sample {
+        position,
+        offset,
+        variance: (fit.variances[1] + fit.variances[2]) / gain.powi(2),
+    })
+}
+
+/// A layer as a weighted sum of another layer's terms.
+pub(super) struct Fit<const N: usize> {
+    pub terms: [f64; N],
+    pub variances: [f64; N],
+}
+
+/// Fits `target` with the terms of `reference`, weighed by those of `witness`.
+pub(super) fn witness_fit<const N: usize>(
+    reference: &[Vec<f64>; N],
+    target: &[f64],
+    witness: &[Vec<f64>; N],
+) -> Option<Fit<N>> {
+    let cross = |rows: &[Vec<f64>; N], columns: &[Vec<f64>; N]| -> [[f64; N]; N] {
         std::array::from_fn(|row| std::array::from_fn(|column| dot(&rows[row], &columns[column])))
     };
     let terms = solve(
         cross(witness, reference),
         std::array::from_fn(|row| dot(&witness[row], target)),
     )?;
-    let [gain, x, y] = terms;
-    let offset = [-x / gain, -y / gain];
-    if gain <= 0. || offset[0].hypot(offset[1]) >= MAXIMUM_BLOCK_OFFSET {
-        return None;
-    }
     // The usual variance of a witness-weighted fit: what the fit leaves over,
-    // carried through the solution for each slope term.
+    // carried through the solution for each term.
     let unexplained = (0..target.len())
         .map(|i| {
-            let fitted: f64 = (0..3).map(|term| terms[term] * reference[term][i]).sum();
+            let fitted: f64 = (0..N).map(|term| terms[term] * reference[term][i]).sum();
             (target[i] - fitted).powi(2)
         })
         .sum::<f64>()
         / target.len() as f64;
     let transposed = cross(reference, witness);
     let witness_energy = cross(witness, witness);
-    let mut variance = 0.;
-    for slope in [1, 2] {
+    let mut variances = [0.; N];
+    for (term, variance) in variances.iter_mut().enumerate() {
         let solution = solve(
             transposed,
-            std::array::from_fn(|term| f64::from(u8::from(term == slope))),
+            std::array::from_fn(|other| f64::from(u8::from(other == term))),
         )?;
-        for row in 0..3 {
-            for column in 0..3 {
-                variance += solution[row] * witness_energy[row][column] * solution[column];
+        for row in 0..N {
+            for column in 0..N {
+                *variance +=
+                    unexplained * solution[row] * witness_energy[row][column] * solution[column];
             }
         }
     }
-    Some(Sample {
-        position,
-        offset,
-        variance: variance * unexplained / gain.powi(2),
-    })
+    Some(Fit { terms, variances })
 }
 
 fn fit(blocks: &[Block]) -> Offsets {

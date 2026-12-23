@@ -1,4 +1,4 @@
-//! Retains source-derived calibration statistics and layer offsets without owning sensor samples.
+//! Retains source-derived calibration statistics and layer measurements without owning sensor samples.
 
 use super::{recipes::RecipeInput, Engine};
 use crate::platform::sync::Mutex;
@@ -15,6 +15,7 @@ pub(crate) enum StatisticKind {
     Neutral,
     ChannelMean,
     LayerOffsets,
+    LayerDifferences,
 }
 
 pub(crate) struct CalibrationEstimate {

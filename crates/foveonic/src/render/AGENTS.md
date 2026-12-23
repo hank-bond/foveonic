@@ -33,7 +33,7 @@ The [public renderer](../render.rs) owns the engine and display/export entry poi
 - **[scale.rs](./scale.rs)** Describes power-of-two sensor sampling and the covered, padded working grid.
 - **[scheduler.rs](./scheduler.rs)** Owns the job queue, the working set and admission, and advances admitted jobs together one step per tick.
 - **[settings.rs](./settings.rs)** Defines shared photographic settings and validates their values.
-- **[source_preparation.rs](./source_preparation.rs)** Retains source-derived calibration statistics and layer offsets without owning sensor samples.
+- **[source_preparation.rs](./source_preparation.rs)** Retains source-derived calibration statistics and layer measurements without owning sensor samples.
 - **[speckle_controls.rs](./speckle_controls.rs)** Defines Merrill speckle detection thresholds and compact-neighborhood support.
 - **[working_set.rs](./working_set.rs)** Retains native and reduced working photos in recency order and protects each one while a render holds its guard.
 

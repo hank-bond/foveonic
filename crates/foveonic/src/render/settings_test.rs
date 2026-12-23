@@ -255,6 +255,28 @@ fn layer_alignment_defaults_off_round_trips_and_follows_the_detail_switches() {
 }
 
 #[test]
+fn defringe_defaults_off_round_trips_and_runs_only_with_layer_alignment() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.merrill_defringe);
+    settings.merrill_defringe = true;
+    assert!(!settings.defringe_selected());
+    assert_eq!(
+        Settings::default().changed_parameters(&settings),
+        ["merrill-defringe"]
+    );
+    settings.merrill_align_layers = true;
+    assert!(settings.defringe_selected());
+    let encoded = serde_json::to_value(&settings).unwrap();
+    assert_eq!(encoded["merrill_defringe"], true);
+    assert_eq!(
+        serde_json::from_value::<Settings>(encoded).unwrap(),
+        settings
+    );
+    settings.parameters.processing_sections.detail = false;
+    assert!(!settings.defringe_selected());
+}
+
+#[test]
 fn monochrome_native_methods_follow_mono_noise_and_independent_banding_policy() {
     let mut settings = Settings {
         rendering: Rendering::Monochrome,

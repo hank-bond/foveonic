@@ -161,6 +161,12 @@ mod tests {
         );
         assert!(settings(Merrill, &["--align-layers"]).merrill_align_layers);
         assert!(!settings(Merrill, &["--align-layers", "--no-align-layers"]).merrill_align_layers);
+        let defringe = settings(Merrill, &["--defringe"]);
+        assert!(defringe.merrill_defringe && defringe.merrill_align_layers);
+        let off = settings(Merrill, &["--no-defringe"]);
+        assert!(!off.merrill_defringe && !off.merrill_align_layers);
+        let align_only = settings(Merrill, &["--defringe", "--no-defringe"]);
+        assert!(!align_only.merrill_defringe && align_only.merrill_align_layers);
         let haze = |flags: &[&str]| settings(Merrill, flags).dehaze.shadow;
         assert_eq!(
             haze(&["--haze-color", "0.08,0.1,0.12"]),

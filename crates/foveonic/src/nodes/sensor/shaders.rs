@@ -16,6 +16,7 @@ pub(super) fn modules() -> Vec<Module> {
     let defect_map = include_str!("defect_map.wgsl");
     let defect_search = include_str!("defect_search.wgsl");
     let highlight_common = include_str!("highlight_common.wgsl");
+    let layer_resampling = include_str!("layer_resampling.wgsl");
     let pool_cell = include_str!("pool_cell.wgsl");
     vec![
         shader!(banding),
@@ -34,6 +35,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(color_field_solver).compile(Compilation::ColorField),
         shader!(column_gain),
         shader!(defect_set, defect_map),
+        shader!(defringe, boundary, layer_resampling),
         shader!(despeckle),
         shader!(dynamic_range, precise, byte_mask, highlight_common),
         shader!(fixed_point_color),
@@ -43,7 +45,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(highlight_evidence, precise, byte_mask, highlight_common),
         shader!(highlight_restoration, precise, byte_mask, highlight_common),
         shader!(hlp_calibration),
-        shader!(layer_alignment, boundary),
+        shader!(layer_alignment, boundary, layer_resampling),
         shader!(luma_cluster),
         shader!(multiscale, &clipping, boundary, calibration_common),
         shader!(ordered_blue_repair, precise, defect_map, defect_search),
