@@ -46,6 +46,7 @@ Multiscale noise reduction runs earlier and sees the layers as recorded. The Cam
 ## Open questions
 
 - Photographic review must decide whether the option stays and whether it should become the default.
+- Nearly blown highlights can show bright yellow specks after the step. The step may need to leave samples next to clipped ones in place.
 - At very close focus, parts of the scene at different distances have different offsets. One curve cannot describe them all.
 
 ## Validation

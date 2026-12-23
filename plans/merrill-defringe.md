@@ -15,14 +15,15 @@ Requirements: [Merrill defringe](../docs/specs/merrill-defringe.md).
 - [x] Checkbox below Align layers, help text, `--defringe`, control table entry and change reporting.
 - [x] CPU checks listed in the requirements.
 - [x] Independent review. Its findings are fixed: noise taken for missing detail, the inspection channels of `defringe.layers`, exact copies where the map is zero, one shared resampling source, and tests for noise and for reading the map.
-- [ ] The GPU checks. Written, not run yet. A line-by-line copy of the shader in Python passed the scenes with known differences.
-- [ ] A render of a real photo with the option on, in color and monochrome, at full size and as a preview.
+- [x] The GPU checks, on software renderers under Linux and Windows.
+- [x] Full-size color renders of nine sample photos and one in monochrome, on the Windows software renderer. The [alignment plan](./merrill-layer-alignment.md#findings) has the results.
+- [ ] A preview in the app with the option on, and a run on a hardware GPU.
 - [ ] Speed and memory comparison with the option off and on.
 - [ ] Photographic review at 200%: branches against snow and sky on DP1 Merrill photos, distant texture on DP3 Merrill photos, and subjects in front of a distant background.
 
 ## Findings
 
-Fringes were measured as the average color across thousands of edges, where noise cancels. The numbers are the largest difference between green and the mean of red and blue, as a percentage of the brightness step, for edges that brighten outward and inward. They come from a copy of the calculation outside the app and the camera's color matrix.
+Fringes were measured as the average color across thousands of edges, where noise cancels. The numbers are the largest difference between green and the mean of red and blue, as a percentage of the brightness step, for edges that brighten outward and inward. They come from a copy of the calculation outside the app and the camera's color matrix, without the app's tone curve. Renders of nine other photos in the app gained far less by this measure.
 
 | Photo and distance from the center | Recorded | Align layers | With Defringe |
 | --- | --- | --- | --- |
