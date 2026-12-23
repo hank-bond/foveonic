@@ -54,7 +54,9 @@ mod tests {
         assert!(alpha(923, 512) >= 128);
         assert!(alpha(924, 512) < 128);
         let background = &icon.rgba[(150 * 1024 + 512) * 4..(150 * 1024 + 512) * 4 + 4];
-        assert!(background[..3].iter().all(|v| *v > 225));
+        // The shell terrazzo has a warm, off-white base.
+        assert!(background[0] > background[1] && background[1] > background[2]);
+        assert!(background[2] > 205);
         assert_eq!(background[3], 255);
         let bottom = &icon.rgba[(870 * 1024 + 512) * 4..(870 * 1024 + 512) * 4 + 4];
         assert_eq!(bottom[3], 255);

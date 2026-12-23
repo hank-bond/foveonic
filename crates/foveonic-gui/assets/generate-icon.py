@@ -14,13 +14,16 @@ MINIMUM_MACOS_VERSION = "15.0"  # Match the native bundle's oldest supported run
 
 
 def foreground(assets, dark=False):
-    """Keep the native background and mask under Icon Composer's control."""
+    """Let Composer supply the native mask and edge around the full-bleed terrazzo."""
     logo = ET.parse(assets / "logo.svg")
     root = logo.getroot()
     root.remove(root.find(f"{{{SVG}}}g[@id='tile']"))
+    root.find(f"{{{SVG}}}g[@id='terrazzo']").attrib.pop("clip-path")
     for node in root.iter():
         color = node.attrib.pop("data-dark", None)
         if dark and color:
+            if "stroke" in node.attrib:
+                node.set("stroke", color)
             node.set("stop-color" if "stop-color" in node.attrib else "fill", color)
     name = "foreground-dark.svg" if dark else "foreground.svg"
     target = assets / "Foveonic.icon/Assets" / name
@@ -59,12 +62,16 @@ def export_png(compiled, output, size=1024):
 def export_startup_images(assets, tool):
     """Export the Composer appearances at 2x for the 128-point loading-window icon."""
     for appearance, rendition in [("light", "Default"), ("dark", "Dark")]:
+        output = assets / f"startup-{appearance}.png"
         subprocess.run([
             str(tool), str(assets / "Foveonic.icon"), "--export-image",
-            "--output-file", str(assets / f"startup-{appearance}.png"),
+            "--output-file", str(output),
             "--platform", "macOS", "--rendition", rendition,
             "--width", "128", "--height", "128", "--scale", "2",
-            "--design-generation", "26",
+        ], check=True)
+        # Composer can export Display P3. egui interprets the decoded bytes as sRGB.
+        subprocess.run([
+            "sips", "--matchTo", "/System/Library/ColorSync/Profiles/sRGB Profile.icc", str(output),
         ], check=True)
 
 
@@ -77,14 +84,18 @@ def generate():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--foregrounds", action="store_true", help="only refresh the two Composer SVGs")
     mode.add_argument("--startup-images", action="store_true", help="export startup appearances instead of the native fallback icon")
-    parser.add_argument("--preview-tool", type=Path, default=Path("/Applications/Icon Composer.app/Contents/Executables/ictool"))
+    parser.add_argument("--preview-tool", type=Path)
     args = parser.parse_args()
     foreground(assets)
     foreground(assets, dark=True)
     if args.foregrounds:
         return
     if args.startup_images:
-        export_startup_images(assets, args.preview_tool)
+        tool = args.preview_tool
+        if tool is None:
+            developer = Path(subprocess.check_output(["xcode-select", "-p"], text=True).strip())
+            tool = developer.parent / "Applications/Icon Composer.app/Contents/Executables/ictool"
+        export_startup_images(assets, tool)
         return
     with tempfile.TemporaryDirectory(prefix="foveonic-icon-") as work:
         compiled = (args.compile_dir or Path(work)).resolve()
