@@ -6,11 +6,11 @@ summary: "Desktop assets contain italic f icon artwork and reviewed photographic
 
 Photographic-help manifests, PNGs, and provenance live in [`help/`](./help/AGENTS.md). The [README capture recipe](./gui-screenshot.json) and generated `gui-screenshot.webp` are maintained through the explicit [screenshot workflow](../../../docs/gui-screenshot.md). Do not regenerate that image during ordinary builds. The chromaticity mixer uses the unchanged CIE spectral-locus table in `cie1931-locus.csv`. Its source and CC BY-SA 4.0 license are retained in `cie1931-locus-LICENSE.txt`. The remaining guidance here describes application-icon artwork.
 
-Edit [`logo.svg`](./logo.svg) for the italic f, its directional bevel and the three coloured plates. The SVG uses light colours by default. Each `data-dark` value gives the alternate fill or gradient stop colour. The inset face exposes more of the bevel at small widths in renderers that support SVG media queries. The README and website use the standalone SVG. [`logo-x.svg`](./logo-x.svg) preserves the previous artwork.
+Edit [`logo.svg`](./logo.svg) for the italic f, its directional bevel, the three coloured plates and the terrazzo background. The SVG uses light colours by default. Each `data-dark` value gives the alternate fill and matching stroke or gradient stop colour. The inset face exposes more of the bevel at small widths in renderers that support SVG media queries. The README and website use the standalone SVG. [`logo-x.svg`](./logo-x.svg) preserves the previous artwork.
 
-`generate-icon.py` removes the standalone tile and resolves the colours for both transparent 1024×1024 SVGs in `Foveonic.icon/Assets/`. Run `python3 crates/foveonic-gui/assets/generate-icon.py --foregrounds` to refresh just those layers. Both raster export commands below also refresh them.
+`generate-icon.py` removes the standalone rim and mask so the terrazzo extends to the native edges. It resolves the colours for both 1024×1024 SVGs in `Foveonic.icon/Assets/`. Run `python3 crates/foveonic-gui/assets/generate-icon.py --foregrounds` to refresh just those layers. Both raster export commands below also refresh them.
 
-The owner-created [`Foveonic.icon/icon.json`](./Foveonic.icon/icon.json) controls native backgrounds and platform rendering. It pairs a graphite f with a light background and a silver f with a charcoal background. Keep foreground glass, specular effects, translucency and group shadow disabled. Use specialization arrays alone because Composer gives plain `fill` or `image-name` fields precedence over the variants.
+The owner-created [`Foveonic.icon/icon.json`](./Foveonic.icon/icon.json) pairs the two appearances and controls platform rendering. The opaque artwork covers the Composer base gradients. Keep foreground glass, specular effects, translucency and group shadow disabled. Use specialization arrays alone because Composer gives plain `fill` or `image-name` fields precedence over the variants.
 
 Xcode 26 or later's `actool` compiles the document with a macOS 15 deployment target with `--standalone-icon-behavior all`, producing `Assets.car`, `Foveonic.icns`, and compiler-owned icon plist keys. [`cargo xtask bundle`](../../xtask/AGENTS.md) compiles the checked-in Composer document and packages these resources in a local `.app` with a stable bundle identifier. Normal builds do not regenerate artwork or require Python. macOS selects supported icon appearances according to system icon settings, with the generated ICNS available on older systems; the Rust app does not set a static Dock image. Direct `cargo run -p foveonic-gui` launches are not the supported macOS icon workflow. The separate dark document and static Dock override were removed.
 
@@ -18,9 +18,7 @@ The native export command uses `iconutil` to extract the default ICNS rendition 
 
 `startup-light.png` and `startup-dark.png` are 256-pixel images for the 128-point loading-window image. These deliberately fill the canvas because they are in-window artwork. The native bundle still owns the Dock icon and its platform margins. The startup panel selects the rendition from egui's effective system theme.
 
-The current f PNGs were rendered with AppKit pending native export. They use the standalone SVG's radial background and outline. The startup images fill a 256-pixel square. The static window icon uses the previous compiled tile bounds. Each render averaged 4×4 samples per pixel. The native exports below will replace these backgrounds with the Composer gradients and system edges. Check both appearances on the Mac before accepting those exports.
-
-Regenerate the startup appearances with the standalone Composer's generation-26 export tool.
+Regenerate both startup appearances with Icon Composer from the selected Xcode installation. The generator converts the exports to sRGB because the loading window reads the PNG samples as sRGB.
 
 ```sh
 python3 crates/foveonic-gui/assets/generate-icon.py --startup-images

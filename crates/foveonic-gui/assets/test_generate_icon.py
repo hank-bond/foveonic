@@ -19,13 +19,18 @@ class IconTests(unittest.TestCase):
     def test_startup_exports_share_the_composer_document_and_explicit_appearances(self):
         with mock.patch.object(ICON.subprocess, "run") as run:
             ICON.export_startup_images(ASSETS, Path("composer-tool"))
-        self.assertEqual(run.call_count, 2)
-        for call, (appearance, rendition) in zip(run.call_args_list, [("light", "Default"), ("dark", "Dark")]):
+        self.assertEqual(run.call_count, 4)
+        for call, (appearance, rendition) in zip(run.call_args_list[::2], [("light", "Default"), ("dark", "Dark")]):
             command = call.args[0]
             self.assertEqual(command[:2], ["composer-tool", str(ASSETS / "Foveonic.icon")])
             self.assertEqual(command[command.index("--rendition") + 1], rendition)
             self.assertEqual(command[command.index("--output-file") + 1], str(ASSETS / f"startup-{appearance}.png"))
             self.assertEqual(command[command.index("--scale") + 1], "2")
+        for call, appearance in zip(run.call_args_list[1::2], ["light", "dark"]):
+            command = call.args[0]
+            self.assertEqual(command[:2], ["sips", "--matchTo"])
+            self.assertTrue(command[2].endswith("sRGB Profile.icc"))
+            self.assertEqual(command[-1], str(ASSETS / f"startup-{appearance}.png"))
 
     def test_native_document_disables_glass_without_muting_source_colors(self):
         document = json.loads((ASSETS / "Foveonic.icon/icon.json").read_text())
@@ -76,6 +81,12 @@ class IconTests(unittest.TestCase):
         for svg in [light, dark]:
             self.assertIsNone(svg.find(".//*[@id='tile']"))
             self.assertIsNone(svg.find(".//*[@data-dark]"))
+            terrazzo = svg.find(".//*[@id='terrazzo']")
+            self.assertNotIn("clip-path", terrazzo.attrib)
+            chips = terrazzo.findall(f"{{{ICON.SVG}}}path")
+            self.assertTrue(chips)
+            for chip in chips:
+                self.assertEqual(chip.get("fill"), chip.get("stroke"))
             face = svg.find(".//*[@id='italic-f']")
             self.assertIn("C", face.get("d"))
             self.assertIsNotNone(svg.find(".//*[@id='inset-face']"))
@@ -84,7 +95,7 @@ class IconTests(unittest.TestCase):
         for layer in ["red-layer", "green-layer", "blue-layer"]:
             query = f".//*[@id='{layer}']"
             self.assertEqual(ET.tostring(light.find(query)), ET.tostring(dark.find(query)))
-        self.assertEqual(light.find(".//*[@id='top-layer']").get("fill"), "#27354a")
+        self.assertEqual(light.find(".//*[@id='top-layer']").get("fill"), "#28282c")
         self.assertEqual(dark.find(".//*[@id='top-layer']").get("fill"), "#d9e2ef")
         self.assertNotEqual(ET.tostring(light.find(".//*[@id='face']")),
                             ET.tostring(dark.find(".//*[@id='face']")))
