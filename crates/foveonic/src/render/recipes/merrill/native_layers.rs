@@ -547,6 +547,8 @@ mod tests {
             let source = Source::open(crate::test_originals().join(photo)).unwrap();
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.rendering = rendering;
+            settings.reconstruction = Some(Default::default());
+            settings.merrill_banding.enabled = true;
             settings.merrill_align_layers = align;
             settings.merrill_defringe = defringe;
             let (prepared, _) = engine
