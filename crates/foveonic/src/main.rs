@@ -333,14 +333,15 @@ fn session_engine(profiling: Mode) -> Result<Engine> {
 /// Prints the offsets that Align layers would use, from the center to the corners.
 fn write_layer_offsets(output: &mut impl Write, path: &Path, source: &Source) -> Result<()> {
     writeln!(output, "{}", path.display())?;
-    let Some(layers) = foveonic::inspection::layer_offsets(source)? else {
-        writeln!(
-            output,
-            "  not measured: too little shared detail or a reduced original"
-        )?;
-        return Ok(());
-    };
+    let layers = foveonic::inspection::layer_offsets(source)?;
     for (name, layer) in ["bottom", "middle"].into_iter().zip(layers) {
+        let Some(layer) = layer else {
+            writeln!(
+                output,
+                "  {name}: not measured, too little shared detail or a reduced original"
+            )?;
+            continue;
+        };
         write!(output, "  {name}: outward pixels at 10% to 100%")?;
         for outward in layer.outward {
             write!(output, " {outward:+.3}")?;

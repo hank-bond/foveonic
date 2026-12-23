@@ -23,14 +23,14 @@ struct Params {
 const BOUNDARY: u32 = BOUNDARY_CLAMP;
 const LAYERS: u32 = 3u;
 const MOVED_LAYERS: u32 = 2u;
-// Values that the second pass writes for each cell.
-const COMPARED: u32 = 4u;
+// Values that the second pass writes for each cell. The last is its guide.
+const COMPARED: u32 = 5u;
+const GUIDE: u32 = 4u;
 const PI: f32 = 3.14159265;
 const BLUR_RADIUS: i32 = 2;
 // Frequencies sampled to turn a blur into kernel weights.
 const FREQUENCIES: u32 = 8u;
 const WINDOW_RADIUS: i32 = 3;
-const WINDOW_SAMPLES: f32 = f32((2 * WINDOW_RADIUS + 1) * (2 * WINDOW_RADIUS + 1));
 // Below this share of independent change, the fit cannot tell a layer's gain
 // from its missing detail.
 const MINIMUM_INDEPENDENCE: f32 = 1e-3;
@@ -139,9 +139,10 @@ fn defringe_compare(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     let first = (id.y * p.source.x + id.x) * COMPARED;
-    for (var i = 0u; i < COMPARED; i++) {
+    for (var i = 0u; i < GUIDE; i++) {
         output_layers[first + i] = lost[i];
     }
+    output_layers[first + GUIDE] = f32(guide);
 }
 
 // Around the pixel a layer is a gain times the guide, less the share of lost
@@ -160,25 +161,30 @@ fn missing(center: vec2<i32>, layer: u32, guide: u32, i: u32) -> f32 {
     // Layer with guide, layer with lost detail, guide with lost detail, and
     // lost detail with its confirmation.
     var products = vec4(0.);
+    var samples = 0.;
     for (var y = -WINDOW_RADIUS; y <= WINDOW_RADIUS; y++) {
         for (var x = -WINDOW_RADIUS; x <= WINDOW_RADIUS; x++) {
             let at = index(center + vec2(x, y));
-            let lost = at / LAYERS * COMPARED + i;
+            let first = at / LAYERS * COMPARED;
+            // With another guide the values belong to other layers.
+            if compared[first + GUIDE] != f32(guide) { continue; }
+            samples += 1.;
+            let lost = first + i;
             let value = vec4(input_layers[at + layer], input_layers[at + guide], compared[lost], compared[lost + 2u]) - base;
             sum += value;
             squares += value * value;
             products += value.xxyz * value.yzzw;
         }
     }
-    let mean = sum / WINDOW_SAMPLES;
-    let variance = squares / WINDOW_SAMPLES - mean * mean;
-    let covariance = products / WINDOW_SAMPLES - mean.xxyz * mean.yzzw;
+    let mean = sum / samples;
+    let variance = squares / samples - mean * mean;
+    let covariance = products / samples - mean.xxyz * mean.yzzw;
     let independent = variance.y * variance.z - covariance.z * covariance.z;
     if independent <= MINIMUM_INDEPENDENCE * variance.y * variance.z || variance.w <= 0. { return 0.; }
     let gain = (covariance.x * variance.z - covariance.y * covariance.z) / independent;
     let lacking = (covariance.x * covariance.z - covariance.y * variance.y) / independent;
     let unexplained = max(variance.x - gain * covariance.x + lacking * covariance.y, 0.);
-    let deviation = sqrt(unexplained * variance.y / independent / WINDOW_SAMPLES);
+    let deviation = sqrt(unexplained * variance.y / independent / samples);
     let shared_part = covariance.w / sqrt(variance.z * variance.w);
     let confirmed = clamp((shared_part - UNCONFIRMED) / (CONFIRMED - UNCONFIRMED), 0., 1.);
     return confirmed * clamp(lacking - deviation, 0., max(gain, 0.));

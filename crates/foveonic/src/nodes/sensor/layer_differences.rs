@@ -1,8 +1,11 @@
 //! Maps what still separates the lower sensor layers from the top layer after alignment: small local displacements and differences in blur.
 
-use super::layer_offsets::{
-    self, clipped, filter, share_detail, witness_fit, Offsets, Smooth, BLOCK, BOTTOM, LAYERS,
-    MIDDLE, SLOPE, SMOOTHING, TOP,
+use super::{
+    layer_alignment::MAXIMUM_OFFSET,
+    layer_offsets::{
+        self, clipped, filter, share_detail, witness_fit, Offsets, Smooth, BLOCK, BOTTOM, LAYERS,
+        MIDDLE, SLOPE, SMOOTHING, TOP,
+    },
 };
 use crate::{
     decode_pool,
@@ -32,7 +35,7 @@ const CURVATURE: [f64; 3] = [-30. / 12., 16. / 12., -1. / 12.];
 /// The filters and derivatives read this far outside a block.
 const MARGIN: usize = 2 * (BROAD.len() / 2) + SMOOTHING.len() / 2 + SLOPE.len();
 /// Four-point interpolation at a displaced position reads this much further.
-const DISPLACED_MARGIN: usize = MARGIN + 4;
+const DISPLACED_MARGIN: usize = MARGIN + MAXIMUM_OFFSET as usize + 2;
 
 /// A block counts for a lower layer that shows the same fine detail as the top layer.
 const MINIMUM_CORRELATION: f64 = 0.8;
@@ -99,7 +102,11 @@ pub(crate) fn measure(source: &Source, offsets: &Offsets) -> Result<Map> {
                 let position = std::array::from_fn(|axis| {
                     (corner[axis] as f64 + (BLOCK - 1) as f64 / 2. - center[axis]) / radius
                 });
-                let displacements = offsets.0.map(|curve| curve.at(position));
+                // The alignment step has the same limit.
+                let limit = f64::from(MAXIMUM_OFFSET);
+                let displacements = offsets
+                    .0
+                    .map(|curve| curve.at(position).map(|offset| offset.clamp(-limit, limit)));
                 measure_block(planes, SENSOR_WIDTH, corner, displacements)
             })
             .collect::<Vec<Block>>())

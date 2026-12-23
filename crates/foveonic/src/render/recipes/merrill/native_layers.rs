@@ -435,20 +435,20 @@ impl Alignment {
         graph: &mut Graph,
         input: OutputId<CalibratedLayers>,
     ) -> Result<OutputId<CalibratedLayers>> {
-        let aligned = graph.connect(self.layers, "", |p| Ok([p.input.bind(input)]))?;
-        let output = aligned.id(&aligned.ports.output)?;
+        let aligned = graph.connect(self.layers, "", |p| Ok([p.layers.input().bind(input)]))?;
+        let output = aligned.id(aligned.ports.layers.output())?;
         let Some(defringe) = self.defringe else {
             return Ok(output);
         };
-        let defringed = graph.connect(defringe, "", |p| Ok([p.input.bind(output)]))?;
-        defringed.id(&defringed.ports.output)
+        let defringed = graph.connect(defringe, "", |p| Ok([p.layers.input().bind(output)]))?;
+        defringed.id(defringed.ports.layers.output())
     }
 }
 
 /// Prepares layer alignment while it is selected. The photograph's offsets and
 /// remaining differences are measured once and kept with its other statistics.
 /// Reduced originals and photographs without enough shared detail get zeros,
-/// which copy every sample, so the stages stay available for inspection.
+/// which both nodes declare as returning their input.
 pub(super) fn prepare_alignment(
     engine: &crate::render::Engine,
     source: super::super::RecipeInput<'_>,
@@ -528,6 +528,68 @@ mod tests {
             panic!("expected inspection to fail with {message}");
         };
         assert!(error.to_string().contains(message), "{error}");
+    }
+
+    /// Interpolation needs repaired samples, and color and the monochrome mix
+    /// need aligned ones.
+    #[test]
+    #[ignore = "gpu originals"]
+    fn layers_are_aligned_between_row_correction_and_mixing_only_while_selected() {
+        const STAGES: [&str; 5] = [
+            "banding.layers",
+            "aligned.layers",
+            "defringe.layers",
+            "color.rgb",
+            "mono.mix",
+        ];
+        let engine = Engine::test_executor();
+        let stages = |photo: &str, rendering, align, defringe| {
+            let source = Source::open(crate::test_originals().join(photo)).unwrap();
+            let mut settings = Settings::new("Sunlight", "Standard");
+            settings.rendering = rendering;
+            settings.merrill_align_layers = align;
+            settings.merrill_defringe = defringe;
+            let (prepared, _) = engine
+                .prepare_recipe(
+                    RecipeInput::Original(&source),
+                    &settings,
+                    Recipe::Photographic(&["final"]),
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let graph = prepared.built.graph;
+            let names = graph
+                .nodes
+                .iter()
+                .filter(|node| !node.operation.passes_through())
+                .flat_map(|node| node.outputs.iter().map(|&id| graph.outputs[id].name));
+            names
+                .filter(|name| STAGES.contains(name))
+                .collect::<Vec<_>>()
+        };
+        use crate::render::Rendering;
+        for (rendering, mixed) in [
+            (Rendering::Color, "color.rgb"),
+            (Rendering::Monochrome, "mono.mix"),
+        ] {
+            let full =
+                |align, defringe| stages("blue-parking-sign.x3f", rendering, align, defringe);
+            assert_eq!(full(false, true), ["banding.layers", mixed]);
+            assert_eq!(
+                full(true, false),
+                ["banding.layers", "aligned.layers", mixed]
+            );
+            assert_eq!(
+                full(true, true),
+                ["banding.layers", "aligned.layers", "defringe.layers", mixed]
+            );
+            // Reduced originals are not measured, so both steps return their input.
+            assert_eq!(
+                stages("dp3-merrill-medium.x3f", rendering, true, true),
+                ["banding.layers", mixed]
+            );
+        }
     }
 
     // Invalid controls expose eager preparation inside the builder. The public

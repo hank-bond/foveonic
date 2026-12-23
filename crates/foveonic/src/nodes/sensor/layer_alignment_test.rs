@@ -55,16 +55,69 @@ fn reduced_grid_keeps_native_geometry_and_scales_only_the_frame() {
 }
 
 #[test]
+fn only_unmeasured_offsets_return_the_input() {
+    let identity = |offsets| {
+        Prepared::new(EXTENT, AREA, WINDOW, offsets)
+            .unwrap()
+            .is_identity()
+    };
+    assert!(identity(Offsets::default()));
+    assert!(!identity(offsets()));
+    let mut middle_only = offsets();
+    middle_only.0[0] = Curve::default();
+    assert!(!identity(middle_only));
+}
+
+/// The same scene in working cells at native size and on a reduced grid,
+/// where offsets in native pixels are `divisor` times as large.
+fn at_scale(divisor: u32) -> (Prepared, Offsets) {
+    use crate::render::{Scale, WorkingGrid};
+    let native = f64::from(divisor);
+    let offsets = Offsets(offsets().0.map(|curve| Curve {
+        radial: curve.radial.map(|term| term * native),
+        center: curve.center.map(|term| term * native),
+        reach: curve.reach,
+    }));
+    let extent = EXTENT.map(|n| n * divisor);
+    let [area, window] = [AREA, WINDOW].map(|r| r.map(|n| n * divisor));
+    let grid = WorkingGrid::new(extent, Scale::new(divisor).unwrap(), 8).unwrap();
+    let prepared = Prepared::new(extent, area, window, offsets)
+        .unwrap()
+        .on_grid((divisor > 1).then_some(grid));
+    (prepared, offsets)
+}
+
+#[test]
+fn scaled_scenes_share_their_working_cells() {
+    for divisor in [1, 2] {
+        let (prepared, _) = at_scale(divisor);
+        assert_eq!(prepared.extent(), EXTENT);
+        assert_eq!(prepared.params.area, AREA);
+        let first = (divisor - 1) as f32 / 2.;
+        assert_eq!(prepared.params.sampling, [divisor as f32, first, first, 0.]);
+    }
+}
+
+#[test]
 #[ignore = "gpu"]
 fn lower_layers_return_to_the_top_layers_positions() {
+    for divisor in [1, 2] {
+        check_layers_return(divisor);
+    }
+}
+
+fn check_layers_return(divisor: u32) {
     let gpu = Context::test();
-    let (center, radius) = layer_offsets::frame(WINDOW);
+    let (prepared, offsets) = at_scale(divisor);
+    let (center, radius) = layer_offsets::frame(WINDOW.map(|n| n * divisor));
+    let native = |cell: u32| f64::from(cell * divisor) + f64::from(divisor - 1) / 2.;
     let displaced = |layer: usize, x: u32, y: u32| {
-        let [dx, dy] = offsets().0.get(layer).map_or([0.; 2], |curve| {
-            curve.at([
-                (f64::from(x) - center[0]) / radius,
-                (f64::from(y) - center[1]) / radius,
-            ])
+        let [dx, dy] = offsets.0.get(layer).map_or([0.; 2], |curve| {
+            let position = [
+                (native(x) - center[0]) / radius,
+                (native(y) - center[1]) / radius,
+            ];
+            curve.at(position).map(|offset| offset / f64::from(divisor))
         });
         detail(f64::from(x) - dx, f64::from(y) - dy) as f32
     };
@@ -75,7 +128,6 @@ fn lower_layers_return_to_the_top_layers_positions() {
         }
     }
     let source = gpu.upload("Displaced layers", &input).unwrap();
-    let prepared = Prepared::new(EXTENT, AREA, WINDOW, offsets()).unwrap();
     let output = check_allocation(
         gpu.executor(),
         "AlignLayers",
@@ -100,7 +152,10 @@ fn lower_layers_return_to_the_top_layers_positions() {
                 for layer in 0..2 {
                     let error = (output[pixel + layer] - input[pixel + 2]).abs();
                     let before = (input[pixel + layer] - input[pixel + 2]).abs();
-                    assert!(error < 1.2, "{x},{y} layer {layer}: {error} from {before}");
+                    assert!(
+                        error < 1.2,
+                        "1/{divisor} {x},{y} layer {layer}: {error} from {before}"
+                    );
                 }
             }
         }

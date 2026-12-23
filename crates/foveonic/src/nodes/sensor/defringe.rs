@@ -7,8 +7,8 @@ use super::{
 use crate::{
     graph::{
         contract::{
-            Builder, CalibratedLayers, Image, In, InitialContents::Unspecified, Out, PreparedNode,
-            Run, Slot, TableSlot, UniformSlot,
+            Builder, CalibratedLayers, Image, InitialContents::Unspecified, PreparedNode, Run,
+            Slot, TableSlot, Transform, UniformSlot,
         },
         SupportRule, Window,
     },
@@ -98,6 +98,11 @@ impl Prepared {
         })
     }
 
+    /// Without measured differences every sample stays as it is.
+    pub(crate) fn is_identity(&self) -> bool {
+        self.differences.iter().all(|values| *values == [0.; 4])
+    }
+
     /// Correct area means on a reduced grid by the same native differences.
     pub(crate) fn on_grid(mut self, grid: Option<WorkingGrid>) -> Self {
         if let Some(grid) = grid {
@@ -115,12 +120,17 @@ impl Prepared {
 }
 
 pub(crate) struct Ports {
-    pub input: In<Self, CalibratedLayers>,
-    pub output: Out<Self, CalibratedLayers>,
-    moved: Slot<Self, [f32; 3]>,
-    compared: Slot<Self, [f32; 4]>,
-    params: UniformSlot<Self, Params>,
-    differences: TableSlot<Self, [f32; 4]>,
+    pub layers: Transform<Self, CalibratedLayers>,
+    work: Option<Work>,
+}
+
+struct Work {
+    moved: Slot<Ports, [f32; 3]>,
+    /// What each cell's two softer layers lost, how far those layers confirm
+    /// it, and which layer the cell compared them with.
+    compared: Slot<Ports, [f32; 5]>,
+    params: UniformSlot<Ports, Params>,
+    differences: TableSlot<Ports, [f32; 4]>,
 }
 
 impl PreparedNode for Prepared {
@@ -134,40 +144,50 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
+        let pass = self.is_identity();
         Ports {
-            input: b.input(
+            layers: b.transform(
+                "defringe.layers",
                 CalibratedLayers,
+                Inherited,
                 SupportRule::Halo {
                     radius: SUPPORT,
                     alignment: 1,
                 },
                 Window::Whole,
+                pass,
             ),
-            output: b.output("defringe.layers", CalibratedLayers, Inherited),
-            moved: b.plane("Locally moved sensor layers", Unspecified, Inherited),
-            compared: b.plane(
-                "Detail lost by softer sensor layers",
-                Unspecified,
-                Inherited,
-            ),
-            params: b.uniform(),
-            differences: b.table_slot("Layer differences", self.differences.len()),
+            work: (!pass).then(|| Work {
+                moved: b.plane("Locally moved sensor layers", Unspecified, Inherited),
+                compared: b.plane(
+                    "Detail lost by softer sensor layers",
+                    Unspecified,
+                    Inherited,
+                ),
+                params: b.uniform(),
+                differences: b.table_slot("Layer differences", self.differences.len()),
+            }),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let p = &ctx.upload_uniform(ports.params, &self.params)?;
-        let differences = ctx.bind_shared(ports.differences, &self.differences)?;
+        let (input, output) = match ports.layers {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
+        };
+        let work = ports.work.ok_or("missing defringe work")?;
+        let p = &ctx.upload_uniform(work.params, &self.params)?;
+        let differences = ctx.bind_shared(work.differences, &self.differences)?;
         let differences = differences.binding();
-        let mut moved = ctx.acquire(ports.moved)?.flatten();
+        let mut moved = ctx.acquire(work.moved)?.flatten();
         shader::DefringeMove {
             p,
             differences,
-            input_layers: ctx.read(ports.input).binding(),
+            input_layers: input.binding(),
             output_layers: moved.write(),
         }
         .dispatch(ctx);
-        let mut compared = ctx.acquire(ports.compared)?.flatten();
+        let mut compared = ctx.acquire(work.compared)?.flatten();
         shader::DefringeCompare {
             p,
             differences,
@@ -175,7 +195,7 @@ impl PreparedNode for Prepared {
             output_layers: compared.write(),
         }
         .dispatch(ctx);
-        let mut output = ctx.output(ports.output)?;
+        let mut output = ctx.output(output)?;
         shader::DefringeRestore {
             p,
             differences,

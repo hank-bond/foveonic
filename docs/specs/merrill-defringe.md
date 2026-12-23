@@ -21,7 +21,7 @@ The remaining differences must be measured from the photo itself, on the origina
 - One layer is described as a gain times the top layer, less the displacement times the top layer's slopes, plus half of the extra blur times its curvature. The remaining layer supplies the weights of that fit. The blur is a variance in square pixels. It is negative where the lower layer is the sharper one.
 - Interpolation during alignment moves and softens the finest detail a little. The measurement must use the same interpolation, so that its result includes this.
 - Each block takes an average of its neighborhood, weighed by uncertainty. Blocks that differ strongly from their surroundings count little. Places without a usable block nearby take the photo's median.
-- A layer with too few usable blocks must stay as it is. A photo without measured alignment offsets must pass through unchanged.
+- A layer with too few usable blocks must stay as it is. A photo without measured alignment offsets must pass through unchanged, and the step must then declare that it returns its input.
 
 The map is kept with the photo's other source statistics.
 
@@ -29,9 +29,9 @@ The map is kept with the photo's other source statistics.
 
 The step must run directly after alignment.
 
-1. The middle and bottom layers move by the map's displacement. The top layer does not move.
+1. The middle and bottom layers move by the map's displacement, limited to one cell of the working grid along each axis. The top layer does not move.
 2. At each pixel the layer with the least blur is the guide. For each other layer, the guide is blurred by the difference in blur. What this removes is the detail that the layer lost.
-3. Around each pixel the layer is described as a gain times the guide, less a share of the lost detail. That share is added back, less one standard deviation of the fit and never more than the gain allows.
+3. Around each pixel the layer is described as a gain times the guide, less a share of the lost detail. That share is added back, less one standard deviation of the fit and never more than the gain allows. Only surrounding pixels with the same guide count.
 4. The guide's noise is part of the lost detail and must not be copied into the other layers. The added share therefore counts only as far as the lost detail correlates with what the same blur removes from the sum of both softer layers.
 
 The fit in the third step must decide on its own whether detail is missing. The map describes whole blocks, so it is wrong for a subject at another distance than its surroundings. Such a subject must not get false outlines or false sharpening.
@@ -49,6 +49,6 @@ Reduced previews must apply the same native displacement and blur. Samples outsi
 
 ## Validation
 
-Check without a GPU that known displacements and blurs are recovered through noise, that blocks with clipping or without shared detail give no reading, that neighbors fill gaps and outweigh outliers, and that too few blocks leave a layer alone. Check the stage list, its comparisons and the reduced-grid geometry. Check on the GPU that known displacements and blurs are undone whichever layer is sharpest, that a wrong blur in the map leaves sharp layers alone, that noise in a smooth area is not taken for lost detail, that each place reads its own part of the map, and that unmeasured photos and cells outside the frame keep their values. Check persistence, its section, the CLI options, the dependence on Align layers and the control.
+Check without a GPU that known displacements and blurs are recovered through noise, that blocks with clipping or without shared detail give no reading, that neighbors fill gaps and outweigh outliers, and that too few blocks leave a layer alone. Check the stage list, its comparisons and the reduced-grid geometry. Check on the GPU that known displacements and blurs are undone whichever layer is sharpest, that a wrong blur in the map leaves sharp layers alone, that noise in a smooth area is not taken for lost detail, that detail returns where the sharpest layer changes, that reduced grids give the same result, that each place reads its own part of the map, and that cells outside the frame keep their values. Check persistence, its section, the CLI options, the dependence on Align layers and the control.
 
 Progress and findings are in the [plan](../../plans/merrill-defringe.md).

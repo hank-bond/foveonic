@@ -157,6 +157,8 @@ impl Operation {
             Self::GeneralBlueRepair(p) => p.is_identity(),
             Self::LumaClusters(p) => p.is_identity(),
             Self::CalibratedDefects(p) => p.is_identity(),
+            Self::AlignLayers(p) => p.is_identity(),
+            Self::Defringe(p) => p.is_identity(),
             Self::SignedRepair(p) => p.is_identity(),
             Self::SignedDespeckle(p) => p.is_identity(),
             Self::ChromaClusters(p) => p.is_identity(),

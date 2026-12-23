@@ -358,6 +358,9 @@ fn every_operation_reads_only_within_its_support_regions() {
     let mut multiscale = plain();
     multiscale.reconstruction = Some(Default::default());
     multiscale.merrill_noise_method = crate::render::MerrillNoiseMethod::MultiscaleRows;
+    let mut aligned = plain();
+    aligned.merrill_align_layers = true;
+    aligned.merrill_defringe = true;
     let mut monochrome = plain();
     monochrome.rendering = Rendering::Monochrome;
     monochrome.monochrome.texture.fine = 1.5;
@@ -374,7 +377,14 @@ fn every_operation_reads_only_within_its_support_regions() {
         "dp1.x3f",
     ] {
         let source = Source::open(root.join(name)).unwrap();
-        for settings in [&plain(), &edited, &universal, &multiscale, &monochrome] {
+        for settings in [
+            &plain(),
+            &edited,
+            &universal,
+            &multiscale,
+            &aligned,
+            &monochrome,
+        ] {
             let mut settings = settings.clone();
             crate::render::family_of(&source.metadata)
                 .unwrap()

@@ -62,6 +62,11 @@ pub(crate) struct Curve {
 /// offsets than no correction in many photographs.
 pub(crate) const FADE: f64 = 0.25;
 impl Curve {
+    /// The layer showed enough detail of the top layer to fit a curve.
+    pub(crate) fn is_measured(&self) -> bool {
+        *self != Self::default()
+    }
+
     pub(crate) fn at(&self, position: [f64; 2]) -> [f64; 2] {
         let radius = position[0].hypot(position[1]);
         let measured = radius.min(self.reach);
@@ -81,9 +86,8 @@ pub(crate) struct Offsets(pub [Curve; 2]);
 pub(crate) type Values = [f64; size_of::<Offsets>() / size_of::<f64>()];
 
 impl Offsets {
-    /// The photograph did not show enough shared detail to measure.
     pub(crate) fn is_unmeasured(&self) -> bool {
-        *self == Self::default()
+        !self.0.iter().any(Curve::is_measured)
     }
 }
 

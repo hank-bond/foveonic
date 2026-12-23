@@ -61,7 +61,7 @@ pub struct Flag {
     pub help: &'static str,
     pub form: Form,
     /// Entries the flag also gives, as JSON: choosing a monochrome mix
-    /// selects monochrome.
+    /// selects monochrome. `--no-flag` leaves them out.
     pub also: &'static [(&'static str, &'static str)],
 }
 

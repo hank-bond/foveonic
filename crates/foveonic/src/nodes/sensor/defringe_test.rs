@@ -71,6 +71,41 @@ fn defringe(input: &[f32], map: &Map) -> Vec<f32> {
     run(&gpu, input, &prepared)
 }
 
+/// `differences` in working cells, on a grid of that reduction.
+fn at_scale(divisor: u32, differences: [[f64; VALUES]; 2]) -> Prepared {
+    use crate::render::{Scale, WorkingGrid};
+    let native = f64::from(divisor);
+    let map = uniform_map(
+        differences.map(|[x, y, blur]| [x * native, y * native, blur * native * native]),
+    );
+    let extent = EXTENT.map(|n| n * divisor);
+    let grid = WorkingGrid::new(extent, Scale::new(divisor).unwrap(), 8).unwrap();
+    Prepared::new(extent, AREA.map(|n| n * divisor), &map)
+        .unwrap()
+        .on_grid((divisor > 1).then_some(grid))
+}
+
+#[test]
+fn scaled_scenes_share_their_working_cells() {
+    for divisor in [1, 2] {
+        let prepared = at_scale(divisor, [[0.1, 0., 0.2], [0., 0.1, 0.]]);
+        assert_eq!(prepared.extent(), EXTENT);
+        assert_eq!(prepared.params.area, AREA);
+        assert_eq!(prepared.params.sampling[0], divisor as f32);
+    }
+}
+
+#[test]
+fn only_a_map_without_differences_returns_the_input() {
+    let identity = |map: &Map| Prepared::new(EXTENT, AREA, map).unwrap().is_identity();
+    assert!(identity(&UNMEASURED));
+    for value in 0..2 * VALUES {
+        let mut map = UNMEASURED;
+        map[value] = 0.01;
+        assert!(!identity(&map), "value {value}");
+    }
+}
+
 /// Largest difference of one layer from the truth away from the frame's edges.
 fn error(output: &[f32], truth: &[f32], layer: usize) -> f32 {
     let mut largest = 0_f32;
@@ -124,15 +159,17 @@ fn known_displacements_and_blurs_are_undone_whichever_layer_is_sharpest() {
     ] {
         let [bottom, middle] = differences;
         let input = scene([bottom, middle, [0.; VALUES]]);
-        let output = defringe(&input, &uniform_map(differences));
         let sharpest = bottom[2].min(middle[2]).min(0.);
         let truth = scene([[0., 0., sharpest]; 3]);
-        for layer in 0..3 {
-            let (before, after) = (error(&input, &truth, layer), error(&output, &truth, layer));
-            assert!(
-                after <= 0.35 * before,
-                "layer {layer}: {after} from {before}"
-            );
+        for divisor in [1, 2] {
+            let output = run(&Context::test(), &input, &at_scale(divisor, differences));
+            for layer in 0..3 {
+                let (before, after) = (error(&input, &truth, layer), error(&output, &truth, layer));
+                assert!(
+                    after <= 0.35 * before,
+                    "1/{divisor} layer {layer}: {after} from {before}"
+                );
+            }
         }
     }
 }
@@ -146,6 +183,61 @@ fn layers_that_are_already_sharp_ignore_a_wrong_blur_in_the_map() {
         let changed = error(&output, &sharp, layer);
         assert!(changed < 1., "layer {layer}: {changed}");
     }
+}
+
+/// The bottom layer is softer than the top one on the left and sharper on the
+/// right, while the middle layer stays softest. The window around a pixel then
+/// spans cells that compared the middle layer with different layers.
+#[test]
+#[ignore = "gpu"]
+fn middle_layer_is_restored_where_the_sharpest_layer_changes() {
+    const WIDE: [u32; 2] = [320, 160];
+    const EDGE: u32 = 20;
+    let [bottom, middle] = [0.1, 0.3];
+    let mut map = UNMEASURED;
+    for (block, values) in map
+        .as_chunks_mut::<{ 2 * VALUES }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let first = block % layer_differences::COLUMNS == 0;
+        values[2] = if first { bottom } else { -bottom };
+        values[VALUES + 2] = middle;
+    }
+    let origin = layer_differences::origin()[0];
+    let bottom_at = |x: u32| {
+        let place = ((f64::from(x) - origin) / BLOCK as f64).clamp(0., 1.);
+        bottom * (1. - 2. * place)
+    };
+    let value = |x: u32, y: u32, layer: usize, blur: f64| {
+        (500. + GAINS[layer] * detail(f64::from(x), f64::from(y), [0., 0., blur])) as f32
+    };
+    let mut input = Vec::new();
+    for y in 0..WIDE[1] {
+        for x in 0..WIDE[0] {
+            let blurs = [bottom_at(x), middle, 0.];
+            input.extend((0..3).map(|layer| value(x, y, layer, blurs[layer])));
+        }
+    }
+    let prepared = Prepared::new(WIDE, [0, 0, WIDE[0], WIDE[1]], &map).unwrap();
+    let output = run(&Context::test(), &input, &prepared);
+    // Root mean square error of the middle layer in one column.
+    let error = |x: u32| {
+        let rows = EDGE..WIDE[1] - EDGE;
+        let count = rows.len() as f32;
+        let squares = rows.map(|y| {
+            let restored = output[((y * WIDE[0] + x) * 3) as usize + 1];
+            (restored - value(x, y, 1, bottom_at(x).min(0.))).powi(2)
+        });
+        (squares.sum::<f32>() / count).sqrt()
+    };
+    let largest = |columns: std::ops::Range<u32>| columns.map(error).fold(0_f32, f32::max);
+    // The change lies halfway between the first two block centers.
+    let change = (origin + BLOCK as f64 / 2.) as u32;
+    let near = largest(change - 5..change + 6);
+    let away = largest(EDGE..change - 15).max(largest(change + 15..WIDE[0] - EDGE));
+    assert!(near < 1.5 * away, "{near} at the change, {away} elsewhere");
 }
 
 /// A smooth area where each layer has noise of its own and the map is wrong.
@@ -231,9 +323,8 @@ fn map_is_read_at_each_cells_own_place_along_both_axes() {
 
 #[test]
 #[ignore = "gpu"]
-fn unmeasured_photographs_and_cells_outside_the_frame_keep_their_values() {
+fn cells_outside_the_frame_keep_their_values() {
     let input = scene([[0.1, 0., 0.2], [0., 0.1, 0.1], [0.; VALUES]]);
-    assert_eq!(defringe(&input, &UNMEASURED), input);
     let output = defringe(&input, &uniform_map([[0.1, 0., 0.2], [0., 0.1, 0.1]]));
     assert_ne!(output, input);
     for (i, (after, before)) in output.iter().zip(&input).enumerate() {

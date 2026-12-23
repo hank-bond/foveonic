@@ -33,7 +33,7 @@ The step must run after camera defect repair, speckle repair and Camera row corr
 - The middle and bottom layers are resampled with four-point cubic interpolation. Samples outside the image frame must repeat the frame's edge.
 - Reduced previews must apply the same displacement in native pixels.
 - A displacement is limited to two cells of the working grid along each axis.
-- A photo without measured offsets must pass through the step unchanged.
+- A photo without measured offsets must pass through unchanged, and the step must then declare that it returns its input.
 
 Multiscale noise reduction runs earlier and sees the layers as recorded. The Camera noise methods and the monochrome noise filter run later and see the aligned layers. Directional banding correction runs before the step in monochrome and after it in color.
 
@@ -50,6 +50,6 @@ Multiscale noise reduction runs earlier and sees the layers as recorded. The Cam
 
 ## Validation
 
-Check without a GPU that known center-to-corner curves are recovered through noise, that flat photos stay unmeasured, that clipped blocks are left out, that blurred surroundings neither bend nor extend the curve, and that the curve fades past its measured radius. Check the stage list, its comparisons and the reduced-grid geometry. Check on the GPU that displaced synthetic layers return to the top layer's positions. Check persistence, its section, the CLI options, the Detail switches and the control.
+Check without a GPU that known center-to-corner curves are recovered through noise, that flat photos stay unmeasured, that clipped blocks are left out, that blurred surroundings neither bend nor extend the curve, and that the curve fades past its measured radius. Check the stage list, its comparisons and the reduced-grid geometry. Check on the GPU that displaced synthetic layers return to the top layer's positions at full size and on a reduced grid, that patches equal the whole view, and that the step runs between row correction and the mixing of the layers. Check persistence, its section, the CLI options, the Detail switches and the control.
 
 Progress and findings are in the [plan](../../plans/merrill-layer-alignment.md).

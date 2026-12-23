@@ -54,29 +54,28 @@ pub struct LayerOffset {
 }
 
 /// Measures the bottom and middle layers of a Merrill original. None for a
-/// reduced original or one with too little detail that the layers share.
+/// layer that shares too little detail with the top one or a reduced original.
 pub fn layer_offsets(
     source: &crate::source::Source,
-) -> crate::source::Result<Option<[LayerOffset; 2]>> {
+) -> crate::source::Result<[Option<LayerOffset>; 2]> {
     use crate::nodes::sensor::layer_offsets;
     if source.metadata.record.family != ProcessingFamily::Merrill {
         return Err("layer offsets are available only for Merrill cameras".into());
     }
     if !layer_offsets::supported(&source.metadata) {
-        return Ok(None);
+        return Ok([None, None]);
     }
     let offsets = layer_offsets::measure(source)?;
-    if offsets.is_unmeasured() {
-        return Ok(None);
-    }
-    Ok(Some(offsets.0.map(|curve| LayerOffset {
-        center: curve.center,
-        outward: std::array::from_fn(|tenth| {
-            let radius = (tenth + 1) as f64 / 10.;
-            curve.at([radius, 0.])[0] - curve.center[0]
-        }),
-        reach: curve.reach,
-    })))
+    Ok(offsets.0.map(|curve| {
+        curve.is_measured().then(|| LayerOffset {
+            center: curve.center,
+            outward: std::array::from_fn(|tenth| {
+                let radius = (tenth + 1) as f64 / 10.;
+                curve.at([radius, 0.])[0] - curve.center[0]
+            }),
+            reach: curve.reach,
+        })
+    }))
 }
 
 /// Named outputs available for the selected recipe, independent of transient graph indexes.

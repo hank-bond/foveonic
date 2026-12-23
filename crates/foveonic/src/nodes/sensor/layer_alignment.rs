@@ -3,7 +3,7 @@
 use super::layer_offsets::{self, Offsets};
 use crate::{
     graph::{
-        contract::{Builder, CalibratedLayers, Image, In, Out, PreparedNode, Run, UniformSlot},
+        contract::{Builder, CalibratedLayers, Image, PreparedNode, Run, Transform, UniformSlot},
         SupportRule, Window,
     },
     recipe::NodeParameters,
@@ -17,7 +17,7 @@ mod shader {
 }
 
 /// Displacements are limited to this many cells along each axis.
-const MAXIMUM_OFFSET: u32 = 2;
+pub(super) const MAXIMUM_OFFSET: u32 = 2;
 /// The four-sample interpolation reads two cells beyond a displaced position.
 const SUPPORT: u32 = MAXIMUM_OFFSET + 2;
 
@@ -103,15 +103,19 @@ impl Prepared {
         self
     }
 
+    /// Without measured offsets every sample stays where it is.
+    pub(crate) fn is_identity(&self) -> bool {
+        self.params.curves == [[0.; 4]; 2]
+    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.source[0], self.params.source[1]]
     }
 }
 
 pub(crate) struct Ports {
-    pub input: In<Self, CalibratedLayers>,
-    pub output: Out<Self, CalibratedLayers>,
-    params: UniformSlot<Self, Params>,
+    pub layers: Transform<Self, CalibratedLayers>,
+    params: Option<UniformSlot<Self, Params>>,
 }
 
 impl PreparedNode for Prepared {
@@ -125,29 +129,33 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
+        let pass = self.is_identity();
         Ports {
-            params: b.uniform(),
-            input: b.input(
+            layers: b.transform(
+                "aligned.layers",
                 CalibratedLayers,
+                foveonic_engine::Geometry::Inherited,
                 SupportRule::Halo {
                     radius: SUPPORT,
                     alignment: 1,
                 },
                 Window::Whole,
+                pass,
             ),
-            output: b.output(
-                "aligned.layers",
-                CalibratedLayers,
-                foveonic_engine::Geometry::Inherited,
-            ),
+            params: (!pass).then(|| b.uniform()),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let mut output = ctx.output(ports.output)?;
+        let (input, output) = match ports.layers {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
+        };
+        let params = ports.params.ok_or("missing layer alignment parameters")?;
+        let mut output = ctx.output(output)?;
         shader::LayerAlignment {
-            p: &ctx.upload_uniform(ports.params, &self.params)?,
-            input_layers: ctx.read(ports.input).binding(),
+            p: &ctx.upload_uniform(params, &self.params)?,
+            input_layers: input.binding(),
             output_layers: output.binding(),
         }
         .dispatch(ctx);
