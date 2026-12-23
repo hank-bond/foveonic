@@ -1,6 +1,6 @@
 //! Orders submitted jobs by priority tier, then by rank, then by when each target joined the line.
 
-use super::scheduler::Job;
+use super::scheduler::{Job, Retry};
 use crate::priority::Priority;
 
 pub(super) struct Queued<J> {
@@ -8,7 +8,7 @@ pub(super) struct Queued<J> {
     /// When the target joined the line. Replacing a queued job keeps it.
     pub order: u64,
     /// A retry runs alone and may not retry again. A replacement starts fresh.
-    pub retried: bool,
+    pub retry: Option<Retry>,
     /// Waiting for an input the host is acquiring.
     pub waiting: bool,
     /// Did not fit or could not start. It retries after a job finishes or retires,
@@ -24,11 +24,11 @@ pub(super) struct Queued<J> {
 }
 
 impl<J> Queued<J> {
-    pub fn new(job: J, order: u64, retried: bool) -> Self {
+    pub fn new(job: J, order: u64, retry: Option<Retry>) -> Self {
         Self {
             job,
             order,
-            retried,
+            retry,
             waiting: false,
             deferred: false,
             short_of_room: false,
@@ -75,12 +75,12 @@ impl<J: Job> Queue<J> {
                 queued.short_of_room = false;
             }
             queued.job = job;
-            queued.retried = false;
+            queued.retry = None;
             queued.waiting = false;
             return;
         }
         self.next_order += 1;
-        self.entries.push(Queued::new(job, self.next_order, false));
+        self.entries.push(Queued::new(job, self.next_order, None));
     }
 
     /// Return a started job to its place, unless a newer job already replaced it.

@@ -582,6 +582,7 @@ impl WorkerHost {
             self.record_dispatches(engine, &task, &started);
             let result = self.deliver(
                 engine,
+                working,
                 &task,
                 &started,
                 composed.artifacts,
@@ -744,6 +745,7 @@ impl WorkerHost {
     fn deliver(
         &mut self,
         engine: &Engine,
+        working: &mut WorkingSet,
         task: &Task,
         started: &Started,
         mut artifacts: Vec<Artifact>,
@@ -767,7 +769,9 @@ impl WorkerHost {
                 texture: if let Some(display) = &reused_display {
                     display.comparison.as_ref().unwrap().texture.clone()
                 } else {
-                    Arc::new(engine.view_texture(image, None, &mut profile)?)
+                    Arc::new(working.retry_delivery(engine, || {
+                        engine.view_texture(image, None, &mut profile)
+                    })?)
                 },
             })
         } else {
@@ -802,11 +806,13 @@ impl WorkerHost {
                     None => image,
                 };
                 // See `Engine::display_texture` for why only a lone photograph is half float.
-                Arc::new(if root == "final" && comparison.is_none() {
-                    engine.display_texture(shown, None, &mut profile)?
-                } else {
-                    engine.view_texture(shown, None, &mut profile)?
-                })
+                Arc::new(working.retry_delivery(engine, || {
+                    if root == "final" && comparison.is_none() {
+                        engine.display_texture(shown, None, &mut profile)
+                    } else {
+                        engine.view_texture(shown, None, &mut profile)
+                    }
+                })?)
             }
         };
         if comparison
@@ -1241,7 +1247,13 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
         }
     }
 
-    fn finish(&mut self, engine: &mut Engine, job: WorkJob, outcome: Outcome) {
+    fn finish(
+        &mut self,
+        engine: &mut Engine,
+        working: &mut WorkingSet,
+        job: WorkJob,
+        outcome: Outcome,
+    ) {
         self.finished_since_trim = true;
         let WorkJob {
             target,
@@ -1273,7 +1285,7 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
                 let started = started.expect("a rendered job started");
                 #[cfg(test)]
                 self.record_dispatches(engine, &task, &started);
-                let result = self.deliver(engine, &task, &started, artifacts, None);
+                let result = self.deliver(engine, working, &task, &started, artifacts, None);
                 self.reply(&task, Some(&started), result);
             }
             Outcome::Cancelled => self.reply(&task, started.as_ref(), Ok(None)),

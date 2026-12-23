@@ -138,9 +138,7 @@ impl ArtifactPlan {
                 execution.can_reuse(graph, id)
             })
         })?;
-        profile.measure("plan interactive checkpoints", || {
-            execution.plan(graph, roots)
-        })
+        Ok(())
     }
 }
 

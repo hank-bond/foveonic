@@ -398,6 +398,36 @@ impl WorkingSet {
             .iter()
             .map(|entry| (entry.session.metadata(), entry.session.origin()))
     }
+    pub(super) fn release_idle_intermediates(&mut self) {
+        for entry in &mut self.entries {
+            if !entry.executing() {
+                entry.session.cache_mut().release_intermediates();
+            }
+        }
+    }
+
+    /// Retry a refused delivery allocation once. The caller keeps the completed
+    /// image alive, so releasing idle stages cannot lose the render.
+    pub fn retry_delivery<T>(
+        &mut self,
+        engine: &Engine,
+        mut create: impl FnMut() -> Result<T>,
+    ) -> Result<T> {
+        match create() {
+            Err(error) if error.is::<crate::gpu::OutOfGpuMemory>() => {
+                if engine.gpu.tier().may_evict() {
+                    self.release_idle_intermediates();
+                    engine
+                        .gpu
+                        .trim_kept_for_reuse(0, crate::gpu::SpareRelease::OutOfMemory);
+                }
+                engine.wait_for_submitted_work()?;
+                create()
+            }
+            result => result,
+        }
+    }
+
     pub(super) fn trim_optional_unprotected(&mut self) -> Option<()> {
         self.trim_optional(false, true)
     }
@@ -865,6 +895,7 @@ mod tests {
         let trim = engine.trim_memory(&mut working, 0, &Default::default());
         assert_eq!(trim.evicted_photos, vec![native(3)]);
         assert!(trim.over_target_bytes > 0);
+        working.release_idle_intermediates();
         assert_eq!(buffers(&working, 1), expected[0]);
         assert_eq!(buffers(&working, 2), expected[1]);
         for (index, guard) in [&first, &second].into_iter().enumerate() {
@@ -918,6 +949,10 @@ mod tests {
             .is_err());
         assert!(working.guard(key(1)).is_ok());
         assert_eq!(buffers(&working, 1), expected[0]);
+        // Once idle, a reduced photo can give up its intermediates and
+        // still reproduce the same frame without reopening the file.
+        working.release_idle_intermediates();
+        assert!(buffers(&working, 1).len() < expected[0].len());
         let Some(PhotoRender::Rendered(artifacts)) = working
             .render_reduced(
                 &engine,
@@ -929,7 +964,7 @@ mod tests {
             )
             .unwrap()
         else {
-            panic!("retry keeps prior inputs");
+            panic!("retry keeps sensor inputs");
         };
         let Content::Image(image) = artifacts.into_iter().next().unwrap().content else {
             panic!("image");

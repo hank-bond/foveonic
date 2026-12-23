@@ -131,7 +131,7 @@ pub trait Host<J: Job> {
     fn progress(&self, _job: &J, _progress: RenderProgress) {}
     /// A started job returned to the queue to give way to other work.
     fn yielded(&mut self, _job: &J) {}
-    fn finish(&mut self, engine: &mut Engine, job: J, outcome: Outcome);
+    fn finish(&mut self, engine: &mut Engine, working: &mut WorkingSet, job: J, outcome: Outcome);
     /// Memory the host holds outside the working set, counted against the same target.
     fn retained(&mut self) -> MemoryReservation {
         MemoryReservation::default()
@@ -232,7 +232,7 @@ enum Release {
 
 /// Why a job is retried once.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Retry {
+pub(super) enum Retry {
     /// The device refused an allocation.
     OutOfMemory,
     /// Its GPU work did not run.
@@ -243,7 +243,7 @@ struct Admitted<J> {
     job: J,
     /// When the target was first submitted.
     order: u64,
-    retried: bool,
+    retry: Option<Retry>,
     execution: RenderExecution,
     profile: Profile,
     outcome: Option<Result<()>>,
@@ -373,14 +373,18 @@ impl<J: Job> Scheduler<J> {
     fn retry_or_finish(
         &mut self,
         mut queued: Queued<J>,
-        photo: PhotoKey,
         error: Box<dyn std::error::Error + Send + Sync>,
         cause: Option<Retry>,
         cancelled: bool,
         host: &mut impl Host<J>,
     ) -> bool {
         let Some(cause) = cause else {
-            host.finish(&mut self.engine, queued.job, Outcome::Failed(error));
+            host.finish(
+                &mut self.engine,
+                &mut self.working,
+                queued.job,
+                Outcome::Failed(error),
+            );
             return false;
         };
         // Cancellation can arrive while retiring GPU work. A replacement
@@ -388,7 +392,7 @@ impl<J: Job> Scheduler<J> {
         let wanted = !cancelled
             && !self.queue.contains(queued.job.target())
             && host.interruption(&queued.job) != Interruption::Cancel;
-        let retry = wanted && !queued.retried;
+        let retry = wanted && queued.retry.is_none();
         if cause == Retry::OutOfMemory {
             crate::diagnostics::event(
                 crate::diagnostics::Category::Memory,
@@ -404,16 +408,11 @@ impl<J: Job> Scheduler<J> {
             } else {
                 Outcome::Cancelled
             };
-            host.finish(&mut self.engine, queued.job, outcome);
+            host.finish(&mut self.engine, &mut self.working, queued.job, outcome);
             return false;
         }
-        queued.retried = true;
+        queued.retry = Some(cause);
         self.queue.put_back(queued);
-        if cause == Retry::OutOfMemory {
-            // Absent when it was never loaded, or when a job for it still runs.
-            let _guard = self.working.guard(photo).ok();
-            self.make_room(&host.retained(), Release::Everything);
-        }
         true
     }
 
@@ -612,7 +611,7 @@ impl<J: Job> Scheduler<J> {
                 || self
                     .admitted
                     .iter()
-                    .any(|admitted| admitted.job.exclusive() || admitted.retried);
+                    .any(|admitted| admitted.job.exclusive() || admitted.retry.is_some());
             if full {
                 return progressed;
             }
@@ -620,7 +619,7 @@ impl<J: Job> Scheduler<J> {
             let Some(next) = self.queue.next(tier, |queued| {
                 let job = &queued.job;
                 host.ready(working, job, queued.waiting)
-                    && (admitted.is_empty() || !queued.retried)
+                    && (admitted.is_empty() || queued.retry.is_none())
                     && !admitted.iter().any(|admitted| {
                         admitted.job.target() == job.target()
                             || job.photo().is_some() && admitted.job.photo() == job.photo()
@@ -661,6 +660,17 @@ impl<J: Job> Scheduler<J> {
     /// Returns false when admission should stop for this tick.
     fn begin(&mut self, queued: Queued<J>, mut render: Render, host: &mut impl Host<J>) -> bool {
         let priority = queued.job.purpose().priority();
+        let checkpoints = if queued.retry == Some(Retry::OutOfMemory) {
+            if priority.may_evict() {
+                // Peers can leave more stages while the retry waits to run alone.
+                self.working.release_idle_intermediates();
+                let _guard = self.working.guard(render.key).ok();
+                self.make_room(&host.retained(), Release::Everything);
+            }
+            super::driver::Checkpoints::SensorOnly
+        } else {
+            super::driver::Checkpoints::Normal
+        };
         let names: Vec<&str> = match &render.outputs {
             Outputs::Named(names) => names.iter().map(String::as_str).collect(),
             Outputs::DngBase => Vec::new(),
@@ -682,19 +692,25 @@ impl<J: Job> Scheduler<J> {
                 &cancel,
                 &mut render.profile,
                 Some(&progress),
+                checkpoints,
             )
         };
         let started = match started {
             Ok(started) => started,
             Err(error) => {
                 let cause = Retry::for_error(&*error);
-                return !self.retry_or_finish(queued, render.key, error, cause, false, host);
+                return !self.retry_or_finish(queued, error, cause, false, host);
             }
         };
         let mut execution = match started {
             RenderExecutionStart::Ready(execution) => execution,
             RenderExecutionStart::Missing | RenderExecutionStart::NeedsOriginal(_) => {
-                host.finish(&mut self.engine, queued.job, Outcome::NeedsOriginal);
+                host.finish(
+                    &mut self.engine,
+                    &mut self.working,
+                    queued.job,
+                    Outcome::NeedsOriginal,
+                );
                 return true;
             }
             RenderExecutionStart::Superseded => {
@@ -703,10 +719,9 @@ impl<J: Job> Scheduler<J> {
             }
         };
         let retained = host.retained();
-        let speculative = priority == Priority::Speculative;
         let fits = if !self.admitted.is_empty() {
             self.group_fits(&retained, Some(&execution), self.bounds(true))
-        } else if speculative {
+        } else if !priority.may_evict() {
             // A first speculative job runs only when its result fits in free
             // memory, so it never forces an eviction. The target describes
             // the steady state, so its transient peak is not counted against
@@ -758,7 +773,7 @@ impl<J: Job> Scheduler<J> {
         self.admitted.push(Admitted {
             job: queued.job,
             order: queued.order,
-            retried: queued.retried,
+            retry: queued.retry,
             execution,
             profile: render.profile,
             outcome: None,
@@ -953,12 +968,12 @@ impl<J: Job> Scheduler<J> {
         let Admitted {
             job,
             order,
-            retried,
+            retry,
             execution,
             mut profile,
             ..
         } = admitted;
-        let key = execution.key();
+
         // Retire before deciding whether to retry. A failed submission can
         // surface here even when a cancellation ended the graph.
         let cancelled = outcome
@@ -982,8 +997,7 @@ impl<J: Job> Scheduler<J> {
                     cause => cause,
                 };
                 self.retry_or_finish(
-                    Queued::new(job, order, retried),
-                    key,
+                    Queued::new(job, order, retry),
                     error,
                     cause,
                     cancelled,
@@ -992,7 +1006,7 @@ impl<J: Job> Scheduler<J> {
                 return;
             }
         };
-        host.finish(&mut self.engine, job, outcome);
+        host.finish(&mut self.engine, &mut self.working, job, outcome);
     }
 
     fn settle_cancelled(&mut self, queued: Queued<J>, host: &mut impl Host<J>) {
@@ -1000,7 +1014,12 @@ impl<J: Job> Scheduler<J> {
             host.yielded(&queued.job);
             self.queue.put_back(queued);
         } else {
-            host.finish(&mut self.engine, queued.job, Outcome::Cancelled);
+            host.finish(
+                &mut self.engine,
+                &mut self.working,
+                queued.job,
+                Outcome::Cancelled,
+            );
         }
     }
 
@@ -1089,7 +1108,7 @@ impl<J: Job> Scheduler<J> {
         let Admitted {
             job,
             order,
-            retried,
+            retry,
             execution,
             mut profile,
             ..
@@ -1101,7 +1120,7 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         self.memory_changed();
-        Queued::new(job, order, retried)
+        Queued::new(job, order, retry)
     }
 
     fn retire_all(&mut self) {

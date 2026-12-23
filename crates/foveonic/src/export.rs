@@ -495,7 +495,7 @@ impl render::Host<Job> for Host<'_> {
         Start::Render(Box::new(render))
     }
 
-    fn finish(&mut self, engine: &mut Engine, mut job: Job, outcome: Outcome) {
+    fn finish(&mut self, engine: &mut Engine, _: &mut WorkingSet, mut job: Job, outcome: Outcome) {
         let source = job
             .source
             .take()

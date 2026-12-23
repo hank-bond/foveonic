@@ -1428,6 +1428,60 @@ pub(crate) mod tests {
         drop(batch);
         drop(device);
     }
+    #[test]
+    #[ignore = "gpu originals"]
+    fn a_speed_preview_leaves_room_for_quality_export_on_retry() {
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let device = engine.executor(foveonic::priority::Priority::Viewport);
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        let batch = crate::batch::Worker::new(
+            worker.exports(),
+            worker.cache.clone(),
+            eframe::egui::Context::default(),
+        );
+        let mut view = whole_image(&path, 1);
+        view.processing_quality = ProcessingQuality::Speed;
+        view.settings.reconstruction = Some(Default::default());
+        worker.submit(view);
+        let preview = receive(&worker).result.unwrap_rendered();
+        // Leave the preview displayed. The full-quality graph fits once
+        // the scheduler gives up the preview's intermediate results.
+        const CAPACITY: u64 = 2300 << 20;
+        device.limit_gpu_capacity(Some(CAPACITY));
+        let destination = tempfile::tempdir().unwrap();
+        let progress = export_jpeg(&batch, &path, destination.path());
+        device.limit_gpu_capacity(None);
+        assert_eq!(progress.errors, Vec::<String>::new());
+        assert_eq!(progress.completed, 1);
+        drop(preview);
+        drop(batch);
+        drop(device);
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn entering_framing_retries_the_display_texture_without_rendering_again() {
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let device = engine.executor(foveonic::priority::Priority::Viewport);
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        let mut view = whole_image(&path, 1);
+        worker.submit(view.clone());
+        let preview = receive(&worker).result.unwrap_rendered();
+        device.wait_for_submitted_work().unwrap();
+        device.limit_gpu_capacity(Some(device.counted_gpu_bytes()));
+        view.id = RequestId(2);
+        view.framing_preview = true;
+        worker.submit(view);
+        let framed = receive(&worker);
+        device.limit_gpu_capacity(None);
+        framed.result.unwrap_rendered();
+        assert_eq!(last_recipe_dispatches(&worker), 0);
+        drop(preview);
+        drop(device);
+    }
+
     /// Ask the render thread for a trim and wait until it has run one. A
     /// failure is a hang, never a missed time limit.
     fn trimmed(worker: &super::Worker) {

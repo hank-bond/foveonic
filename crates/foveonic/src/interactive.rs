@@ -1062,6 +1062,13 @@ impl Cache {
             }
         }
     }
+    /// Discard idle results after a device refusal. Reduced photos need
+    /// their sensor data to render without reopening the source.
+    pub(crate) fn release_intermediates(&mut self) {
+        self.produced.clear();
+        self.release_unproduced();
+        self.prune_identities();
+    }
     fn optional(&self) -> impl Iterator<Item = (usize, &Entry)> {
         self.entries.iter().enumerate().filter(|(_, entry)| {
             let generation = entry.version.generation;

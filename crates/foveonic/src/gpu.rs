@@ -766,7 +766,7 @@ impl Gpu {
 
     /// The tier of this executor's work. Admission, waits and motion holds
     /// all use this one.
-    fn tier(&self) -> crate::priority::Priority {
+    pub(crate) fn tier(&self) -> crate::priority::Priority {
         tier(&self.tier)
     }
 

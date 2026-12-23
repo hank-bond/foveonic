@@ -105,6 +105,11 @@ impl Motion {
 }
 
 impl Priority {
+    /// Run-ahead work uses only free capacity, even after an allocation fails.
+    pub(crate) fn may_evict(self) -> bool {
+        self != Self::Speculative
+    }
+
     fn index(self) -> usize {
         self as usize
     }

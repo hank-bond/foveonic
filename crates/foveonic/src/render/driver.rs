@@ -64,8 +64,15 @@ impl Engine {
             settings.validate_values()?;
             return Ok(Vec::new());
         }
-        let mut render =
-            RecipeExecution::begin(self, source, settings, recipe, profile, execution)?;
+        let mut render = RecipeExecution::begin(
+            self,
+            source,
+            settings,
+            recipe,
+            profile,
+            execution,
+            Checkpoints::Normal,
+        )?;
         let _scope = render.scope(execution.cache.as_deref(), "graph.execute");
         let progress = execution.progress;
         let outcome = render.run_alone(self, progress, |render| {
@@ -255,6 +262,11 @@ pub(super) struct RecipeExecution {
     _reuse: crate::gpu::ReuseScope,
 }
 
+pub(super) enum Checkpoints {
+    Normal,
+    SensorOnly,
+}
+
 impl RecipeExecution {
     fn begin(
         engine: &Engine,
@@ -263,6 +275,7 @@ impl RecipeExecution {
         recipe: Recipe<'_>,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
+        checkpoints: Checkpoints,
     ) -> Result<Self> {
         let reuse = engine.gpu.reuse_scope();
         let mut own_work = engine.gpu.own_work();
@@ -278,6 +291,11 @@ impl RecipeExecution {
                 profile,
                 execution,
             )?;
+            let graph = &prepared.built.graph;
+            profile.measure("plan interactive checkpoints", || match checkpoints {
+                Checkpoints::Normal => execution.plan(graph, &plan.roots),
+                Checkpoints::SensorOnly => execution.plan_sensor_data(graph, &plan.roots),
+            })?;
             let traversal = engine
                 .start_graph(
                     source.context(),
@@ -571,6 +589,7 @@ impl Engine {
             cancel,
             profile,
             progress,
+            Checkpoints::Normal,
         )
     }
 
@@ -584,6 +603,7 @@ impl Engine {
         cancel: &dyn Fn() -> bool,
         profile: &mut Profile,
         progress: Option<&dyn Fn(RenderProgress)>,
+        checkpoints: Checkpoints,
     ) -> Result<RenderExecutionStart> {
         if !working.contains(key) {
             return Ok(RenderExecutionStart::Missing);
@@ -599,8 +619,16 @@ impl Engine {
             cache_started = true;
             let source = session.source;
             let mut execution = session.execution(cancel, progress);
-            RecipeExecution::begin(self, source, settings, recipe, profile, &mut execution)
-                .map(Some)
+            RecipeExecution::begin(
+                self,
+                source,
+                settings,
+                recipe,
+                profile,
+                &mut execution,
+                checkpoints,
+            )
+            .map(Some)
         })();
         let failed = match begun {
             Ok(Some(recipe)) => {
@@ -733,10 +761,6 @@ impl RenderExecution {
 
     pub(super) fn future_bytes(&self) -> Option<u64> {
         self.recipe.future_bytes()
-    }
-
-    pub(super) fn key(&self) -> PhotoKey {
-        self.key
     }
 
     /// The graph's identity while tracing or profiling, which its GPU memory log line carries.

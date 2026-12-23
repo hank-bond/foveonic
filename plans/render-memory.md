@@ -4,6 +4,8 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
+**Recovery, 2026-12-23.** The [GPU allocation recovery](#gpu-allocation-recovery) passed the simulated limits. Confirm it on physical 4 GiB hardware.
+
 **Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. The [filter and table migration](#filters-tables-and-resize) covers all the generic estimates seen in the mixed edit replay. The [remaining static declarations](#repair-monochrome-tone-and-reconstruction) bring coverage to 110 of 111 processing variants. [ColorField sizing](#colorfield-sizing-study) remains open. The [sequential execution tick](#sequential-execution-tick) showed why width matters. The [cheaper admission tick](#cheaper-admission-tick) compares ways to avoid repeated graph preparation. The [scheduling comparison](#can-we-simplify-how-many-photos-run-together) covers how many graphs advance and how much GPU work stays queued. Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
@@ -25,6 +27,26 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 | Does retaining more or running wider win? | [Matched sequences](#how-far-can-we-get-without-memory-learning) show where the first change and subsequent adjustments trade places. | A fixed preference can win on total time and lose most individual edits. |
 
 **Comparisons.** Check each migration against the preceding tranche and main. Keep the same requests, renderer settings, and display workload within each pair.
+
+## GPU allocation recovery
+
+[Issue 7](https://github.com/hank-bond/foveonic/issues/7) reported a failed export after editing. Replay a whole native Speed preview, a Quality JPEG export and two further exposure edits with the reported controls on three other Merrill originals. On Linux, a diagnostic Vulkan build refused allocations when the next request plus measured local heap usage reached a chosen ceiling. This differs from changing the app target and from testing the reporter’s physical card.
+
+At 2,410 MiB the old path failed all six exports across a 3090 and a 3050. In one replay removing spares left the same 2,088 MiB of live allocations. The scheduler guarded the whole working photo across cleanup, including stages the export could not reuse. Releasing optional stages and restart inputs left 472 MiB including the delivered preview and sensor data. Clearing old stages alone still failed at 2,200 MiB on the 3050. Skipping new saves alone left the old results in memory. Doing both on the retry let all six exports match the decoded pixels of fresh exports at both limits.
+
+The next bottleneck was a 113 MiB display texture after the graph had finished. The same refusal occurred during editing without export. Retry delivery from the completed image and keep normal retention on the next independent request. See the [recovery requirements](../docs/specs/render-scheduling.md#gpu-out-of-memory).
+
+**Integrated checks.** The working set releases idle stages just before a non-speculative retry runs alone. This covers stages left by peers that finish while the job waits. A refused display texture retries from the delivered pixels, including when only framing changes. Ordinary submission failures keep their existing recovery.
+
+On both Linux GPUs, 19 cases each covered fresh export, preview followed by export, resolution and exposure changes before export, and editing without export. Limits ranged from 2,200 to 4,096 MiB. All 38 completed with 32 allocation refusals across them. Every JPEG matched the decoded pixels of its earlier fresh control. After two further edits the final frames matched the higher-budget controls. The diagnostic readback ran after delivery with the simulated limit lifted. A physical 4 GiB device and the original file from the report remain unverified. Reduced-photo preparation before scheduling and GPU encoding or readback after graph completion are separate possible refusal sites.
+
+**Validation.** Each Linux card passed 44 focused GPU checks. All 63 macOS change-gate jobs passed. A separate Metal run passed 44 scheduler and working-set checks including submission failure recovery. That run excluded the deliberate driver watchdog stall.
+
+**Speculative work.** The first recovery pass allowed background completion after zoom to evict active edit inputs. Refusing either a graph allocation or a display texture reduced the active photo’s checkpoints from 14.6 to 3.3 MiB in the Metal tests. The same priority rule now governs eviction during admission and both retries. Speculative work may retry with fewer new checkpoints but cannot discard existing edit inputs. After this refinement all 46 focused Metal tests passed, including both regressions, along with four Linux GUI worker checks for export, framing and background completion.
+
+**Follow-up.** For physical confirmation, keep a native Speed preview visible while exporting a Quality JPEG and make two more exposure changes. Include a framing change. If a foreground request interrupts a failed export, trace whether the scheduler handles its error as a yield and loses the retry reason. Review identified that ordering in the existing code, but the replays did not reproduce it.
+
+Against main on M1 Pro, six trials per build left single-photo warm edits at 16.7 ms for both Speed and Quality. Eight-photo warm edits under memory pressure measured 41.8 vs 49.7 ms, below the suite’s 20 ms difference threshold. Track this on the next comparison. Peak memory for the three workflows changed by −42, +48 and −16 MiB respectively. The suite classified all three comparisons within noise.
 
 ## What to carry forward from the individual trials
 

@@ -130,7 +130,7 @@ impl Host<TestJob> for RecordingHost {
     fn yielded(&mut self, job: &TestJob) {
         self.yielded.push(job.target);
     }
-    fn finish(&mut self, engine: &mut Engine, job: TestJob, outcome: Outcome) {
+    fn finish(&mut self, engine: &mut Engine, _: &mut WorkingSet, job: TestJob, outcome: Outcome) {
         self.unfinished_at_delivery
             .push(engine.gpu.unfinished_submissions());
         match (outcome, &mut self.failed) {
@@ -1068,6 +1068,37 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
     );
 }
 
+#[test]
+#[ignore = "gpu originals"]
+fn memory_retry_keeps_only_sensor_data_for_the_failed_photo() {
+    let mut scheduler = scheduler();
+    protect(&mut scheduler, &[1]);
+    let (initial, changed) = noise_edits();
+    render(&mut scheduler, 1, &initial);
+    render(&mut scheduler, 1, &changed);
+    let checkpoints = |s: &Scheduler<TestJob>| s.working.native(1).unwrap().checkpoints().entries;
+    assert!(checkpoints(&scheduler)
+        .iter()
+        .any(|entry| entry.restart && !entry.sensor_data));
+    fail_allocations(&mut scheduler, 1);
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("short", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.starts.len(), 2);
+    assert_eq!(host.rendered, ["short"]);
+    let kept = checkpoints(&scheduler);
+    assert!(!kept.is_empty());
+    assert!(kept.iter().all(|entry| entry.sensor_data));
+
+    host.exposure = 0.5;
+    scheduler.submit(job("next", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["short", "next"]);
+    assert!(checkpoints(&scheduler)
+        .iter()
+        .any(|entry| !entry.sensor_data));
+}
+
 /// A job that runs out of GPU memory retries alone after every cache the
 /// running jobs do not hold is released, editing photos' optional stages
 /// included: the device is short, and the target does not describe it.
@@ -1093,6 +1124,45 @@ fn running_out_of_gpu_memory_releases_editing_photos_optional_stages() {
         0,
         "the retry kept another editing photo's optional stage"
     );
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn speculative_render_retry_preserves_the_active_edit() {
+    let mut scheduler = scheduler();
+    protect(&mut scheduler, &[2]);
+    let (initial, changed) = noise_edits();
+    render(&mut scheduler, 2, &initial);
+    render(&mut scheduler, 2, &changed);
+    let before = photo_bytes(&scheduler.working, 2);
+    let mut host = RecordingHost::default();
+    fail_allocations(&mut scheduler, 1);
+    scheduler.submit(TestJob {
+        purpose: Purpose::Speculative,
+        ..job("whole", 1, false)
+    });
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.starts.len(), 2);
+    assert_eq!(host.rendered, ["whole"]);
+    assert_eq!(photo_bytes(&scheduler.working, 2), before);
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn speculative_texture_retry_preserves_the_active_edit() {
+    let mut scheduler = scheduler();
+    protect(&mut scheduler, &[2]);
+    let (image, _) = render(&mut scheduler, 2, &settings());
+    let before = photo_bytes(&scheduler.working, 2);
+    fail_allocations(&mut scheduler, 1);
+    let (engine, working) = scheduler.engine_and_working();
+    engine.gpu.set_tier(Priority::Speculative);
+    working
+        .retry_delivery(engine, || {
+            engine.display_texture(&image, None, &mut Profile::default())
+        })
+        .unwrap();
+    assert_eq!(photo_bytes(working, 2), before);
 }
 
 /// A Speculative job runs only when its result fits free memory. One that
