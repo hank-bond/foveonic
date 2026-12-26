@@ -43,6 +43,41 @@ impl Content {
     }
 }
 
+/// Where one lower Merrill layer sits relative to the top layer, in native pixels.
+pub struct LayerOffset {
+    /// Displacement along x and y at the photograph's center.
+    pub center: [f64; 2],
+    /// Added outward displacement at each tenth of the distance to a corner.
+    pub outward: [f64; 10],
+    /// Fraction of that distance the photograph's detail covers.
+    pub reach: f64,
+}
+
+/// Measures the bottom and middle layers of a Merrill original. None for a
+/// layer that shares too little detail with the top one or a reduced original.
+pub fn layer_offsets(
+    source: &crate::source::Source,
+) -> crate::source::Result<[Option<LayerOffset>; 2]> {
+    use crate::nodes::sensor::layer_offsets;
+    if source.metadata.record.family != ProcessingFamily::Merrill {
+        return Err("layer offsets are available only for Merrill cameras".into());
+    }
+    if !layer_offsets::supported(&source.metadata) {
+        return Ok([None, None]);
+    }
+    let offsets = layer_offsets::measure(source)?;
+    Ok(offsets.0.map(|curve| {
+        curve.is_measured().then(|| LayerOffset {
+            center: curve.center,
+            outward: std::array::from_fn(|tenth| {
+                let radius = (tenth + 1) as f64 / 10.;
+                curve.at([radius, 0.])[0] - curve.center[0]
+            }),
+            reach: curve.reach,
+        })
+    }))
+}
+
 /// Named outputs available for the selected recipe, independent of transient graph indexes.
 pub fn output_names(
     settings: &Settings,
@@ -231,6 +266,8 @@ pub fn image_outputs(
                 | "despeckle.layers"
                 | "highlight.layers"
                 | "banding.layers"
+                | "aligned.layers"
+                | "defringe.layers"
                 | "noise.layers"
                 | "column.layers"
                 | "red-detail.layers"
@@ -475,6 +512,67 @@ mod tests {
             .iter()
             .filter(|o| o.name.starts_with("mono."))
             .all(|o| o.channels == super::Channels::Scalar));
+    }
+
+    #[test]
+    fn aligned_layers_are_offered_and_compared_only_while_alignment_is_selected() {
+        use crate::render::{MerrillBandingMethod, Rendering};
+        let family = ProcessingFamily::Merrill;
+        let mut settings = crate::render::Settings::new("Sunlight", "Standard");
+        settings.reconstruction = Some(Default::default());
+        for (rendering, banding, input) in [
+            (
+                Rendering::Color,
+                MerrillBandingMethod::Reference,
+                "banding.layers",
+            ),
+            (
+                Rendering::Monochrome,
+                MerrillBandingMethod::Reference,
+                "banding.layers",
+            ),
+            (
+                Rendering::Monochrome,
+                MerrillBandingMethod::Directional,
+                "column.layers",
+            ),
+        ] {
+            settings.rendering = rendering;
+            settings.merrill_banding.method = banding;
+            settings.merrill_align_layers = false;
+            let compared = |settings: &crate::render::Settings, name| {
+                super::comparison_input(settings, family, name, None)
+            };
+            let before = compared(&settings, "noise.layers");
+            assert!(!super::output_names(&settings, family, None).contains(&"aligned.layers"));
+            settings.merrill_align_layers = true;
+            let names = super::output_names(&settings, family, None);
+            let position = |name| names.iter().position(|n| *n == name).unwrap();
+            assert!(position(input) < position("aligned.layers"));
+            assert_eq!(compared(&settings, "aligned.layers"), Some(input));
+            if rendering == Rendering::Color {
+                assert_eq!(before, Some(input));
+                assert_eq!(compared(&settings, "noise.layers"), Some("aligned.layers"));
+            }
+            settings.merrill_defringe = true;
+            let names = super::output_names(&settings, family, None);
+            assert!(names.contains(&"defringe.layers"));
+            assert!(super::image_outputs(&settings, family, None)
+                .iter()
+                .filter(|output| output.name == "defringe.layers")
+                .all(|output| output.channels == super::Channels::Layers));
+            assert_eq!(
+                compared(&settings, "defringe.layers"),
+                Some("aligned.layers")
+            );
+            if rendering == Rendering::Color {
+                assert_eq!(compared(&settings, "noise.layers"), Some("defringe.layers"));
+            }
+            settings.merrill_align_layers = false;
+            let names = super::output_names(&settings, family, None);
+            assert!(!names.contains(&"defringe.layers"));
+            settings.merrill_defringe = false;
+        }
     }
 
     #[test]

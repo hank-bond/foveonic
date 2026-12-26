@@ -109,6 +109,8 @@ pub mod field {
     pub const REPAIR: Field<Option<RepairThreshold>> = Field::new("/repair");
     pub const ROW_CORRECTION: Field<bool> = Field::new("/row_correction");
     pub const BANDING_ENABLED: Field<bool> = Field::new("/merrill_banding/enabled");
+    pub const ALIGN_LAYERS: Field<bool> = Field::new("/merrill_align_layers");
+    pub const DEFRINGE: Field<bool> = Field::new("/merrill_defringe");
 }
 /// Each descriptor changes one authored property. Transient render policy stays on its owner.
 pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {

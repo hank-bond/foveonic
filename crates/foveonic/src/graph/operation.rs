@@ -30,6 +30,8 @@ pub enum Operation {
     BoxContrast(crate::nodes::finish::box_contrast::Prepared),
     ColumnGain(crate::nodes::sensor::column_gain::Prepared),
     CalibratedDefects(crate::nodes::sensor::calibrated_defects::Prepared),
+    AlignLayers(crate::nodes::sensor::layer_alignment::Prepared),
+    Defringe(crate::nodes::sensor::defringe::Prepared),
     Multiscale(std::sync::Arc<crate::nodes::sensor::multiscale::Prepared>),
     ShieldNoise(std::sync::Arc<crate::nodes::sensor::shield_noise::Prepared>),
     RowGuard(std::sync::Arc<crate::nodes::sensor::row_guard::Prepared>),
@@ -155,6 +157,8 @@ impl Operation {
             Self::GeneralBlueRepair(p) => p.is_identity(),
             Self::LumaClusters(p) => p.is_identity(),
             Self::CalibratedDefects(p) => p.is_identity(),
+            Self::AlignLayers(p) => p.is_identity(),
+            Self::Defringe(p) => p.is_identity(),
             Self::SignedRepair(p) => p.is_identity(),
             Self::SignedDespeckle(p) => p.is_identity(),
             Self::ChromaClusters(p) => p.is_identity(),
@@ -261,6 +265,8 @@ impl Operation {
             | Self::BoxContrast(_)
             | Self::ColumnGain(_)
             | Self::CalibratedDefects(_)
+            | Self::AlignLayers(_)
+            | Self::Defringe(_)
             | Self::Multiscale(_)
             | Self::ShieldNoise(_)
             | Self::RowGuard(_)

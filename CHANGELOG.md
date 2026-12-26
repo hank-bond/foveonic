@@ -11,6 +11,9 @@ kind: reference
 
 - Quattro: Noise and Detail have switches that turn off noise cleanup and Smooth/Crisp in color and monochrome.
 - Merrill: Open photographs from the original SIGMA SD1. They use the same processing as the SD1 Merrill. The SD1 has no FCBlue color mode.
+- Merrill: Detail has an Align layers option, off by default. It measures in each photo how far the middle and bottom sensor layers sit from the top layer and moves them back, which reduces color fringes toward the corners.
+- Merrill: Detail has a Defringe option, off by default. After Align layers it matches the layers' local position and sharpness, which reduces the remaining fringes at edges.
+- Command line: `--align-layers` and `--defringe` select these options, and `foveonic layer-offsets` prints the measured offsets.
 
 ### Behavior changes
 

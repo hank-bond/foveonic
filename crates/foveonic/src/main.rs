@@ -14,8 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: foveonic inspect INPUT.x3f
+       foveonic layer-offsets INPUT.x3f...
        foveonic convert INPUT_OR_DIR... [--recipe RECIPE] [--output DIR] [OPTIONS]
        foveonic render INPUT.x3f OUTPUT.{tiff,jpg,png,jxl,dng} [--recipe RECIPE] [OPTIONS]
+
+layer-offsets prints how far the lower layers of each Merrill photo sit from the
+top layer, which is what --align-layers corrects.
 
 convert writes each photo beside its original, or into --output DIR, under the
 input's stem with the chosen format's extension (TIFF by default). A name already
@@ -326,6 +330,32 @@ fn session_engine(profiling: Mode) -> Result<Engine> {
     Ok(engine)
 }
 
+/// Prints the offsets that Align layers would use, from the center to the corners.
+fn write_layer_offsets(output: &mut impl Write, path: &Path, source: &Source) -> Result<()> {
+    writeln!(output, "{}", path.display())?;
+    let layers = foveonic::inspection::layer_offsets(source)?;
+    for (name, layer) in ["bottom", "middle"].into_iter().zip(layers) {
+        let Some(layer) = layer else {
+            writeln!(
+                output,
+                "  {name}: not measured, too little shared detail or a reduced original"
+            )?;
+            continue;
+        };
+        write!(output, "  {name}: outward pixels at 10% to 100%")?;
+        for outward in layer.outward {
+            write!(output, " {outward:+.3}")?;
+        }
+        let [x, y] = layer.center;
+        writeln!(
+            output,
+            "  center x {x:+.3} y {y:+.3}  measured to {:.0}%",
+            layer.reach * 100.
+        )?;
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|a| a == "--help") {
@@ -343,6 +373,17 @@ fn run() -> Result<()> {
         let mut output = std::io::stdout().lock();
         serde_json::to_writer_pretty(&mut output, source.metadata.as_ref())?;
         writeln!(output)?;
+        return Ok(());
+    }
+    if command == "layer-offsets" {
+        if args.len() == 0 {
+            return Err(USAGE.into());
+        }
+        let mut output = std::io::stdout().lock();
+        for path in args {
+            let path = Path::new(&path);
+            write_layer_offsets(&mut output, path, &open_source(path)?)?;
+        }
         return Ok(());
     }
     let (options, control_args) = parse_export_options(args)?;

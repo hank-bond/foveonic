@@ -192,8 +192,14 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
 #[test]
 #[ignore = "gpu originals"]
 fn high_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit() {
-    assert_patches_match("blue-parking-sign.x3f", &[0, 90], &edits());
-    assert_patches_match("blue-parking-sign.x3f", &[180, 270], &edits()[..1]);
+    let mut edits = edits();
+    // Only full-size originals have layer offsets to measure.
+    let mut aligned = edits[0].1.clone();
+    aligned.merrill_align_layers = true;
+    aligned.merrill_defringe = true;
+    edits.push(("aligned layers", aligned));
+    assert_patches_match("blue-parking-sign.x3f", &[0, 90], &edits);
+    assert_patches_match("blue-parking-sign.x3f", &[180, 270], &edits[..1]);
 }
 
 #[test]

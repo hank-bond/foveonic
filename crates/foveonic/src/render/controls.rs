@@ -61,7 +61,7 @@ pub struct Flag {
     pub help: &'static str,
     pub form: Form,
     /// Entries the flag also gives, as JSON: choosing a monochrome mix
-    /// selects monochrome.
+    /// selects monochrome. `--no-flag` leaves them out.
     pub also: &'static [(&'static str, &'static str)],
 }
 
@@ -374,6 +374,11 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("fine-size", "Fine boundary size")]),
     control("/reconstruction/texture/coarse_size", "coarse size", &offered([Merrill], BOUNDARY))
         .flags(&[flag("coarse-size", "Coarse boundary size")]),
+    control("/merrill_align_layers", "layer alignment", &offered([Merrill], Value::Switch))
+        .flags(&[flag("align-layers", "Move the lower Merrill layers onto the top layer by offsets measured in each photo")]),
+    control("/merrill_defringe", "defringing", &offered([Merrill], Value::Switch))
+        .flags(&[flag("defringe", "Also match the Merrill layers' local position and sharpness. Selects --align-layers")
+            .also(&[("/merrill_align_layers", "true")])]),
     control("/merrill_noise_method", "noise method", &offered([Merrill], Value::Choice(&[
         ("reference", "reference"),
         ("rows", "multiscale_rows"),
@@ -761,8 +766,11 @@ impl Use {
             }
             Form::Value => vec![(id, parse(self.control.widest(), self.negated, text, flag)?)],
         };
-        for (other, value) in self.flag.also {
-            entries.push((other, serde_json::from_str(value)?));
+        // Turning a switch off leaves what turning it on selects.
+        if !self.negated {
+            for (other, value) in self.flag.also {
+                entries.push((other, serde_json::from_str(value)?));
+            }
         }
         for (id, value) in &entries {
             check_somewhere(id, value).map_err(|error| format!("--{flag} {error}"))?;

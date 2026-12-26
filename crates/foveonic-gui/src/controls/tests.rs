@@ -3812,6 +3812,64 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
 }
 
 #[test]
+fn layer_checkboxes_set_only_their_own_switch_in_color_and_monochrome() {
+    let align: fn(&mut Settings) -> &mut bool = |settings| &mut settings.merrill_align_layers;
+    let defringe: fn(&mut Settings) -> &mut bool = |settings| &mut settings.merrill_defringe;
+    for (label, aligned, switch, changes) in [
+        ("Align layers", false, align, true),
+        ("Defringe", true, defringe, true),
+        ("Defringe", false, defringe, false),
+    ] {
+        assert!(help::editing(label).is_some());
+        for rendering in [Rendering::Color, Rendering::Monochrome] {
+            let ctx = egui::Context::default();
+            let mut settings = Settings {
+                rendering,
+                merrill_align_layers: aligned,
+                reconstruction: Some(Default::default()),
+                ..Settings::new("Sunlight", "Standard")
+            };
+            let before = settings.clone();
+            {
+                let mut frame = |time, events| {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(600., 3000.),
+                            )),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                processing(ui, &mut settings, None);
+                            });
+                        },
+                    )
+                    .discard_textures()
+                };
+                frame(0., vec![]);
+                let output = frame(0.1, vec![]);
+                let point = text_centers(&output, label)[0];
+                frame(
+                    1.,
+                    vec![
+                        egui::Event::PointerMoved(point),
+                        pointer_button(point, true),
+                    ],
+                );
+                frame(1.2, vec![pointer_button(point, false)]);
+            }
+            assert_eq!(*switch(&mut settings), changes, "{label} {rendering:?}");
+            *switch(&mut settings) = false;
+            assert_eq!(settings, before, "{label} {rendering:?}");
+        }
+    }
+}
+
+#[test]
 fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
     use foveonic::source::{Matrix, MatrixEncoding, PropertyList};
     let mut metadata = family_metadata("SIGMA sd Quattro");

@@ -10,10 +10,16 @@ use crate::{
         Graph,
     },
     interactive::Execution,
-    nodes::sensor::{banding, calibrated_defects, calibration, despeckle, highlight},
+    nodes::sensor::{
+        banding, calibrated_defects, calibration, defringe, despeckle, highlight, layer_alignment,
+        layer_differences, layer_offsets,
+    },
     profile::Profile,
     recipe::Key,
-    render::{HighlightMode, Keep, MerrillNoiseMethod, ProcessingQuality, Settings},
+    render::{
+        source_preparation::StatisticKind, HighlightMode, Keep, MerrillNoiseMethod,
+        ProcessingQuality, Settings,
+    },
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -418,6 +424,83 @@ pub(super) fn prepare_working(
     Ok((couplings, rows, speckles))
 }
 
+/// Alignment and the correction of what it leaves.
+pub(super) struct Alignment {
+    layers: layer_alignment::Prepared,
+    defringe: Option<defringe::Prepared>,
+}
+impl Alignment {
+    pub fn append(
+        self,
+        graph: &mut Graph,
+        input: OutputId<CalibratedLayers>,
+    ) -> Result<OutputId<CalibratedLayers>> {
+        let aligned = graph.connect(self.layers, "", |p| Ok([p.layers.input().bind(input)]))?;
+        let output = aligned.id(aligned.ports.layers.output())?;
+        let Some(defringe) = self.defringe else {
+            return Ok(output);
+        };
+        let defringed = graph.connect(defringe, "", |p| Ok([p.layers.input().bind(output)]))?;
+        defringed.id(defringed.ports.layers.output())
+    }
+}
+
+/// Prepares layer alignment while it is selected. The photograph's offsets and
+/// remaining differences are measured once and kept with its other statistics.
+/// Reduced originals and photographs without enough shared detail get zeros,
+/// which both nodes declare as returning their input.
+pub(super) fn prepare_alignment(
+    engine: &crate::render::Engine,
+    source: super::super::RecipeInput<'_>,
+    settings: &Settings,
+    image_frame: [u32; 4],
+    grid: Option<crate::render::WorkingGrid>,
+    profile: &mut Profile,
+) -> Result<Option<Alignment>> {
+    if !settings.layer_alignment_selected() {
+        return Ok(None);
+    }
+    let metadata = source.metadata();
+    let offsets = if layer_offsets::supported(metadata) {
+        let values: layer_offsets::Values = profile.measure("measure layer offsets", || {
+            engine.source_statistic(
+                source,
+                StatisticKind::LayerOffsets,
+                layer_offsets::key(metadata),
+                |original| Ok(bytemuck::cast(layer_offsets::measure(original)?)),
+            )
+        })?;
+        bytemuck::cast(values)
+    } else {
+        layer_offsets::Offsets::default()
+    };
+    let extent = metadata.record.extent;
+    let layers =
+        layer_alignment::Prepared::new(extent.stored, image_frame, extent.window, offsets)?;
+    let defringe = if settings.defringe_selected() {
+        let map = if offsets.is_unmeasured() {
+            layer_differences::UNMEASURED
+        } else {
+            profile.measure("measure layer differences", || {
+                engine.source_statistic(
+                    source,
+                    StatisticKind::LayerDifferences,
+                    layer_differences::key(metadata),
+                    |original| layer_differences::measure(original, &offsets),
+                )
+            })?
+        };
+        let prepared = defringe::Prepared::new(extent.stored, image_frame, &map)?;
+        Some(prepared.on_grid(grid))
+    } else {
+        None
+    };
+    Ok(Some(Alignment {
+        layers: layers.on_grid(grid),
+        defringe,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +528,70 @@ mod tests {
             panic!("expected inspection to fail with {message}");
         };
         assert!(error.to_string().contains(message), "{error}");
+    }
+
+    /// Interpolation needs repaired samples, and color and the monochrome mix
+    /// need aligned ones.
+    #[test]
+    #[ignore = "gpu originals"]
+    fn layers_are_aligned_between_row_correction_and_mixing_only_while_selected() {
+        const STAGES: [&str; 5] = [
+            "banding.layers",
+            "aligned.layers",
+            "defringe.layers",
+            "color.rgb",
+            "mono.mix",
+        ];
+        let engine = Engine::test_executor();
+        let stages = |photo: &str, rendering, align, defringe| {
+            let source = Source::open(crate::test_originals().join(photo)).unwrap();
+            let mut settings = Settings::new("Sunlight", "Standard");
+            settings.rendering = rendering;
+            settings.reconstruction = Some(Default::default());
+            settings.merrill_banding.enabled = true;
+            settings.merrill_align_layers = align;
+            settings.merrill_defringe = defringe;
+            let (prepared, _) = engine
+                .prepare_recipe(
+                    RecipeInput::Original(&source),
+                    &settings,
+                    Recipe::Photographic(&["final"]),
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let graph = prepared.built.graph;
+            let names = graph
+                .nodes
+                .iter()
+                .filter(|node| !node.operation.passes_through())
+                .flat_map(|node| node.outputs.iter().map(|&id| graph.outputs[id].name));
+            names
+                .filter(|name| STAGES.contains(name))
+                .collect::<Vec<_>>()
+        };
+        use crate::render::Rendering;
+        for (rendering, mixed) in [
+            (Rendering::Color, "color.rgb"),
+            (Rendering::Monochrome, "mono.mix"),
+        ] {
+            let full =
+                |align, defringe| stages("blue-parking-sign.x3f", rendering, align, defringe);
+            assert_eq!(full(false, true), ["banding.layers", mixed]);
+            assert_eq!(
+                full(true, false),
+                ["banding.layers", "aligned.layers", mixed]
+            );
+            assert_eq!(
+                full(true, true),
+                ["banding.layers", "aligned.layers", "defringe.layers", mixed]
+            );
+            // Reduced originals are not measured, so both steps return their input.
+            assert_eq!(
+                stages("dp3-merrill-medium.x3f", rendering, true, true),
+                ["banding.layers", mixed]
+            );
+        }
     }
 
     // Invalid controls expose eager preparation inside the builder. The public

@@ -189,6 +189,14 @@ impl Settings {
             "merrill-noise-method"
         );
         changed!(
+            self.merrill_align_layers != next.merrill_align_layers,
+            "merrill-align-layers"
+        );
+        changed!(
+            self.merrill_defringe != next.merrill_defringe,
+            "merrill-defringe"
+        );
+        changed!(
             self.merrill_banding != next.merrill_banding,
             "merrill-banding"
         );

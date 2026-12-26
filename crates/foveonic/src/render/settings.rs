@@ -136,6 +136,12 @@ pub struct Settings {
     pub row_correction: bool,
     /// Merrill color noise method, retained while Noise is disabled.
     pub merrill_noise_method: MerrillNoiseMethod,
+    /// Move the lower Merrill layers onto the top layer by the offsets measured
+    /// in each photograph. It belongs to Detail and is retained while Detail is off.
+    pub merrill_align_layers: bool,
+    /// Match the layers' local position and sharpness after alignment, which
+    /// reduces the color fringes that alignment leaves. Retained while alignment is off.
+    pub merrill_defringe: bool,
     /// Optional directional cleanup, retaining settings while inactive.
     pub merrill_banding: MerrillBandingControls,
     /// Optional color noise and detail settings. None means off for Classic,
@@ -231,6 +237,8 @@ impl Default for Settings {
             color_field: ColorFieldControls::default(),
             row_correction: true,
             merrill_noise_method: MerrillNoiseMethod::Reference,
+            merrill_align_layers: false,
+            merrill_defringe: false,
             merrill_banding: MerrillBandingControls::default(),
             reconstruction: None,
             sharpen_amount: None,
@@ -476,6 +484,21 @@ impl Settings {
     /// Native layer filtering follows the selected recipe's Noise bypass.
     pub(crate) fn multiscale_noise_selected(&self) -> bool {
         self.merrill_noise_method != MerrillNoiseMethod::Reference && self.merrill_noise_active()
+    }
+
+    /// Alignment follows the Detail switch of the selected rendering.
+    pub(crate) fn layer_alignment_selected(&self) -> bool {
+        let detail = if self.is_monochrome() {
+            self.monochrome.detail_enabled
+        } else {
+            self.reconstruction.is_none_or(|c| c.detail_enabled)
+        };
+        self.merrill_align_layers && self.parameters.processing_sections.detail && detail
+    }
+
+    /// The differences are measured on aligned layers, so alignment comes first.
+    pub(crate) fn defringe_selected(&self) -> bool {
+        self.merrill_defringe && self.layer_alignment_selected()
     }
 
     /// Directional cleanup is independent of the selected native denoiser.

@@ -1,4 +1,4 @@
-//! Retains the two source-derived calibration statistics without owning sensor samples.
+//! Retains source-derived calibration statistics and layer measurements without owning sensor samples.
 
 use super::{recipes::RecipeInput, Engine};
 use crate::platform::sync::Mutex;
@@ -14,13 +14,15 @@ const CAPACITY: usize = 32;
 pub(crate) enum StatisticKind {
     Neutral,
     ChannelMean,
+    LayerOffsets,
+    LayerDifferences,
 }
 
 pub(crate) struct CalibrationEstimate {
     origin: SourceOrigin,
     kind: StatisticKind,
     descriptor: Key,
-    values: [f64; 3],
+    values: Box<[f64]>,
 }
 impl CalibrationEstimate {
     fn matches(&self, origin: &SourceOrigin, kind: StatisticKind, descriptor: &Key) -> bool {
@@ -29,7 +31,9 @@ impl CalibrationEstimate {
     fn account(record: &Arc<Self>, retained: &mut RetainedBytes) {
         if retained.owner(
             record.clone(),
-            std::mem::size_of::<Self>() + record.origin.allocated_bytes(),
+            std::mem::size_of::<Self>()
+                + record.origin.allocated_bytes()
+                + std::mem::size_of_val(&*record.values),
         ) {
             record.descriptor.account(retained);
         }
@@ -91,18 +95,22 @@ impl Engine {
         }
         true
     }
-    pub(super) fn source_statistic(
+    pub(super) fn source_statistic<const N: usize>(
         &self,
         input: RecipeInput<'_>,
         kind: StatisticKind,
         descriptor: Key,
-        calculate: impl FnOnce(&Source) -> Result<[f64; 3]>,
-    ) -> Result<[f64; 3]> {
+        calculate: impl FnOnce(&Source) -> Result<[f64; N]>,
+    ) -> Result<[f64; N]> {
+        let read = |record: &CalibrationEstimate| {
+            <[f64; N]>::try_from(&*record.values)
+                .map_err(|_| "source statistic has another length".into())
+        };
         if let Some(record) = input
             .preparation()
             .and_then(|prepared| prepared.find(input.origin(), kind, &descriptor))
         {
-            return Ok(record.values);
+            return read(&record);
         }
         let mut cache = self
             .calibration_statistics
@@ -121,7 +129,7 @@ impl Engine {
                 origin: input.origin().clone(),
                 kind,
                 descriptor,
-                values,
+                values: values.into(),
             });
             if cache.len() == CAPACITY {
                 cache.remove(0);
@@ -133,7 +141,7 @@ impl Engine {
         if let Some(prepared) = input.preparation() {
             prepared.pin(&record);
         }
-        Ok(record.values)
+        read(&record)
     }
     pub(super) fn account_source_preparation(&self, retained: &mut RetainedBytes) {
         let cache = self
@@ -159,7 +167,7 @@ mod tests {
             origin: origin.clone(),
             kind: StatisticKind::Neutral,
             descriptor: descriptor.clone(),
-            values: [1., 2., 3.],
+            values: [1., 2., 3.].into(),
         });
         let weak = Arc::downgrade(&record);
         let first = SourcePreparation::default();
@@ -183,7 +191,7 @@ mod tests {
                 .find(&origin, StatisticKind::Neutral, &descriptor)
                 .unwrap()
                 .values,
-            [1., 2., 3.]
+            [1., 2., 3.].into()
         );
         assert!(first
             .find(
@@ -212,7 +220,7 @@ mod tests {
                 origin: origin.clone(),
                 kind: StatisticKind::Neutral,
                 descriptor: Key::pod(&(value as u32)),
-                values: [value as f64; 3],
+                values: [value as f64; 3].into(),
             }));
         }
         assert_eq!(prepared.estimates.lock().unwrap().len(), CAPACITY);
@@ -228,7 +236,7 @@ mod tests {
                 )
                 .unwrap()
                 .values,
-            [CAPACITY as f64; 3]
+            [CAPACITY as f64; 3].into()
         );
     }
 }

@@ -52,6 +52,7 @@ fn detail(
     pointer: &str,
     enabled: bool,
     mut texture: foveonic::noise::TextureControls,
+    settings: &Settings,
 ) -> bool {
     let mut changed = false;
     changed |= crate::multi_edit_controls::choice(
@@ -61,6 +62,23 @@ fn detail(
         |ui, enabled| common::section_header(ui, EditingSection::Detail, "Detail", Some(enabled)),
     );
     ui.add_enabled_ui(enabled, |ui| {
+        changed |= help::control(
+            common::checkbox(
+                ui,
+                "Align layers",
+                field::ALIGN_LAYERS,
+                settings.merrill_align_layers,
+            ),
+            "Align layers",
+        )
+        .changed();
+        ui.add_enabled_ui(settings.merrill_align_layers, |ui| {
+            changed |= help::control(
+                common::checkbox(ui, "Defringe", field::DEFRINGE, settings.merrill_defringe),
+                "Defringe",
+            )
+            .changed();
+        });
         let column = common::LabelColumn::new(ui);
         crate::widgets::parameter_group(ui, |ui| {
             changed |=
@@ -173,6 +191,7 @@ pub(super) fn show(
                     "/monochrome",
                     settings.monochrome.detail_enabled,
                     settings.monochrome.texture,
+                    settings,
                 )
             } else {
                 let controls = settings.reconstruction.unwrap_or_default();
@@ -181,6 +200,7 @@ pub(super) fn show(
                     "/reconstruction",
                     controls.detail_enabled,
                     controls.texture,
+                    settings,
                 )
             }
         }

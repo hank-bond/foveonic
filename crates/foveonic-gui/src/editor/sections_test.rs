@@ -70,6 +70,8 @@ fn the_noise_and_corrections_split_follows_the_family() {
         "/reconstruction/texture/fine",
         Merrill
     ));
+    assert!(holds(Section::Detail, "/merrill_align_layers", Merrill));
+    assert!(holds(Section::Detail, "/merrill_defringe", Merrill));
     assert!(holds(Section::Mix, "/monochrome/mix", Merrill));
     assert!(holds(Section::Noise, "/monochrome_smoothness", Quattro));
     assert!(holds(

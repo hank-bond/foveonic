@@ -27,10 +27,16 @@ pub(super) fn outputs(settings: &Settings) -> Vec<&'static str> {
     if settings.reference_rows_selected() {
         names.extend(["banding.layers", "banding.rows"]);
     }
+    if settings.is_monochrome() && settings.directional_banding_selected() {
+        names.push("column.layers");
+    }
+    if settings.layer_alignment_selected() {
+        names.push("aligned.layers");
+    }
+    if settings.defringe_selected() {
+        names.push("defringe.layers");
+    }
     if settings.is_monochrome() {
-        if settings.directional_banding_selected() {
-            names.push("column.layers");
-        }
         names.extend(["mono.mix", "mono.directional"]);
         if settings.reference_banding_selected() {
             names.push("mono.column");
@@ -102,7 +108,13 @@ pub(super) fn comparison(settings: &Settings, output: &str) -> Option<&'static s
         ("repair.layers", settings.repair.is_some()),
         ("highlight.layers", settings.highlight_restoration),
         ("despeckle.layers", settings.despeckle),
+        (
+            "column.layers",
+            settings.is_monochrome() && settings.directional_banding_selected(),
+        ),
         ("banding.layers", settings.reference_rows_selected()),
+        ("aligned.layers", settings.layer_alignment_selected()),
+        ("defringe.layers", settings.defringe_selected()),
     ] {
         if enabled {
             if output == name {
@@ -121,7 +133,6 @@ pub(super) fn comparison(settings: &Settings, output: &str) -> Option<&'static s
             settings.parameters.processing_sections.noise && settings.monochrome.noise > 0;
         let clean = if filtered { "mono.filtered" } else { column };
         return match output {
-            "column.layers" if settings.directional_banding_selected() => Some(input),
             "mono.texture" => Some(if settings.despeckle {
                 "mono.despeckle"
             } else {
