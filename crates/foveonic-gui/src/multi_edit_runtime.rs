@@ -6,7 +6,7 @@ use foveonic::{
         controls::{self, Entries, Skipped, Why},
         Settings,
     },
-    source::{Metadata, MetadataSummary},
+    source::{Metadata, MetadataSummary, SourceOrigin},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,15 +14,23 @@ use std::{
     sync::Arc,
 };
 
+const SHARPEN_AMOUNT: &str = Settings::SHARPEN_AMOUNT.id;
+
 /// Answers a photo's summary, which the browser reads.
 pub type SummaryOf<'a> = &'a dyn Fn(&Path) -> Option<&'a MetadataSummary>;
 
 /// What an edit did to its photos.
 #[derive(Default)]
 pub struct Edited {
-    pub render_changed: bool,
+    pub changed_previews: Vec<PathBuf>,
     /// Values photos did not take, keeping their own.
     pub kept: Vec<Kept>,
+}
+
+impl Edited {
+    pub fn render_changed(&self) -> bool {
+        !self.changed_previews.is_empty()
+    }
 }
 
 /// A value a photo did not take, keeping its own.
@@ -99,17 +107,83 @@ fn standard_color_mode_message(
 struct Photo {
     settings: Option<Settings>,
     metadata: Option<Arc<Metadata>>,
-    numeric_settings: Option<Settings>,
-    reset_settings: Option<Settings>,
-    defaults_basis: Option<Settings>,
+    origin: Option<SourceOrigin>,
+    defaults: Option<Settings>,
+    shadow: Option<(Settings, [f32; 3])>,
+}
+
+impl Photo {
+    fn set_settings(&mut self, settings: Settings) {
+        self.settings = Some(settings);
+        self.prepare_defaults();
+    }
+
+    fn prepare_defaults(&mut self) {
+        self.defaults = self
+            .settings
+            .as_ref()
+            .zip(self.metadata.as_deref())
+            .and_then(|(settings, metadata)| {
+                foveonic::render::editing_defaults(settings, metadata).ok()
+            });
+    }
+
+    fn record<'a>(&'a self, summary: Option<&'a MetadataSummary>) -> Option<&'a MetadataSummary> {
+        self.metadata.as_ref().map(|m| &m.record).or(summary)
+    }
+
+    fn numeric_settings(&self, record: Option<&MetadataSummary>) -> Settings {
+        let mut values = foveonic::render::numeric_settings(
+            self.settings.as_ref().unwrap(),
+            record,
+            self.defaults.as_ref(),
+        );
+        if values.dehaze.shadow.is_none() {
+            values.dehaze.shadow = self.estimate();
+        }
+        values
+    }
+
+    fn edit_values(&self, summary: Option<&MetadataSummary>) -> serde_json::Value {
+        let mut values = self.numeric_settings(self.record(summary));
+        // Only edited controls are copied back. Leaving Auto without an estimate
+        // starts from the manual color, which must never appear as a measurement.
+        values.dehaze.shadow = values
+            .dehaze
+            .shadow
+            .or_else(|| foveonic::render::DehazeControls::default().shadow);
+        serde_json::to_value(values).expect("numeric settings serialize")
+    }
+
+    fn check_source(&mut self, current: Option<&SourceOrigin>) {
+        if let (Some(current), Some(previous)) = (current, self.origin.as_ref()) {
+            if current != previous {
+                *self = Self {
+                    settings: self.settings.take(),
+                    ..Default::default()
+                };
+            }
+        }
+    }
+
+    fn estimate(&self) -> Option<[f32; 3]> {
+        let (basis, color) = self.shadow.as_ref()?;
+        self.settings
+            .as_ref()?
+            .same_shadow_inputs(basis)
+            .then_some(*color)
+    }
 }
 
 /// One change to each target photo's settings.
 pub enum Change {
     /// Field edits from the panel and tools.
     Fields(Vec<multi_edit_controls::Edit>),
+    Frame(controls::Framing),
     /// A quarter turn, which turns the crop with the photo.
-    Turn { clockwise: bool },
+    Turn {
+        clockwise: bool,
+    },
     /// Control entries from a pasted recipe, a preset, a reset or a default,
     /// which each photo takes as far as its camera offers them. A scope
     /// limits them to the controls it holds for each photo's family.
@@ -220,7 +294,7 @@ impl Runtime {
                     );
                 }
             }
-            photo.settings = Some(settings);
+            photo.set_settings(settings);
         }
     }
     pub fn multiple(&self) -> bool {
@@ -230,67 +304,12 @@ impl Runtime {
         self.targets().all(|photo| photo.settings.is_some())
     }
     pub fn editable_ready(&self) -> bool {
-        self.ready() && self.targets().all(|photo| photo.numeric_settings.is_some())
+        self.ready() && self.targets().all(|photo| photo.defaults.is_some())
     }
-    pub fn snapshots(&self) -> Vec<Settings> {
-        if !self.ready() {
-            return Vec::new();
-        }
-        self.editing_paths
-            .iter()
-            .map(|path| self.photos[path].settings.as_ref().unwrap().clone())
-            .collect()
-    }
-    pub fn numeric_snapshots(&self) -> Vec<Settings> {
-        if !self.editable_ready() {
-            return Vec::new();
-        }
-        self.editing_paths
-            .iter()
-            .map(|path| {
-                let photo = &self.photos[path];
-                let mut numeric = photo.settings.as_ref().unwrap().clone();
-                let defaults = photo
-                    .reset_settings
-                    .as_ref()
-                    .unwrap_or_else(|| photo.numeric_settings.as_ref().unwrap());
-                numeric.reconstruction = numeric.reconstruction.or(defaults.reconstruction);
-                numeric.sharpen_amount = numeric.sharpen_amount.or(defaults.sharpen_amount);
-                numeric.color_dq_gain = numeric.color_dq_gain.or(defaults.color_dq_gain);
-                numeric.highlight_threshold_ev = numeric
-                    .highlight_threshold_ev
-                    .or(defaults.highlight_threshold_ev);
-                numeric.highlight_amount = numeric.highlight_amount.or(defaults.highlight_amount);
-                numeric.monochrome_smoothness = numeric
-                    .monochrome_smoothness
-                    .or(defaults.monochrome_smoothness);
-                numeric.dehaze.shadow = numeric.dehaze.shadow.or(defaults.dehaze.shadow);
-                if photo.settings.as_ref().unwrap().sharpen_amount.is_none()
-                    && !default_ready(photo, "/sharpen_amount")
-                {
-                    numeric.sharpen_amount = None;
-                }
-                if photo.settings.as_ref().unwrap().color_dq_gain.is_none()
-                    && !default_ready(photo, "/color_dq_gain")
-                {
-                    numeric.color_dq_gain = None;
-                }
-                if photo.settings.as_ref().unwrap().dehaze.shadow.is_none()
-                    && !default_ready(photo, "/dehaze/shadow")
-                {
-                    numeric.dehaze.shadow = None;
-                }
-                if numeric.exposure_auto {
-                    if let Some(metadata) = &photo.metadata {
-                        let capture = metadata.record.choices.exposure_compensation;
-                        numeric.exposure = numeric
-                            .exposure_auto_compensation
-                            .inverse(capture)
-                            .unwrap_or(0.);
-                    }
-                }
-                numeric
-            })
+    #[cfg(test)]
+    fn numeric_snapshots(&self) -> Vec<Settings> {
+        self.targets()
+            .map(|photo| photo.numeric_settings(photo.metadata.as_ref().map(|m| &m.record)))
             .collect()
     }
     pub fn settings(&self, path: &Path) -> Option<&Settings> {
@@ -298,86 +317,59 @@ impl Runtime {
     }
     /// Start collecting the editing panel's edits, with what its controls need
     /// to know about every editing photo.
-    pub fn begin_panel(&self, ctx: &eframe::egui::Context) {
-        multi_edit_controls::begin_with_numeric(ctx, self.snapshots(), self.numeric_snapshots());
-        multi_edit_controls::set_metadata(ctx, self.metadata_snapshots());
-        for (pointer, ready) in self.optional_readiness() {
-            multi_edit_controls::set_optional_ready(ctx, pointer, ready);
-        }
-        for (pointer, range) in self.control_ranges() {
-            multi_edit_controls::set_range(ctx, &pointer, range);
-        }
-        // Photos whose settings are still loading leave every row unknown.
-        if self.ready() {
-            for pointer in AUTOMATIC_POINTERS {
-                let photos = self
-                    .targets()
-                    .map(|photo| automatic_value(photo, pointer))
-                    .collect();
-                multi_edit_controls::set_automatic(ctx, pointer, photos);
-            }
-        }
-    }
-    pub fn optional_readiness(&self) -> [(&'static str, bool); 3] {
-        ["/sharpen_amount", "/color_dq_gain", "/dehaze/shadow"].map(|pointer| {
-            (
-                pointer,
-                self.targets().all(|photo| default_ready(photo, pointer)),
-            )
-        })
+    pub fn begin_panel(
+        &self,
+        ctx: &eframe::egui::Context,
+        selected: Option<&Path>,
+        summary_of: SummaryOf<'_>,
+    ) {
+        use multi_edit_controls::Camera;
+        let targets =
+            self.editing_paths
+                .iter()
+                .map(|path| {
+                    let photo = &self.photos[path];
+                    let settings = photo.settings.as_ref()?;
+                    let camera = match &photo.metadata {
+                        Some(metadata) => Some(Camera::Full(metadata.clone())),
+                        None => summary_of(path)
+                            .map(|summary| Camera::Summary(Box::new(summary.clone()))),
+                    }
+                    .filter(|camera| {
+                        foveonic::render::family(camera.record().family)
+                            .editing_available(photo.metadata.as_deref())
+                    });
+                    let numeric = photo.numeric_settings(camera.as_ref().map(Camera::record));
+                    let mut target =
+                        multi_edit_controls::Target::new(path.clone(), settings.clone(), &numeric);
+                    target.defaults_ready = camera.is_some() && photo.defaults.is_some();
+                    target.camera = camera;
+                    target.automatic = controls::CONTROLS
+                        .iter()
+                        .filter_map(|control| {
+                            let (on, value) = control.automatic_number(
+                                settings,
+                                target.camera.as_ref()?.record(),
+                                photo.defaults.as_ref(),
+                            )?;
+                            Some((
+                                control.id.to_owned(),
+                                multi_edit_controls::AutomaticValue {
+                                    on,
+                                    value: value.map(f64::from),
+                                },
+                            ))
+                        })
+                        .collect();
+                    Some(Arc::new(target))
+                })
+                .collect::<Option<Vec<_>>>();
+        multi_edit_controls::begin(ctx, targets.unwrap_or_default(), selected);
     }
     pub fn metadata(&self, path: &Path) -> Option<Arc<Metadata>> {
-        self.photos.get(path)?.metadata.clone()
-    }
-    pub fn metadata_snapshots(&self) -> Vec<Arc<Metadata>> {
-        self.editing_paths
-            .iter()
-            .filter_map(|path| self.metadata(path))
-            .collect()
-    }
-    pub fn control_ranges(&self) -> Vec<(String, [f64; 2])> {
-        let mut ranges = BTreeMap::<String, [f64; 2]>::new();
-        for photo in self.targets() {
-            let (Some(settings), Some(metadata)) = (&photo.settings, &photo.metadata) else {
-                continue;
-            };
-            let pointers = [
-                "/exposure".to_owned(),
-                "/sharpen_amount".to_owned(),
-                "/merrill_speckles/threshold".to_owned(),
-            ]
-            .into_iter()
-            .chain(["rows", "columns"].into_iter().flat_map(|axis| {
-                (0..2).map(move |index| format!("/merrill_banding/{axis}/bands/{index}/size"))
-            }));
-            let mut edits = pointers
-                .map(|pointer| multi_edit_controls::Edit::Number {
-                    pointer,
-                    change: multi_edit_controls::NumberChange::Relative(0.),
-                    range: [0., 0.],
-                    mapping: Default::default(),
-                })
-                .collect::<Vec<_>>();
-            per_photo_ranges(
-                &mut edits,
-                settings,
-                photo.numeric_settings.as_ref(),
-                metadata,
-            );
-            for edit in edits {
-                let multi_edit_controls::Edit::Number { pointer, range, .. } = edit else {
-                    unreachable!()
-                };
-                ranges
-                    .entry(pointer)
-                    .and_modify(|union| {
-                        union[0] = union[0].min(range[0]);
-                        union[1] = union[1].max(range[1]);
-                    })
-                    .or_insert(range);
-            }
-        }
-        ranges.into_iter().collect()
+        let photo = self.photos.get(path)?;
+        photo.settings.as_ref()?;
+        photo.metadata.clone()
     }
     /// Apply `change` to each photo in `paths`, save what changed and report
     /// whether rendering changed and which values photos kept their own for.
@@ -393,41 +385,54 @@ impl Runtime {
         if paths.is_empty() || paths.iter().any(|path| self.settings(path).is_none()) {
             return edited;
         }
-        let fields = if let Change::Fields(edits) = change {
-            let fields = self.applicable(paths, edits);
+        let (mut values, fields) = if let Change::Fields(edits) = change {
+            let values: Vec<_> = paths
+                .iter()
+                .map(|path| self.photos[path].edit_values(summary_of(path)))
+                .collect();
+            let fields: Vec<_> = edits
+                .iter()
+                .filter(|edit| values.iter().all(|v| edit.can_apply(v)))
+                .cloned()
+                .collect();
             if fields.is_empty() {
                 return edited;
             }
-            fields
+            (values, fields)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        for path in paths {
+        for (index, path) in paths.iter().enumerate() {
             let photo = self.photos.get_mut(path).unwrap();
-            let before = photo.settings.clone().unwrap();
-            match change {
-                Change::Fields(_) => apply_fields(photo, &fields),
+            let before = photo.settings.as_ref().unwrap();
+            let (settings, skipped) = match change {
+                Change::Fields(_) => {
+                    let Some(record) = photo.record(summary_of(path)) else {
+                        continue;
+                    };
+                    let entries = assignments(photo, values[index].take(), &fields, index, record);
+                    controls::apply(&entries, before, record)
+                }
+                Change::Frame(value) => value.applied_to(before),
                 Change::Turn { clockwise } => {
-                    let settings = photo.settings.as_mut().unwrap();
-                    settings.rotation.turn(*clockwise, &mut settings.crop);
+                    controls::Framing::turned(before, *clockwise).applied_to(before)
                 }
-                // Entries need the photo's family, which a photo without a
-                // summary never has.
                 Change::Apply { entries, within } => {
-                    if let Some(record) = summary_of(path) {
-                        let (applied, skipped) = apply_within(entries, *within, &before, record);
-                        photo.settings = Some(applied);
-                        edited
-                            .kept
-                            .extend(skipped.into_iter().map(|skip| (path.clone(), skip)));
-                    }
+                    let Some(record) = summary_of(path) else {
+                        continue;
+                    };
+                    apply_within(entries, *within, before, record)
                 }
-            }
-            let settings = photo.settings.as_ref().unwrap();
-            if *settings != before {
+            };
+            edited
+                .kept
+                .extend(skipped.into_iter().map(|skip| (path.clone(), skip)));
+            if &settings != before {
                 sidecars.apply(path.clone(), settings.clone());
-                edited.render_changed |=
-                    !crate::rendering::matching::same_render_settings(&before, settings);
+                if !crate::rendering::matching::same_render_settings(before, &settings) {
+                    edited.changed_previews.push(path.clone());
+                }
+                photo.set_settings(settings);
             }
         }
         edited
@@ -461,63 +466,52 @@ impl Runtime {
         }
         edited
     }
-    /// The field edits every target can take: automatic values wait for each
-    /// target's render-produced default.
-    fn applicable(
-        &self,
-        paths: &[PathBuf],
-        edits: &[multi_edit_controls::Edit],
-    ) -> Vec<multi_edit_controls::Edit> {
-        let targets = paths.iter().map(|path| self.photos[path].as_ref());
-        edits
-            .iter()
-            .filter(|edit| match edit {
-                multi_edit_controls::Edit::Optional {
-                    pointer,
-                    enabled: true,
-                } => targets.clone().all(|photo| default_ready(photo, pointer)),
-                multi_edit_controls::Edit::Number { pointer, .. }
-                    if matches!(pointer.as_str(), "/sharpen_amount" | "/color_dq_gain") =>
-                {
-                    targets.clone().all(|photo| {
-                        let settings = photo.settings.as_ref().unwrap();
-                        let manual = if pointer == "/sharpen_amount" {
-                            settings.sharpen_amount.is_some()
-                        } else {
-                            settings.color_dq_gain.is_some()
-                        };
-                        manual || default_ready(photo, pointer)
-                    })
-                }
-                _ => true,
-            })
-            .cloned()
-            .collect()
-    }
     /// The photo's settings are loaded or loading, so it can render.
     pub fn loaded(&self, path: &Path) -> bool {
         self.photos.contains_key(path)
     }
-    pub fn complete(
-        &mut self,
-        path: &Path,
-        metadata: Option<Arc<Metadata>>,
-        numeric_settings: Option<Settings>,
-        reset_settings: Option<Settings>,
-        basis: &Settings,
-    ) {
-        if let Some(photo) = self.photos.get_mut(path) {
-            if let Some(metadata) = metadata {
-                photo.metadata = Some(metadata);
-            }
-            if let Some(numeric_settings) = numeric_settings {
-                photo.numeric_settings = Some(numeric_settings);
-            }
-            if let Some(reset_settings) = reset_settings {
-                photo.reset_settings = Some(reset_settings);
-                photo.defaults_basis = Some(basis.clone());
-            }
+    pub fn set_metadata(&mut self, path: &Path, metadata: Arc<Metadata>, origin: SourceOrigin) {
+        let Some(photo) = self.photos.get_mut(path) else {
+            return;
+        };
+        if photo.origin.as_ref() == Some(&origin) {
+            return;
         }
+        photo.origin = Some(origin);
+        photo.shadow = None;
+        photo.metadata = Some(metadata);
+        photo.prepare_defaults();
+    }
+    /// Retained and newly delivered frames carry the same editing information.
+    pub fn receive_frame(&mut self, frame: &crate::rendering::worker::RenderResult) {
+        if frame.request.rendition != crate::editor::Rendition::Current {
+            return;
+        }
+        let path = &frame.request.path;
+        self.set_metadata(path, frame.artifact.metadata.clone(), frame.origin.clone());
+        if frame.artifact.settings.parameters.dehaze_estimate {
+            self.receive_estimate(
+                path,
+                &frame.request.settings,
+                frame.artifact.dehaze_estimate,
+            );
+        }
+    }
+
+    fn receive_estimate(&mut self, path: &Path, basis: &Settings, color: Option<[f32; 3]>) {
+        let Some(photo) = self.photos.get_mut(path) else {
+            return;
+        };
+        if photo
+            .settings
+            .as_ref()
+            .is_none_or(|current| current.dehaze_auto() && current.same_shadow_inputs(basis))
+        {
+            photo.shadow = color.map(|rgb| (basis.clone(), rgb));
+        }
+    }
+    pub fn estimate(&self, path: &Path) -> Option<[f32; 3]> {
+        self.photos.get(path)?.estimate()
     }
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -525,7 +519,10 @@ impl Runtime {
     /// Reload every photo's settings, as when a folder is opened.
     pub fn forget_settings(&mut self, sidecars: &mut sidecars::Session) {
         for photo in self.photos.values_mut() {
+            // Reopening reloads the sidecar, but a retained or failed render
+            // may have no further work to deliver the same source again.
             photo.settings = None;
+            photo.defaults = None;
         }
         sidecars.resolve_settings(&loaded_paths(&self.editing_paths, &self.viewport));
     }
@@ -561,181 +558,46 @@ fn loaded_paths(editing: &[PathBuf], viewport: &[PathBuf]) -> Vec<PathBuf> {
     loaded
 }
 
-/// Apply field edits with this photo's own defaults and ranges.
-fn apply_fields(photo: &mut Photo, edits: &[multi_edit_controls::Edit]) {
-    let settings = photo.settings.as_mut().unwrap();
-    let defaults = photo
-        .reset_settings
-        .as_ref()
-        .or(photo.numeric_settings.as_ref());
-    if let Some(numeric) = defaults {
-        materialize_defaults(settings, numeric, edits);
-        // Leaving Auto, by turning it off or editing the value, starts from
-        // this photo's own calculated exposure.
-        let leaves_auto = edits.iter().any(|edit| {
-            matches!(edit, multi_edit_controls::Edit::Number { pointer, .. } if pointer == "/exposure")
-                || *edit == multi_edit_controls::Edit::set(multi_edit_controls::field::EXPOSURE_AUTO, &false)
-        });
-        if settings.exposure_auto && leaves_auto {
-            settings.exposure = photo
-                .metadata
-                .as_deref()
-                .map_or(numeric.exposure, |metadata| {
-                    let capture = metadata.record.choices.exposure_compensation;
-                    settings
-                        .exposure_auto_compensation
-                        .inverse(capture)
-                        .unwrap_or(0.)
-                });
-            settings.exposure_auto = false;
-        }
-    }
-    let mut target_edits = resolve_optionals(settings, defaults, edits);
-    apply_reset_defaults(&mut target_edits, photo.reset_settings.as_ref());
-    if let Some(metadata) = &photo.metadata {
-        per_photo_ranges(
-            &mut target_edits,
-            settings,
-            photo.numeric_settings.as_ref(),
-            metadata,
-        );
-    }
-    multi_edit_controls::apply(settings, &target_edits);
-}
-
-/// Recipe fields whose rows offer Auto.
-const AUTOMATIC_POINTERS: [&str; 4] = [
-    "/exposure",
-    "/sharpen_amount",
-    "/color_dq_gain",
-    "/highlight_threshold_ev",
-];
-
-/// The photo's Auto choice for `pointer` and the value Auto would give it.
-/// The value is known once the photo has rendered with its current inputs,
-/// the same readiness that lets a photo leave Auto with its own value.
-fn automatic_value(photo: &Photo, pointer: &str) -> multi_edit_controls::AutomaticValue {
-    let settings = photo
-        .settings
-        .as_ref()
-        .expect("ready targets have settings");
-    let metadata = photo
-        .metadata
-        .as_deref()
-        .filter(|_| default_ready(photo, pointer));
-    let mut automatic = settings.clone();
-    let (on, value) = match pointer {
-        "/exposure" => (
-            settings.exposure_auto,
-            metadata.and_then(|metadata| {
-                settings
-                    .exposure_auto_compensation
-                    .inverse(metadata.record.choices.exposure_compensation)
-            }),
-        ),
-        "/sharpen_amount" => {
-            automatic.sharpen_amount = None;
-            automatic.sharpening_enabled = true;
-            (
-                settings.sharpen_amount.is_none(),
-                metadata.and_then(|metadata| automatic.effective_sharpen_amount(metadata).ok()),
-            )
-        }
-        "/color_dq_gain" => {
-            automatic.color_dq_gain = None;
-            (
-                settings.color_dq_gain.is_none(),
-                metadata.and_then(|metadata| automatic.effective_color_dq_gain(metadata).ok()),
-            )
-        }
-        // Auto is the camera's threshold, which the manual offset 0 matches.
-        "/highlight_threshold_ev" => (
-            settings.highlight_threshold_ev.is_none(),
-            default_ready(photo, pointer).then_some(0.),
-        ),
-        _ => unreachable!("{pointer} has no Auto"),
-    };
-    multi_edit_controls::AutomaticValue {
-        on,
-        value: value.map(f64::from),
-    }
-}
-
-fn default_ready(photo: &Photo, pointer: &str) -> bool {
-    photo.settings.as_ref().is_some_and(|settings| {
-        default_ready_values(
-            settings,
-            photo.defaults_basis.as_ref(),
-            photo.metadata.as_deref(),
-            pointer,
-        )
-    })
-}
-fn default_ready_values(
-    settings: &Settings,
-    basis: Option<&Settings>,
-    metadata: Option<&Metadata>,
-    pointer: &str,
-) -> bool {
-    let Some(basis) = basis else {
-        return false;
-    };
-    let Some(metadata) = metadata else {
-        return true;
-    };
-    match pointer {
-        "/sharpen_amount" => settings.automatic_sharpening_matches(basis, metadata),
-        "/color_dq_gain" => settings.automatic_color_dq_matches(basis),
-        "/dehaze/shadow" => {
-            basis.dehaze.shadow.is_none()
-                && crate::editor::dehaze::estimate_settings(settings)
-                    == crate::editor::dehaze::estimate_settings(basis)
-        }
-        _ => true,
-    }
-}
-
-fn materialize_defaults(
-    settings: &mut Settings,
-    numeric: &Settings,
+/// Apply edits to the same effective values the panel displays. Only the
+/// touched controls are written back into the authored recipe.
+fn assignments(
+    photo: &Photo,
+    values: serde_json::Value,
     edits: &[multi_edit_controls::Edit],
-) {
-    for edit in edits {
-        let pointer = edit.pointer();
-        if pointer.starts_with("/reconstruction/") && settings.reconstruction.is_none() {
-            settings.reconstruction = numeric.reconstruction;
-        }
-        if pointer.starts_with("/dehaze/shadow/") && settings.dehaze.shadow.is_none() {
-            settings.dehaze.shadow = numeric.dehaze.shadow;
-        }
-        if !matches!(edit, multi_edit_controls::Edit::Number { .. }) {
-            continue;
-        }
-        match pointer {
-            "/sharpen_amount" if settings.sharpen_amount.is_none() => {
-                settings.sharpen_amount = numeric.sharpen_amount
+    index: usize,
+    record: &MetadataSummary,
+) -> Entries {
+    let mut target_edits = edits.to_vec();
+    apply_reset_defaults(&mut target_edits, photo.defaults.as_ref());
+    for edit in &mut target_edits {
+        if let multi_edit_controls::Edit::Number {
+            pointer,
+            change,
+            range,
+            ..
+        } = edit
+        {
+            let start = match change {
+                multi_edit_controls::NumberChange::Drag { start, .. } => Some(start[index]),
+                _ => None,
+            };
+            if let Some(bounds) = control_range(
+                pointer,
+                photo.settings.as_ref().unwrap(),
+                record,
+                start.or_else(|| values.pointer(pointer).and_then(serde_json::Value::as_f64)),
+            ) {
+                *range = bounds;
             }
-            "/color_dq_gain" if settings.color_dq_gain.is_none() => {
-                settings.color_dq_gain = numeric.color_dq_gain
-            }
-            "/highlight_threshold_ev" if settings.highlight_threshold_ev.is_none() => {
-                settings.highlight_threshold_ev = numeric.highlight_threshold_ev
-            }
-            "/highlight_amount" if settings.highlight_amount.is_none() => {
-                settings.highlight_amount = numeric.highlight_amount
-            }
-            "/monochrome_smoothness" if settings.monochrome_smoothness.is_none() => {
-                settings.monochrome_smoothness = numeric.monochrome_smoothness
-            }
-            _ => {}
         }
     }
+    multi_edit_controls::assignments(values, &target_edits, index, record.family)
 }
 
 fn apply_reset_defaults(edits: &mut [multi_edit_controls::Edit], defaults: Option<&Settings>) {
-    let Some(defaults) = defaults.and_then(|settings| serde_json::to_value(settings).ok()) else {
-        return;
-    };
+    let Some(defaults) = defaults else { return };
+    let defaults =
+        std::cell::LazyCell::new(|| serde_json::to_value(defaults).expect("defaults serialize"));
     for edit in edits {
         let multi_edit_controls::Edit::Number {
             pointer,
@@ -761,93 +623,45 @@ fn apply_reset_defaults(edits: &mut [multi_edit_controls::Edit], defaults: Optio
     }
 }
 
-fn resolve_optionals(
+pub(crate) fn control_range(
+    pointer: &str,
     settings: &Settings,
-    numeric: Option<&Settings>,
-    edits: &[multi_edit_controls::Edit],
-) -> Vec<multi_edit_controls::Edit> {
-    let authored = serde_json::to_value(settings).unwrap_or_default();
-    let numeric = numeric.and_then(|settings| serde_json::to_value(settings).ok());
-    edits
-        .iter()
-        .filter_map(|edit| {
-            if let multi_edit_controls::Edit::Optional {
-                pointer,
-                enabled: true,
-            } = edit
-            {
-                if !authored
-                    .pointer(pointer)
-                    .is_some_and(serde_json::Value::is_null)
-                {
-                    return None;
-                }
-                let value = numeric.as_ref()?.pointer(pointer)?.clone();
-                if value.is_null() {
-                    return None;
-                }
-                Some(multi_edit_controls::Edit::Assign {
-                    pointer: pointer.clone(),
-                    value,
-                })
-            } else {
-                Some(edit.clone())
-            }
-        })
-        .collect()
-}
-
-fn per_photo_ranges(
-    edits: &mut [multi_edit_controls::Edit],
-    settings: &Settings,
-    numeric: Option<&Settings>,
-    metadata: &Metadata,
-) {
-    let Ok(family) = foveonic::render::family_of(metadata) else {
-        return;
-    };
-    for edit in edits {
-        let multi_edit_controls::Edit::Number { pointer, range, .. } = edit else {
-            continue;
-        };
-        if pointer == "/exposure" {
-            let mut bounds =
-                crate::controls::slider_span(family.id(), pointer, crate::controls::EXPOSURE_SPAN);
-            let capture = metadata.record.choices.exposure_compensation;
-            if let Some(calculated) = settings.exposure_auto_compensation.inverse(capture) {
-                bounds[0] = bounds[0].min(calculated);
-                bounds[1] = bounds[1].max(calculated);
-            }
-            *range = bounds.map(f64::from);
-        } else if pointer == "/sharpen_amount" {
-            let mut bounds = crate::controls::slider_span(
-                family.id(),
-                pointer,
-                crate::controls::CAMERA_SHARPENING_SPAN,
-            );
-            if let Some(amount) = numeric.and_then(|settings| settings.sharpen_amount) {
-                bounds[1] = bounds[1].max(amount);
-            }
-            *range = bounds.map(f64::from);
-        } else if pointer == "/merrill_speckles/threshold" {
-            let bounds = settings.merrill_speckles.threshold_range();
-            *range = [f64::from(*bounds.start()), f64::from(*bounds.end())];
-        } else if let Some(path) = pointer.strip_prefix("/merrill_banding/") {
-            let parts = path.split('/').collect::<Vec<_>>();
-            if let [axis, "bands", index, "size"] = parts.as_slice() {
-                let controls = match *axis {
-                    "rows" => &settings.merrill_banding.rows,
-                    "columns" => &settings.merrill_banding.columns,
-                    _ => continue,
-                };
-                if let Ok(index) = index.parse::<usize>() {
-                    if index < controls.bands.len() {
-                        let bounds = controls.size_range(index);
-                        *range = [f64::from(*bounds.start()), f64::from(*bounds.end())];
-                    }
-                }
-            }
+    record: &MetadataSummary,
+    start: Option<f64>,
+) -> Option<[f64; 2]> {
+    if pointer == "/exposure" {
+        let mut bounds =
+            crate::controls::slider_span(record.family, pointer, crate::controls::EXPOSURE_SPAN);
+        if let Some(calculated) = settings.recommended_exposure(record) {
+            bounds[0] = bounds[0].min(calculated);
+            bounds[1] = bounds[1].max(calculated);
         }
+        Some(bounds.map(f64::from))
+    } else if pointer == SHARPEN_AMOUNT {
+        let mut bounds = crate::controls::slider_span(
+            record.family,
+            pointer,
+            crate::controls::CAMERA_SHARPENING_SPAN,
+        );
+        if let Some(amount) = start.or_else(|| settings.sharpen_amount.map(f64::from)) {
+            bounds[1] = bounds[1].max(amount as f32);
+        }
+        Some(bounds.map(f64::from))
+    } else if pointer == "/merrill_speckles/threshold" {
+        let bounds = settings.merrill_speckles.threshold_range();
+        Some([f64::from(*bounds.start()), f64::from(*bounds.end())])
+    } else {
+        let path = pointer.strip_prefix("/merrill_banding/")?;
+        let (axis, rest) = path.split_once("/bands/")?;
+        let index = rest.strip_suffix("/size")?.parse::<usize>().ok()?;
+        let controls = match axis {
+            "rows" => &settings.merrill_banding.rows,
+            "columns" => &settings.merrill_banding.columns,
+            _ => return None,
+        };
+        controls.bands.get(index)?;
+        let bounds = controls.size_range(index);
+        Some([f64::from(*bounds.start()), f64::from(*bounds.end())])
     }
 }
 
@@ -875,13 +689,27 @@ impl crate::App {
         let browser = &self.browser;
         self.multi_edit
             .resolve(|path| browser.summary(path), &mut self.sidecars);
+        // A retained image can satisfy the selection without another worker reply.
+        for path in self.edit_selection.paths() {
+            let origin = self.worker.cache.source_origin(path);
+            let Some(photo) = self.multi_edit.photos.get_mut(path) else {
+                continue;
+            };
+            photo.check_source(origin.as_ref());
+            if photo.settings.is_none() || photo.metadata.is_some() {
+                continue;
+            }
+            let key = crate::rendering::rendered::ImageKey::current(path);
+            if let Some(frame) = self.view_images.whole(&key, origin.as_ref()) {
+                self.multi_edit.receive_frame(frame);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 impl Runtime {
-    /// Editing photos as after their first render: each with its metadata and
-    /// the `numeric` values the render produced.
+    /// Editing photos with prepared defaults, independent of image delivery.
     pub(crate) fn rendered(
         photos: impl IntoIterator<Item = (PathBuf, Settings, Settings, Option<Arc<Metadata>>)>,
     ) -> Self {
@@ -892,19 +720,18 @@ impl Runtime {
             runtime.photos.insert(
                 path,
                 Box::new(Photo {
-                    defaults_basis: Some(settings.clone()),
                     settings: Some(settings),
                     metadata,
-                    numeric_settings: Some(numeric),
-                    reset_settings: None,
+                    defaults: Some(numeric),
+                    ..Default::default()
                 }),
             );
         }
         runtime
     }
-    /// This photo as before its first render: settings without rendered values.
+    /// Settings are available while metadata is pending.
     pub(crate) fn unrendered(&mut self, path: &Path) {
-        self.photos.get_mut(path).unwrap().numeric_settings = None;
+        self.photos.get_mut(path).unwrap().defaults = None;
     }
 }
 
@@ -971,9 +798,18 @@ mod tests {
             ProcessingFamily::Merrill => "SIGMA DP2 Merrill",
             ProcessingFamily::Quattro => "SIGMA dp2 Quattro",
         });
+        let metadata: BTreeMap<_, _> = paths
+            .iter()
+            .filter_map(|p| runtime.metadata(p).map(|m| (p.clone(), m)))
+            .collect();
         runtime
-            .edit(&paths, &change, &|_| Some(&record), sidecars)
-            .render_changed
+            .edit(
+                &paths,
+                &change,
+                &|p| Some(metadata.get(p).map_or(&record, |m| &m.record)),
+                sidecars,
+            )
+            .render_changed()
     }
     /// The summary of a Merrill offering the white balances and the color
     /// mode the test photos use.
@@ -1015,8 +851,24 @@ mod tests {
     /// Quattro recipes leave noise to the file until an edit, unlike Merrill.
     fn quattro_runtime() -> Runtime {
         let mut runtime = runtime();
-        for photo in runtime.photos.values_mut() {
+        for (index, path) in runtime.editing_paths.iter().enumerate() {
+            let photo = runtime.photos.get_mut(path).unwrap();
             photo.settings.as_mut().unwrap().reconstruction = None;
+            let metadata = crate::metadata::test_metadata(
+                [
+                    ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+                    (
+                        "X3F_ADJUSTMENT_CHROMA_NOISE".into(),
+                        ["0.25", "0.75"][index].into(),
+                    ),
+                ]
+                .into(),
+            );
+            let noise = foveonic::render::family(ProcessingFamily::Quattro)
+                .recorded_noise_controls(&metadata.record)
+                .unwrap();
+            photo.defaults.as_mut().unwrap().reconstruction = Some(noise);
+            photo.metadata = Some(Arc::new(metadata));
         }
         runtime
     }
@@ -1032,7 +884,7 @@ mod tests {
                 Settings::new(if index == 0 { "Sunlight" } else { "Shade" }, "Standard");
             // A Merrill recipe carries noise controls; normalizing fills missing ones.
             settings.reconstruction = Some(Default::default());
-            settings.exposure = if index == 0 { 7.8 } else { 1.2 };
+            settings.exposure = if index == 0 { 3.8 } else { 1.2 };
             let mut numeric = settings.clone();
             numeric.sharpen_amount = Some(if index == 0 { 0.2 } else { 0.7 });
             numeric.reconstruction = Some(foveonic::noise::Controls {
@@ -1044,9 +896,8 @@ mod tests {
             runtime.photos.insert(
                 path,
                 Box::new(Photo {
-                    defaults_basis: Some(settings.clone()),
                     settings: Some(settings),
-                    numeric_settings: Some(numeric),
+                    defaults: Some(numeric),
                     ..Default::default()
                 }),
             );
@@ -1084,22 +935,54 @@ mod tests {
     }
 
     #[test]
+    fn four_turns_restore_each_loaded_photo_without_camera_summaries() {
+        let mut runtime = runtime();
+        let mut sidecars = session();
+        let paths = runtime.editing_paths.clone();
+        let mut originals = Vec::new();
+        for (index, path) in paths.iter().enumerate() {
+            let settings = runtime
+                .photos
+                .get_mut(path)
+                .unwrap()
+                .settings
+                .as_mut()
+                .unwrap();
+            settings.crop.bounds = [0.125, 0.25, 0.75, if index == 0 { 0.5 } else { 0.875 }];
+            settings.parameters.output_size = Some([1200, 800]);
+            originals.push(settings.clone());
+        }
+        for _ in 0..4 {
+            let result = runtime.edit(
+                &paths,
+                &Change::Turn { clockwise: true },
+                &|_| None,
+                &mut sidecars,
+            );
+            assert!(result.render_changed());
+            assert!(result.kept.is_empty());
+        }
+        for (path, original) in paths.iter().zip(&originals) {
+            assert_eq!(runtime.settings(path), Some(original));
+            assert_eq!(sidecars.requested_settings(path), Some(original));
+        }
+    }
+
+    #[test]
     fn turns_scopes_and_pasted_recipes_save_each_target() {
         let mut runtime = runtime();
         let mut sidecars = session();
         let paths = runtime.editing_paths.clone();
         let merrill = merrill();
         let merrill: SummaryOf = &|_| Some(&merrill);
-        assert!(
-            runtime
-                .edit(
-                    &paths[..1],
-                    &Change::Turn { clockwise: true },
-                    merrill,
-                    &mut sidecars
-                )
-                .render_changed
-        );
+        assert!(runtime
+            .edit(
+                &paths[..1],
+                &Change::Turn { clockwise: true },
+                merrill,
+                &mut sidecars
+            )
+            .render_changed());
         assert_eq!(runtime.settings(&paths[0]).unwrap().rotation.turns, 1);
         assert_eq!(runtime.settings(&paths[1]).unwrap().rotation.turns, 0);
 
@@ -1108,11 +991,9 @@ mod tests {
             ..Default::default()
         };
         let tone = preset(Section::Tone, &source);
-        assert!(
-            runtime
-                .edit(&paths, &tone, merrill, &mut sidecars)
-                .render_changed
-        );
+        assert!(runtime
+            .edit(&paths, &tone, merrill, &mut sidecars)
+            .render_changed());
         for path in &paths {
             let settings = runtime.settings(path).unwrap();
             assert_eq!(settings.exposure, 0.5);
@@ -1130,16 +1011,14 @@ mod tests {
             ..Default::default()
         };
         let replace = paste(&pasted);
-        assert!(
-            runtime
-                .edit(&paths[1..], &replace, merrill, &mut sidecars)
-                .render_changed
-        );
+        assert!(runtime
+            .edit(&paths[1..], &replace, merrill, &mut sidecars)
+            .render_changed());
         assert_eq!(runtime.settings(&paths[1]), Some(&pasted));
         assert!(
             !runtime
                 .edit(&paths[1..], &replace, merrill, &mut sidecars)
-                .render_changed,
+                .render_changed(),
             "the same recipe changes nothing"
         );
     }
@@ -1418,16 +1297,14 @@ mod tests {
         let before = runtime.settings(Path::new("a.x3f")).cloned();
         let paths = [PathBuf::from("a.x3f"), unloaded];
         let merrill = merrill();
-        assert!(
-            !runtime
-                .edit(
-                    &paths,
-                    &Change::Turn { clockwise: true },
-                    &|_| Some(&merrill),
-                    &mut sidecars
-                )
-                .render_changed
-        );
+        assert!(!runtime
+            .edit(
+                &paths,
+                &Change::Turn { clockwise: true },
+                &|_| Some(&merrill),
+                &mut sidecars
+            )
+            .render_changed());
         assert_eq!(runtime.settings(&paths[0]).cloned(), before);
         assert_eq!(sidecars.requested_settings(&paths[0]), None);
     }
@@ -1483,16 +1360,14 @@ mod tests {
             ..Settings::new("Sunlight", "Standard")
         };
         let merrill = merrill();
-        assert!(
-            runtime
-                .apply(
-                    &[loaded.clone(), unloaded.clone()],
-                    &copied(&pasted),
-                    &|_| Some(&merrill),
-                    &mut sidecars
-                )
-                .render_changed
-        );
+        assert!(runtime
+            .apply(
+                &[loaded.clone(), unloaded.clone()],
+                &copied(&pasted),
+                &|_| Some(&merrill),
+                &mut sidecars
+            )
+            .render_changed());
         assert_eq!(runtime.settings(&loaded).unwrap().saturation, 0.25);
         assert_eq!(runtime.settings(&unloaded), None);
         let (applied_paths, _) = applied(&mut sidecars);
@@ -1538,7 +1413,7 @@ mod tests {
         }
         assert!(apply(
             &mut runtime,
-            &[number("/exposure", 0.1, [-8., 8.])],
+            &[number("/exposure", 0.1, [-4., 4.])],
             &mut sidecars
         ));
     }
@@ -1550,7 +1425,7 @@ mod tests {
         let a = PathBuf::from("a.x3f");
         assert!(apply(
             &mut runtime,
-            &[number("/exposure", 0.1, [-8., 8.])],
+            &[number("/exposure", 0.1, [-4., 4.])],
             &mut sidecars
         ));
         let edited = runtime.settings(&a).unwrap().clone();
@@ -1638,11 +1513,11 @@ mod tests {
         let inactive = PathBuf::from("inactive.x3f");
         runtime.photos.insert(inactive.clone(), Box::default());
         assert!(runtime.editable_ready());
-        assert_eq!(runtime.snapshots().len(), 2);
+        assert!(runtime.ready());
         assert_eq!(runtime.numeric_snapshots().len(), 2);
         assert!(apply(
             &mut runtime,
-            &[number("/exposure", 0.1, [-8., 8.])],
+            &[number("/exposure", 0.1, [-4., 4.])],
             &mut sidecars
         ));
         assert!(runtime.photos[&inactive].settings.is_none());
@@ -1654,10 +1529,10 @@ mod tests {
         let mut session = session();
         assert!(apply(
             &mut runtime,
-            &[number("/exposure", 0.5, [-8., 8.])],
+            &[number("/exposure", 0.5, [-4., 4.])],
             &mut session
         ));
-        assert_eq!(runtime.settings(Path::new("a.x3f")).unwrap().exposure, 8.);
+        assert_eq!(runtime.settings(Path::new("a.x3f")).unwrap().exposure, 4.);
         assert!((runtime.settings(Path::new("b.x3f")).unwrap().exposure - 1.7).abs() < 1e-6);
         for (path, balance) in [("a.x3f", "Sunlight"), ("b.x3f", "Shade")] {
             let settings = runtime.settings(Path::new(path)).unwrap();
@@ -1667,6 +1542,54 @@ mod tests {
             assert_eq!(session.requested_settings(Path::new(path)), Some(settings));
         }
     }
+    #[test]
+    fn an_explicit_amount_wins_when_the_row_also_leaves_auto() {
+        let mut runtime = runtime();
+        let edits = [
+            Edit::Number {
+                pointer: "/sharpen_amount".into(),
+                change: NumberChange::Set(1.25),
+                range: [0., 2.],
+                mapping: Mapping::Identity,
+            },
+            Edit::Optional {
+                pointer: "/sharpen_amount".into(),
+                enabled: true,
+            },
+        ];
+        assert!(apply(&mut runtime, &edits, &mut session()));
+        for path in &runtime.editing_paths {
+            assert_eq!(runtime.settings(path).unwrap().sharpen_amount, Some(1.25));
+        }
+    }
+
+    #[test]
+    fn returning_to_the_press_restores_legal_merrill_ev_beyond_the_track() {
+        let mut runtime = runtime();
+        runtime
+            .photos
+            .get_mut(Path::new("a.x3f"))
+            .unwrap()
+            .settings
+            .as_mut()
+            .unwrap()
+            .exposure = 7.8;
+        let mut session = session();
+        for offset in [-5., 0.] {
+            let edit = Edit::Number {
+                pointer: "/exposure".into(),
+                change: NumberChange::Drag {
+                    start: Arc::from([7.8, 1.2]),
+                    offset,
+                },
+                range: [-4., 4.],
+                mapping: Mapping::Identity,
+            };
+            assert!(apply(&mut runtime, &[edit], &mut session));
+        }
+        assert_eq!(runtime.settings(Path::new("a.x3f")).unwrap().exposure, 7.8);
+    }
+
     #[test]
     fn optional_numbers_materialize_each_photos_effective_value_only_when_edited() {
         let mut runtime = quattro_runtime();
@@ -1729,15 +1652,21 @@ mod tests {
     fn reconstruction_toggle_leaf_uses_each_photos_own_defaults() {
         let mut runtime = quattro_runtime();
         let mut session = session();
-        assert!(apply_as(
-            &mut runtime,
-            ProcessingFamily::Quattro,
-            &[Edit::Assign {
-                pointer: "/reconstruction/noise_enabled".into(),
-                value: serde_json::Value::Bool(true)
-            }],
-            &mut session
-        ));
+        for (pointer, enabled) in [
+            ("/reconstruction/noise_enabled", false),
+            ("/reconstruction/detail_enabled", false),
+            ("/reconstruction/noise_enabled", true),
+        ] {
+            assert!(apply_as(
+                &mut runtime,
+                ProcessingFamily::Quattro,
+                &[Edit::Assign {
+                    pointer: pointer.into(),
+                    value: enabled.into()
+                }],
+                &mut session
+            ));
+        }
         for (path, chroma) in [("a.x3f", 1), ("b.x3f", 3)] {
             let controls = runtime
                 .settings(Path::new(path))
@@ -1756,7 +1685,8 @@ mod tests {
         for (path, color) in [("a.x3f", [0.1, 0.2, 0.3]), ("b.x3f", [0.6, 0.5, 0.4])] {
             let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
             photo.settings.as_mut().unwrap().dehaze.shadow = None;
-            photo.numeric_settings.as_mut().unwrap().dehaze.shadow = Some(color);
+            let basis = photo.settings.clone().unwrap();
+            runtime.receive_estimate(Path::new(path), &basis, Some(color));
         }
         let edits = [
             Edit::Optional {
@@ -1803,16 +1733,9 @@ mod tests {
             )));
             photo.settings.as_mut().unwrap().dehaze.shadow = None;
             // The reply that brought the estimate rendered the view at Speed.
-            let basis = photo.defaults_basis.as_mut().unwrap();
-            basis.dehaze.shadow = None;
+            let mut basis = photo.settings.clone().unwrap();
             basis.parameters.processing_quality = foveonic::render::ProcessingQuality::Speed;
-            photo.reset_settings = Some(Settings {
-                dehaze: foveonic::render::DehazeControls {
-                    shadow: Some(color),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+            runtime.receive_estimate(Path::new(path), &basis, Some(color));
         }
         let freeze = Edit::Optional {
             pointer: "/dehaze/shadow".into(),
@@ -1831,35 +1754,46 @@ mod tests {
     fn mixed_camera_edits_clamp_to_each_targets_supported_range() {
         let mut runtime = runtime();
         for (path, model, exposure) in [
-            ("a.x3f", "SIGMA sd Quattro", 1.9),
-            ("b.x3f", "SIGMA DP2 Merrill", 3.9),
+            ("a.x3f", "SIGMA sd Quattro", 3.9),
+            ("b.x3f", "SIGMA DP2 Merrill", 2.9),
         ] {
             let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
             photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), model.into())].into(),
             )));
-            photo.settings.as_mut().unwrap().exposure = exposure;
+            let settings = photo.settings.as_mut().unwrap();
+            settings.exposure = exposure;
+            settings.sharpen_amount = Some(0.25);
         }
         assert!(apply(
             &mut runtime,
-            &[number("/exposure", 0.5, [-2., 2.])],
+            &[
+                number("/exposure", 0.5, [-4., 4.]),
+                number("/sharpen_amount", -0.5, [-2., 2.]),
+            ],
             &mut session()
         ));
-        assert_eq!(runtime.settings(Path::new("a.x3f")).unwrap().exposure, 2.);
-        assert_eq!(runtime.settings(Path::new("b.x3f")).unwrap().exposure, 4.);
+        let quattro = runtime.settings(Path::new("a.x3f")).unwrap();
+        let merrill = runtime.settings(Path::new("b.x3f")).unwrap();
+        assert_eq!((quattro.exposure, merrill.exposure), (4., 3.4));
+        assert_eq!(quattro.sharpen_amount, Some(-0.25));
+        assert_eq!(merrill.sharpen_amount, Some(0.));
     }
 
     #[test]
-    fn pending_rendering_defaults_block_only_dependent_manual_actions() {
+    fn pending_metadata_blocks_only_dependent_manual_actions() {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
             photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), "SIGMA sd Quattro".into())].into(),
             )));
+            photo.defaults = None;
             photo.settings.as_mut().unwrap().exposure = 0.;
             photo.settings.as_mut().unwrap().rendering = foveonic::render::Rendering::Monochrome;
         }
-        assert!(!runtime.optional_readiness()[0].1);
+        assert!(!runtime
+            .targets()
+            .all(|photo| photo.numeric_settings(None).sharpen_amount.is_some()));
         let off = Edit::Optional {
             pointer: "/sharpen_amount".into(),
             enabled: true,
@@ -1881,13 +1815,14 @@ mod tests {
             &mut session()
         ));
         for photo in runtime.photos.values_mut() {
-            photo.defaults_basis = photo.settings.clone();
-            photo.reset_settings = Some(Settings {
+            photo.defaults = Some(Settings {
                 sharpen_amount: Some(1.3),
                 ..Default::default()
             });
         }
-        assert!(runtime.optional_readiness()[0].1);
+        assert!(runtime
+            .targets()
+            .all(|photo| photo.numeric_settings(None).sharpen_amount.is_some()));
         assert!(apply(&mut runtime, &[off], &mut session()));
         assert!(runtime.photos.values().all(|photo| photo
             .settings
@@ -1901,8 +1836,8 @@ mod tests {
     fn automatic_manual_round_trip_uses_automatic_default_not_the_previous_manual_value() {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
-            photo.numeric_settings.as_mut().unwrap().sharpen_amount = Some(0.9);
-            photo.reset_settings = Some(Settings {
+            photo.settings.as_mut().unwrap().sharpen_amount = None;
+            photo.defaults = Some(Settings {
                 sharpen_amount: Some(0.25),
                 ..Default::default()
             });
@@ -1924,22 +1859,22 @@ mod tests {
     }
 
     #[test]
-    fn wb_dependent_automatic_defaults_wait_for_a_render_while_exposure_edits_apply() {
+    fn missing_calibration_leaves_exposure_editable() {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
             photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
                 [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
             )));
-            photo.settings.as_mut().unwrap().white_balance = "Overcast".into();
-            photo.reset_settings = Some(Settings {
-                color_dq_gain: Some(0.4),
-                ..Default::default()
-            });
+            let mut s = photo.settings.clone().unwrap();
+            s.white_balance = "Overcast".into();
+            photo.set_settings(s);
         }
-        // Merrill color Auto sharpening and ColorDQ both follow the noise
-        // tables, which depend on white balance.
-        assert!(!runtime.optional_readiness()[0].1);
-        assert!(!runtime.optional_readiness()[1].1);
+        assert!(!runtime
+            .targets()
+            .all(|photo| photo.numeric_settings(None).sharpen_amount.is_some()));
+        assert!(!runtime
+            .targets()
+            .all(|photo| photo.numeric_settings(None).color_dq_gain.is_some()));
         assert!(!apply(
             &mut runtime,
             &[Edit::Optional {
@@ -1964,7 +1899,7 @@ mod tests {
                 chroma: 4,
                 ..Default::default()
             });
-            photo.reset_settings = Some(Settings {
+            photo.defaults = Some(Settings {
                 reconstruction: Some(foveonic::noise::Controls {
                     chroma,
                     ..Default::default()
@@ -2026,5 +1961,31 @@ mod tests {
             .as_ref()
             .unwrap()
             .exposure_auto));
+    }
+    #[test]
+    fn exposure_drag_uses_the_effective_value_even_without_a_recommendation() {
+        let mut runtime = runtime();
+        for (path, compensation) in [("a.x3f", None), ("b.x3f", Some("-1"))] {
+            let mut properties = std::collections::BTreeMap::<String, String>::new();
+            properties.insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+            if let Some(compensation) = compensation {
+                properties.insert("EXPCOMP".into(), compensation.into());
+            }
+            let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
+            photo.metadata = Some(Arc::new(crate::metadata::test_metadata(
+                properties.into_iter().collect(),
+            )));
+            photo.settings.as_mut().unwrap().exposure_auto = true;
+        }
+        assert!(apply(
+            &mut runtime,
+            &[number("/exposure", 0.5, [-4., 4.])],
+            &mut session()
+        ));
+        for (path, expected) in [("a.x3f", 0.5), ("b.x3f", 1.5)] {
+            let settings = runtime.settings(Path::new(path)).unwrap();
+            assert_eq!(settings.exposure, expected);
+            assert!(!settings.exposure_auto);
+        }
     }
 }

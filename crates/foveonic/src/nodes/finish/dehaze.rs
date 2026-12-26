@@ -1,5 +1,7 @@
 //! Estimates dark-channel haze and applies bounded correction in recipe-supplied camera RGB.
 
+pub(crate) const ANALYSIS_OUTPUT: &str = "dehaze.analysis";
+
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{Context, ReadGuard},
@@ -327,7 +329,7 @@ impl PreparedNode for Analysis {
             params: b.uniform(),
             work: EstimateWork::declare(b, self.params),
             input: b.input(Linear(self.space), Global, Whole),
-            output: b.output("dehaze.analysis", DehazeAnalysis, Inherited),
+            output: b.output(ANALYSIS_OUTPUT, DehazeAnalysis, Inherited),
         }
     }
     fn execute(&self, ctx: &mut Run<AnalysisPorts>, ports: AnalysisPorts) -> Result<Self::Output> {

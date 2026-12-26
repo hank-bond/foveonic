@@ -217,18 +217,105 @@ fn a_conversions_entries_replace_the_recipes_for_the_same_control() {
     use serde_json::json;
     let mut library = Library::default();
     let preset = [
-        ("/saturation".to_owned(), json!(0.4)),
-        ("/exposure".to_owned(), json!(0.5)),
+        ("/saturation".to_owned(), json!(0.7)),
+        ("/exposure".to_owned(), json!(5.0)),
+        ("/exposure_auto".to_owned(), json!(true)),
     ];
     library.save("Muted", |_| true, preset.into()).unwrap();
     let mut conversion = conversion(
         RecipeSource::Preset("Muted".into()),
         Destination::BesideOriginals,
     );
-    conversion.entries = [("/saturation".to_owned(), json!(1.2))].into();
-    let entries = conversion
-        .entries_for(&library, crate::source::ProcessingFamily::Merrill, None)
+    conversion.entries = [
+        ("/exposure_auto".to_owned(), json!(false)),
+        ("/exposure".to_owned(), json!(0.4)),
+    ]
+    .into();
+    let record = MetadataSummary::new(
+        [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        Default::default(),
+    )
+    .unwrap();
+    let (settings, skipped) = conversion.settings_for(&library, &record, None).unwrap();
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(settings.saturation, 0.7);
+    assert_eq!(settings.exposure, 0.4);
+    assert!(!settings.exposure_auto);
+}
+
+#[test]
+fn leaving_auto_keeps_each_photos_exposure_before_changing_the_source() {
+    use crate::source::AutoExposureCompensation::{Both, Dial};
+    let mut job = conversion(RecipeSource::Sidecar, Destination::BesideOriginals);
+    let library = Library::default();
+    for (model, dial, net, expected) in [
+        ("SIGMA DP2 Merrill", "0", "-2", 2.),
+        ("SIGMA DP2 Merrill", "0", "2", -2.),
+        ("SIGMA DP2 Merrill", "", "", 0.),
+        ("SIGMA dp2 Quattro", "0", "-3", 3.),
+        ("SIGMA dp2 Quattro", "0", "4", -4.),
+    ] {
+        let record = MetadataSummary::new(
+            [
+                ("CAMMODEL".into(), model.into()),
+                ("EXPCOMP".into(), dial.into()),
+                ("EXPNET".into(), net.into()),
+            ]
+            .into(),
+            Default::default(),
+        )
         .unwrap();
-    assert_eq!(entries["/saturation"], json!(1.2));
-    assert_eq!(entries["/exposure"], json!(0.5));
+        let mut saved = render::camera_settings(&record, None).unwrap();
+        saved.exposure = 1.75;
+        for (auto, old, new, amount) in [
+            (true, Both, Both, expected),
+            (true, Both, Dial, expected),
+            (true, Dial, Both, 0.),
+            (false, Both, Both, saved.exposure),
+        ] {
+            saved.exposure_auto = auto;
+            saved.exposure_auto_compensation = old;
+            job.entries = [("/exposure_auto".into(), false.into())].into();
+            if old != new {
+                job.entries
+                    .insert("/exposure_auto_compensation".into(), serde_json::json!(new));
+            }
+            let (manual, skipped) = job.settings_for(&library, &record, Some(&saved)).unwrap();
+            assert!(skipped.is_empty(), "{skipped:?}");
+            assert!(!manual.exposure_auto);
+            assert_eq!(manual.exposure, amount);
+            assert_eq!(manual.exposure_auto_compensation, new);
+        }
+    }
+}
+
+#[test]
+fn a_refused_manual_override_keeps_auto_and_accepts_shadows() {
+    let record = MetadataSummary::new(
+        [("CAMMODEL".into(), "SIGMA dp2 Quattro".into())].into(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut saved = render::camera_settings(&record, None).unwrap();
+    saved.exposure_auto = true;
+    saved.exposure = 0.25;
+    let mut job = conversion(RecipeSource::Sidecar, Destination::BesideOriginals);
+    for (flag, value) in [("--exposure", "5"), ("--shadows", "0.25")] {
+        for (id, value) in render::controls::lookup(flag)
+            .unwrap()
+            .entries(Some(value))
+            .unwrap()
+        {
+            job.entries.insert(id.into(), value);
+        }
+    }
+    let (settings, skipped) = job
+        .settings_for(&Library::default(), &record, Some(&saved))
+        .unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].id, "/exposure");
+    assert_eq!(skipped[0].value, 5.);
+    assert_eq!(settings.tone.shadows, 0.25);
+    assert!(settings.exposure_auto);
+    assert_eq!(settings.exposure, 0.25);
 }

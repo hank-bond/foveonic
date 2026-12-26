@@ -2,7 +2,7 @@
 summary: "Editor tools share As Shot white-balance bias, scoped presets, architecture defaults and transient Before comparisons."
 kind: reference
 status: accepted
-implementation: conforming
+implementation: incomplete
 ---
 
 # Editor workflow controls
@@ -43,9 +43,9 @@ Exposure, Sharpen, ColorDQ and the highlight correction threshold are automatic 
 - A small blue vertical mark on the slider track **must** show the automatic value whenever it is known, in Auto and in manual. The slider **must not** snap to it.
 - Command-click on macOS, or Ctrl-click elsewhere, anywhere on the slider (handle or track) or on the value box turns Auto on. The modifier-click **must not** also move the value. A plain click or drag on the slider still sets a manual value. Typing `auto` or `a` in any letter case and pressing Enter also turns it on. Only these two routes turn Auto on. Dragging onto the mark, typing the same number, resetting to a manual default or pasting a manual value **must not**.
 - Dragging the slider or value, or typing a number, makes the row manual. The modifier-click on the slider or value box while in Auto keeps the exact automatic value as the manual value, so the modifier-click toggles.
-- When the automatic value is not known yet, because the photo has not rendered, or does not exist, such as Exposure without the selected recorded compensation, the row shows no mark and turning Auto on does nothing.
+- Show metadata-derived marks as soon as the metadata and recipe are ready, even if rendering fails. While a recommendation is pending or unavailable, omit its mark and leave a request to turn Auto on unapplied. Exposure without the selected recorded compensation has no mark. An existing Auto exposure then starts a drag at 0 EV.
 - Double-clicking the slider resets the row to its default, as for other rows.
-- With several photos, each follows its own automatic value and an edit moves each from its own value. Differing values read `Multi`. The mark appears only when every photo's automatic value is known and equal. The value box reads `auto` when every photo is in Auto. Turning Auto on needs every photo's automatic value.
+- With several photos, consider only those [offering the control](./multi-edit.md#editing-behavior). Each follows its own automatic value and an edit moves each from its own value. Differing values read `Multi`. The mark appears only when every photo's automatic value is known and equal. The value box reads `auto` when every photo is in Auto. Turning Auto on needs every photo's automatic value.
 
 The modifier follows the existing navigator convention: ⌘ in help on macOS and Ctrl elsewhere.
 

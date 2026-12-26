@@ -16,7 +16,7 @@ use crate::{browser::Summary, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
     render::Settings,
-    source::{Metadata, MetadataSummary, ProcessingFamily},
+    source::{Metadata, ProcessingFamily},
 };
 
 const NO_SELECTION_NOTICE: &str = "Select a photo to edit it.";
@@ -30,15 +30,10 @@ fn notice(ui: &mut egui::Ui, text: &str) -> bool {
     false
 }
 
-/// The capture's exposure compensation, which Auto exposure follows.
-fn capture_exposure(summary: &MetadataSummary) -> foveonic::source::CaptureExposureCompensation {
-    summary.choices.exposure_compensation
-}
-
 /// The panel for the selected photo's camera family, which its summary gives.
-/// Without a selected photo or a read summary there is no family, so the
-/// panel is a notice and no controls.
-/// Full `metadata` adds camera presets once a render has read it. Controls
+/// An unreadable focus shows a notice. Other editing targets can still
+/// offer their shared sharpening section.
+/// Full `metadata` adds camera presets once the original is read. Controls
 /// draw `settings`, the selected photo's, and push their edits. `range_preview`
 /// is the viewed Advanced color range, which is view state rather than an edit.
 pub fn processing(
@@ -54,7 +49,10 @@ pub fn processing(
         Some(Summary::Read(summary)) => summary,
         None => return notice(ui, NO_SELECTION_NOTICE),
         Some(Summary::Pending) => return notice(ui, READING_NOTICE),
-        Some(Summary::Unreadable) => return notice(ui, UNREADABLE_NOTICE),
+        Some(Summary::Unreadable) => {
+            notice(ui, UNREADABLE_NOTICE);
+            return common::other_photos(ui, settings);
+        }
     };
     let show = match summary.family {
         ProcessingFamily::Classic => classic::show,
@@ -65,4 +63,4 @@ pub fn processing(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

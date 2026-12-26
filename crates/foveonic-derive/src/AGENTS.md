@@ -1,5 +1,5 @@
 ---
-summary: "NodeParameters visits struct fields and Operations forwards calls to marked enum variants."
+summary: "ControlInputs describes marked recipe fields, NodeParameters visits struct fields and Operations forwards calls to marked enum variants."
 ---
 
 # Processor derives
@@ -12,6 +12,6 @@ Keep field visits independent of field names and types. Generate conversions and
 
 ### Source files
 
-- **[lib.rs](./lib.rs)** Enumerates parameter fields and registered operation variants for the processor.
+- **[lib.rs](./lib.rs)** Derives recipe inputs, parameter field visits and registered operation variants.
 
 <!-- INDEX:END -->

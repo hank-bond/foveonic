@@ -3,7 +3,7 @@
 use super::recipes::quattro::{
     EXPOSURE_RANGE as QUATTRO_EXPOSURE, SHARPENING_RANGE as QUATTRO_SHARPENING,
 };
-use super::{Settings, AS_SHOT};
+use super::{Settings, UniversalSharpening, AS_SHOT};
 use crate::noise::TextureControls;
 use crate::source::{CameraOffers, MetadataSummary, ProcessingFamily, Result};
 use serde_json::Value as Json;
@@ -14,6 +14,55 @@ use ProcessingFamily::{Classic, Merrill, Quattro};
 /// a preset, a family's defaults and command-line flags are all one of these.
 pub type Entries = BTreeMap<String, Json>;
 
+/// A recipe input that hosts can read without repeating the path or field selection.
+pub struct Input<S, T, D = ()> {
+    pub id: &'static str,
+    pub(crate) get: fn(&S) -> T,
+    pub domain: D,
+}
+
+impl<S, T, D> Input<S, T, D> {
+    pub fn read(&self, source: &S) -> T {
+        (self.get)(source)
+    }
+}
+
+pub type NumberInput<S> = Input<S, f32, std::ops::RangeInclusive<f32>>;
+
+impl<S> NumberInput<S> {
+    const fn on<const N: usize>(self, families: [ProcessingFamily; N]) -> Offers<N> {
+        let range = Value::Number(*self.domain.start(), *self.domain.end());
+        Offers {
+            id: self.id,
+            values: offered(families, range),
+        }
+    }
+}
+
+struct Offers<const N: usize> {
+    id: &'static str,
+    values: [(ProcessingFamily, Value); N],
+}
+
+impl<const N: usize> Offers<N> {
+    const fn named(&'static self, label: &'static str) -> Control {
+        control(self.id, label, &self.values)
+    }
+}
+
+/// The source of an automatic recommendation. A manual amount can still
+/// show its recommendation, so selection and value are independent.
+#[derive(Clone, Copy)]
+pub enum Automatic {
+    Metadata {
+        selected: fn(&Settings) -> bool,
+        amount: fn(&Settings, &MetadataSummary, &Settings) -> Option<f32>,
+    },
+    Graph(&'static str),
+}
+
+pub const DEHAZE_ANALYSIS: &str = crate::nodes::finish::dehaze::ANALYSIS_OUTPUT;
+
 /// One editing control.
 pub struct Control {
     /// Where it sits in the saved recipe, as a JSON pointer. Presets,
@@ -22,6 +71,7 @@ pub struct Control {
     pub id: &'static str,
     /// What messages call it, in lower case.
     pub label: &'static str,
+    pub automatic: Option<Automatic>,
     /// The families that offer it, with the values each takes.
     pub offers: &'static [(ProcessingFamily, Value)],
     /// Its command-line flags, in the order help lists them.
@@ -138,6 +188,11 @@ const UNLIMITED: f32 = f32::INFINITY;
 /// Classic offers it as a switch. Merrill and Quattro offer only its fields,
 /// and writing one into a recipe without the part fills it first.
 const NOISE: &str = "/reconstruction";
+const CROP: &str = "/crop";
+const ROTATION: &str = "/rotation";
+const EXPOSURE: &str = "/exposure";
+const AUTO_EXPOSURE: &str = "/exposure_auto";
+const AUTO_SOURCE: &str = "/exposure_auto_compensation";
 const ALL: [ProcessingFamily; 3] = [Merrill, Quattro, Classic];
 const METHODS: &[(&str, &str)] = &[("reference", "reference"), ("universal", "universal")];
 const MONOCHROME: &[(&str, &str)] = &[("/rendering", "\"monochrome\"")];
@@ -177,10 +232,18 @@ const fn control(
         label,
         offers,
         flags: &[],
+        automatic: None,
     }
 }
 
 impl Control {
+    const fn automatic(self, source: Automatic) -> Self {
+        Self {
+            automatic: Some(source),
+            ..self
+        }
+    }
+
     const fn flags(self, flags: &'static [Flag]) -> Self {
         Self { flags, ..self }
     }
@@ -230,20 +293,29 @@ pub const CONTROLS: &[Control] = &[
     control("/monochrome/banding", "monochrome banding", &offered([Merrill], NOISE_LEVEL))
         .flags(&[flag("mono-banding", "Merrill monochrome column correction. Selects monochrome").also(MONOCHROME)]),
     control("/monochrome_smoothness", "monochrome Smooth/Crisp", &offered([Quattro], Value::Automatic(0., 1.)))
+        .automatic(Automatic::Metadata {
+            selected: |s| s.monochrome_smoothness.is_none(),
+            amount: |_, _, defaults| defaults.monochrome_smoothness,
+        })
         .flags(&[flag("mono-smoothness", "Quattro monochrome Smooth/Crisp. Selects monochrome").also(MONOCHROME)]),
     control("/monochrome/detail_enabled", "monochrome detail", &offered([Merrill], Value::Switch)),
     control("/monochrome/texture/fine", "monochrome fine detail", &offered([Merrill], DETAIL)),
     control("/monochrome/texture/coarse", "monochrome coarse detail", &offered([Merrill], DETAIL)),
     control("/monochrome/texture/fine_size", "monochrome fine size", &offered([Merrill], BOUNDARY)),
     control("/monochrome/texture/coarse_size", "monochrome coarse size", &offered([Merrill], BOUNDARY)),
-    control("/exposure", "exposure", &[
+    control(EXPOSURE, "exposure", &[
         (Merrill, Value::Number(-UNLIMITED, UNLIMITED)),
         (Classic, Value::Number(-UNLIMITED, UNLIMITED)),
         (Quattro, Value::Number(QUATTRO_EXPOSURE[0], QUATTRO_EXPOSURE[1])),
-    ]).flags(&[flag("exposure", "Exposure in stops. Turns automatic exposure off").also(&[("/exposure_auto", "false")])]),
-    control("/exposure_auto", "automatic exposure", &offered(ALL, Value::Switch))
+    ])
+        .automatic(Automatic::Metadata {
+            selected: |s| s.exposure_auto,
+            amount: |s, record, _| s.recommended_exposure(record),
+        })
+        .flags(&[flag("exposure", "Exposure in stops. Turns automatic exposure off").also(&[(AUTO_EXPOSURE, "false")])]),
+    control(AUTO_EXPOSURE, "automatic exposure", &offered(ALL, Value::Switch))
         .flags(&[flag("auto-exposure", "Undo the capture's exposure compensation per photo")]),
-    control("/exposure_auto_compensation", "automatic exposure source",
+    control(AUTO_SOURCE, "automatic exposure source",
         &offered(ALL, Value::Choice(&[("bracket", "bracket"), ("dial", "dial"), ("both", "both")])))
         .flags(&[flag("auto-exposure-compensation", "Which compensation automatic exposure undoes")]),
     control("/photographic/tone_method", "tone method", &offered(ALL, Value::Choice(METHODS)))
@@ -265,6 +337,7 @@ pub const CONTROLS: &[Control] = &[
     control("/dehaze/amount", "dehaze", &offered(ALL, Value::Number(-100., 100.)))
         .flags(&[flag("dehaze", "Remove or add haze")]),
     control("/dehaze/shadow", "haze color", &offered(ALL, Value::Any))
+        .automatic(Automatic::Graph(DEHAZE_ANALYSIS))
         .flags(&[flag("haze-color", "Haze color in normalized linear sRGB")
             .form(Form::Custom { form: "auto|R,G,B", parse: haze_color })]),
     control("/white_balance_bias/warmth", "warmth", &offered(ALL, UNIT))
@@ -293,21 +366,26 @@ pub const CONTROLS: &[Control] = &[
             .form(Form::Custom { form: "R,O,Y,G,C,B,P,M", parse: color_sensitivity })]),
     control("/photographic/color_editor/master", "all colors", &offered(ALL, Value::Any)),
     control("/photographic/color_editor/advanced", "custom color ranges", &offered(ALL, Value::Any)),
-    control("/photographic/sharpening/method", "sharpening method", &offered(ALL, Value::Choice(METHODS)))
+    control(UniversalSharpening::METHOD.id, "sharpening method", &offered(ALL, Value::Choice(METHODS)))
         .flags(&[flag("sharpen-method", "The camera's own sharpening or universal sharpening")]),
-    control("/photographic/sharpening/amount", "universal sharpening", &offered(ALL, Value::Number(0., 4.)))
+    UniversalSharpening::AMOUNT.on(ALL).named("universal sharpening")
         .flags(&[flag("universal-sharpen", "Universal sharpening amount")]),
-    control("/photographic/sharpening/radius", "sharpening radius", &offered(ALL, Value::Number(0.3, 4.)))
+    UniversalSharpening::RADIUS.on(ALL).named("sharpening radius")
         .flags(&[flag("sharpen-radius", "Universal sharpening radius in pixels")]),
-    control("/photographic/sharpening/threshold", "sharpening threshold", &offered(ALL, Value::Number(0., 0.2)))
+    UniversalSharpening::THRESHOLD.on(ALL).named("sharpening threshold")
         .flags(&[flag("sharpen-threshold", "Universal sharpening threshold")]),
-    control("/photographic/sharpening/halo_suppression", "halo suppression", &offered(ALL, Value::Number(0., 1.)))
+    UniversalSharpening::HALO_SUPPRESSION.on(ALL).named("halo suppression")
         .flags(&[flag("halo-suppression", "Universal sharpening halo suppression")]),
-    control("/sharpen_amount", "sharpening", &[
+    control(Settings::SHARPEN_AMOUNT.id, "sharpening", &[
         (Merrill, Value::Automatic(0., UNLIMITED)),
         (Classic, Value::Automatic(0., UNLIMITED)),
         (Quattro, Value::Automatic(QUATTRO_SHARPENING[0], QUATTRO_SHARPENING[1])),
-    ]).flags(&[flag("sharpen", "The camera's sharpening amount")
+    ])
+        .automatic(Automatic::Metadata {
+            selected: |s| s.sharpen_amount.is_none(),
+            amount: |_, _, defaults| defaults.sharpen_amount,
+        })
+        .flags(&[flag("sharpen", "The camera's sharpening amount")
         .form(Form::Custom { form: "auto|off|AMOUNT", parse: sharpen })]),
     control("/tone_enabled", "Tone section", &offered(ALL, Value::Switch))
         .flags(&[flag("tone-section", "Apply the Tone section")]),
@@ -315,7 +393,7 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("saturation-section", "Apply the Saturation section")]),
     control("/color_editor_enabled", "Color Range section", &offered(ALL, Value::Switch))
         .flags(&[flag("color-range-section", "Apply the Color Range section")]),
-    control("/sharpening_enabled", "Sharpening section", &offered(ALL, Value::Switch))
+    control(Settings::SHARPENING_ENABLED.id, "Sharpening section", &offered(ALL, Value::Switch))
         .flags(&[flag("sharpening-section", "Apply the Sharpening section")]),
     control("/corrections_enabled", "Corrections section", &offered(ALL, Value::Switch))
         .flags(&[flag("corrections-section", "Apply the Corrections section")]),
@@ -338,6 +416,10 @@ pub const CONTROLS: &[Control] = &[
     control("/highlight_restoration", "highlight restoration", &offered([Merrill, Classic], Value::Switch))
         .flags(&[flag("highlight-restoration", "Restore clipped highlight color")]),
     control("/highlight_threshold_ev", "highlight threshold", &offered([Merrill], Value::Automatic(-2., 2.)))
+        .automatic(Automatic::Metadata {
+            selected: |s| s.highlight_threshold_ev.is_none(),
+            amount: |_, _, defaults| defaults.highlight_threshold_ev,
+        })
         .flags(&[flag("highlight-threshold", "Merrill clip threshold in EV from the camera's")]),
     control("/highlight_mode", "highlight method", &offered([Merrill], Value::Choice(&[("classic", "classic"), ("color-field", "color_field")])))
         .flags(&[flag("highlight-mode", "Merrill highlight restoration method")
@@ -346,10 +428,18 @@ pub const CONTROLS: &[Control] = &[
     control("/color_field/selectivity", "color-field selectivity", &offered([Merrill], Value::Number(0., 1.)))
         .flags(&[flag("color-field-selectivity", "How strongly color-field restoration rejects inconsistent evidence")]),
     control("/highlight_amount", "highlight recovery", &offered([Quattro], Value::Automatic(0., 1.)))
+        .automatic(Automatic::Metadata {
+            selected: |s| s.highlight_amount.is_none(),
+            amount: |_, _, defaults| defaults.highlight_amount,
+        })
         .flags(&[flag("highlight-amount", "Quattro highlight recovery")]),
     control("/row_correction", "row correction", &offered([Merrill], Value::Switch))
         .flags(&[flag("row-correction", "Reduce per-row sensor banding")]),
     control("/color_dq_gain", "ColorDQ gain", &offered([Merrill], Value::Automatic(0., UNLIMITED)))
+        .automatic(Automatic::Metadata {
+            selected: |s| s.color_dq_gain.is_none(),
+            amount: |_, _, defaults| defaults.color_dq_gain,
+        })
         .flags(&[flag("color-dq-gain", "Override the ColorDQ gain. 0 turns it off")]),
     control(NOISE, "noise reduction", &offered([Classic], Value::Present))
         .flags(&[flag("reconstruction", "Classic noise processing. Other cameras use --no-noise and --no-detail-restoration")
@@ -385,8 +475,8 @@ pub const CONTROLS: &[Control] = &[
             .also(&[("/merrill_banding/enabled", "true")])]),
     control("/merrill_banding/rows", "row banding curve", &offered([Merrill], Value::Any)),
     control("/merrill_banding/columns", "column banding curve", &offered([Merrill], Value::Any)),
-    control("/crop", "crop", &offered(ALL, Value::Any)),
-    control("/rotation", "rotation", &offered(ALL, Value::Any)),
+    control(CROP, "crop", &offered(ALL, Value::Any)),
+    control(ROTATION, "rotation", &offered(ALL, Value::Any)),
 ];
 
 /// The control with this id.
@@ -405,6 +495,13 @@ pub fn offers_control(family: ProcessingFamily, id: &str) -> bool {
 /// control's id, a part of one or a group of them. Several photos edited
 /// together share only such fields.
 pub fn offers(family: ProcessingFamily, pointer: &str) -> bool {
+    matching(family, pointer).next().is_some()
+}
+
+fn matching(
+    family: ProcessingFamily,
+    pointer: &str,
+) -> impl Iterator<Item = &'static Control> + '_ {
     let within = |inner: &str, outer: &str| {
         inner
             .strip_prefix(outer)
@@ -413,7 +510,7 @@ pub fn offers(family: ProcessingFamily, pointer: &str) -> bool {
     // An optional part offered as a whole offers none of its fields alone.
     CONTROLS
         .iter()
-        .any(|control| match control.value_for(family) {
+        .filter(move |control| match control.value_for(family) {
             Some(Value::Present) => within(control.id, pointer),
             Some(_) => within(pointer, control.id) || within(control.id, pointer),
             None => false,
@@ -441,6 +538,23 @@ pub fn camera_offers(id: &str, record: &MetadataSummary, option: &str) -> bool {
 }
 
 impl Control {
+    /// A supported slider can be on Auto while its amount is still pending.
+    pub fn automatic_number(
+        &self,
+        settings: &Settings,
+        record: &MetadataSummary,
+        defaults: Option<&Settings>,
+    ) -> Option<(bool, Option<f32>)> {
+        let Automatic::Metadata { selected, amount } = self.automatic? else {
+            return None;
+        };
+        self.value_for(record.family)?;
+        Some((
+            selected(settings),
+            defaults.and_then(|d| amount(settings, record, d)),
+        ))
+    }
+
     /// The values `family` takes, when it offers this control.
     pub fn value_for(&self, family: ProcessingFamily) -> Option<Value> {
         self.offers
@@ -468,27 +582,164 @@ fn recipe(settings: &Settings) -> Json {
 /// The settings `recipe` holds, with `settings`' render parameters, which
 /// the saved recipe does not hold.
 fn read(recipe: Json, settings: &Settings) -> Result<Settings> {
-    let mut read: Settings = serde_json::from_value(recipe)?;
-    read.parameters = settings.parameters.clone();
-    read.validate_values()?;
-    Ok(read)
+    settings.with_recipe(serde_json::from_value(recipe)?)
 }
 
-/// The entries of every control `family` offers, as `settings` hold them.
-/// A control inside an optional part the settings do not hold has none.
+fn decode<T: serde::de::DeserializeOwned>(
+    entries: &Entries,
+    id: &str,
+) -> std::result::Result<Option<T>, Skipped> {
+    let Some(value) = entries.get(id) else {
+        return Ok(None);
+    };
+    serde_json::from_value(value.clone())
+        .map(Some)
+        .map_err(|error| Skipped {
+            id: id.into(),
+            value: value.clone(),
+            why: Why::Invalid(error.to_string()),
+        })
+}
+
+/// Crop coordinates belong to the rotated photo. A turn changes both together.
+#[derive(Clone, Copy)]
+pub struct Framing {
+    pub rotation: crate::rotation::Rotation,
+    pub crop: crate::crop::Crop,
+}
+
+impl Framing {
+    pub fn turned(settings: &Settings, clockwise: bool) -> Self {
+        let mut rotation = settings.rotation;
+        let mut crop = settings.crop;
+        rotation.turn(clockwise, &mut crop);
+        Self { rotation, crop }
+    }
+
+    fn from_entries(entries: &Entries, settings: &Settings) -> std::result::Result<Self, Skipped> {
+        Ok(Self {
+            rotation: decode(entries, ROTATION)?.unwrap_or(settings.rotation),
+            crop: decode(entries, CROP)?.unwrap_or(settings.crop),
+        })
+    }
+
+    pub fn applied_to(self, settings: &Settings) -> (Settings, Vec<Skipped>) {
+        let mut result = settings.clone();
+        let skipped = self.apply(&mut result).err().into_iter().collect();
+        (result, skipped)
+    }
+
+    fn apply(self, settings: &mut Settings) -> std::result::Result<(), Skipped> {
+        self.rotation.validate().map_err(|error| Skipped {
+            id: ROTATION.into(),
+            value: serde_json::json!(self.rotation),
+            why: Why::Invalid(error.to_string()),
+        })?;
+        self.crop.validate().map_err(|error| Skipped {
+            id: CROP.into(),
+            value: serde_json::json!(self.crop),
+            why: Why::Invalid(error.to_string()),
+        })?;
+        settings.rotation = self.rotation;
+        settings.crop = self.crop;
+        Ok(())
+    }
+}
+
+/// Auto keeps the manual amount stored by version 1 recipes. Leaving Auto
+/// without a new amount uses the current effective EV instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Exposure {
+    Auto { manual: f32 },
+    Manual(f32),
+}
+
+impl Exposure {
+    fn from_entries(
+        entries: &Entries,
+        settings: &Settings,
+        record: &MetadataSummary,
+    ) -> std::result::Result<Self, Skipped> {
+        let amount = decode(entries, EXPOSURE)?;
+        let auto = decode(entries, AUTO_EXPOSURE)?;
+        Ok(if auto.unwrap_or(false) {
+            Self::Auto {
+                manual: amount.unwrap_or(settings.exposure),
+            }
+        } else {
+            Self::Manual(amount.unwrap_or_else(|| settings.effective_exposure(record)))
+        })
+    }
+
+    /// Validate the complete choice before changing either saved field.
+    fn apply(
+        self,
+        settings: &mut Settings,
+        record: &MetadataSummary,
+    ) -> std::result::Result<(), Skipped> {
+        let ev = match self {
+            Self::Auto { manual } => manual,
+            Self::Manual(ev) => ev,
+        };
+        let value = Json::from(ev);
+        let kind = find(EXPOSURE).unwrap().value_for(record.family).unwrap();
+        kind.check(&value)
+            .and_then(|()| Settings::validate_exposure(ev).map_err(|e| e.to_string()))
+            .map_err(|why| Skipped {
+                id: EXPOSURE.into(),
+                value,
+                why: Why::Invalid(why),
+            })?;
+        settings.exposure = ev;
+        settings.exposure_auto = matches!(self, Self::Auto { .. });
+        Ok(())
+    }
+}
+
+/// A field may name part of a control (a colour channel) or several
+/// controls (a bias reset). An exact ID always denotes just that control.
+pub fn assignments<'a>(
+    recipe: &Json,
+    family: ProcessingFamily,
+    fields: impl IntoIterator<Item = &'a str>,
+) -> Entries {
+    let mut result = Entries::new();
+    for field in fields {
+        if let Some(control) = find(field) {
+            control.collect(recipe, family, &mut result);
+        } else {
+            for control in matching(family, field) {
+                control.collect(recipe, family, &mut result);
+            }
+        }
+    }
+    result
+}
+
+impl Control {
+    fn collect(&self, recipe: &Json, family: ProcessingFamily, result: &mut Entries) {
+        let Some(kind) = self.value_for(family) else {
+            return;
+        };
+        let Some(value) = recipe.pointer(self.id) else {
+            return;
+        };
+        let value = match kind {
+            Value::Present => Json::Bool(!value.is_null()),
+            _ => value.clone(),
+        };
+        result.insert(self.id.into(), value);
+    }
+}
+
+/// The entries of every control the family offers and the recipe holds.
 pub fn entries(settings: &Settings, family: ProcessingFamily) -> Entries {
     let recipe = recipe(settings);
-    CONTROLS
-        .iter()
-        .filter_map(|control| {
-            let value = recipe.pointer(control.id)?;
-            let value = match control.value_for(family)? {
-                Value::Present => Json::Bool(!value.is_null()),
-                _ => value.clone(),
-            };
-            Some((control.id.to_owned(), value))
-        })
-        .collect()
+    let mut entries = Entries::new();
+    for control in CONTROLS {
+        control.collect(&recipe, family, &mut entries);
+    }
+    entries
 }
 
 /// Give a photo whose settings are `settings` each entry its family offers,
@@ -501,10 +752,40 @@ pub fn apply(
     settings: &Settings,
     record: &MetadataSummary,
 ) -> (Settings, Vec<Skipped>) {
+    let mut applied = settings.clone();
+    let mut skipped = Vec::new();
+    let mut refuse = |mut skip: Skipped| {
+        // Report the caller's literal, before f32 rounding or filling omitted fields.
+        if let Some(value) = entries.get(&skip.id) {
+            skip.value = value.clone();
+        }
+        skipped.push(skip);
+    };
+    if entries.contains_key(CROP) || entries.contains_key(ROTATION) {
+        if let Err(skip) =
+            Framing::from_entries(entries, settings).and_then(|value| value.apply(&mut applied))
+        {
+            refuse(skip);
+        }
+    }
+    if entries.contains_key(EXPOSURE) || entries.contains_key(AUTO_EXPOSURE) {
+        if let Err(skip) = Exposure::from_entries(entries, settings, record)
+            .and_then(|value| value.apply(&mut applied, record))
+        {
+            refuse(skip);
+        }
+    }
+    let mut ordinary = entries
+        .iter()
+        .filter(|(id, _)| !matches!(id.as_str(), EXPOSURE | AUTO_EXPOSURE | CROP | ROTATION))
+        .peekable();
+    if ordinary.peek().is_none() {
+        return (applied, skipped);
+    }
+    let settings = &applied;
     let family = super::family(record.family);
     let mut recipe = recipe(settings);
-    let mut skipped = Vec::new();
-    for (id, value) in entries {
+    for (id, value) in ordinary.clone() {
         if let Err(why) = write(&mut recipe, id, value, settings, record, family) {
             skipped.push(Skipped {
                 id: id.clone(),
@@ -519,8 +800,7 @@ pub fn apply(
         // refuses gets here. The photo then keeps its settings, and the
         // entries it would have taken carry the engine's reason.
         Err(error) => {
-            let refused: Vec<_> = entries
-                .iter()
+            let refused: Vec<_> = ordinary
                 .filter(|(id, _)| !skipped.iter().any(|skip| &skip.id == *id))
                 .map(|(id, value)| Skipped {
                     id: id.clone(),
@@ -923,10 +1203,13 @@ fn color_sensitivity(text: &str) -> Result<Given> {
 fn sharpen(text: &str) -> Result<Given> {
     let amount = match text {
         "auto" => None,
-        "off" => Some(0.),
+        "off" => return Ok(vec![(Settings::SHARPENING_ENABLED.id, Json::Bool(false))]),
         _ => Some(finite(text)?),
     };
-    Ok(vec![("/sharpen_amount", serde_json::to_value(amount)?)])
+    Ok(vec![(
+        Settings::SHARPEN_AMOUNT.id,
+        serde_json::to_value(amount)?,
+    )])
 }
 
 fn repair_badness(text: &str) -> Result<Given> {

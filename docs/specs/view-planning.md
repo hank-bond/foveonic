@@ -52,7 +52,7 @@ Agreed terms. Code and prose use these names only.
 
 With the Pointer tool, clicking is itself the selection action: a click selects the photo and Shift-click extends the selection to a range. One function returns an action's scope, and every tool applies its edit to that scope through one path that writes each photo's settings.
 
-There is no active photo. Other tools used by pointing act on the photo pointed at, whether or not it is in the editing selection. Pick tools do nothing on a photo outside the editing selection; see [multi-photo editing](./multi-edit.md#selection-and-tools). Inspection outputs and comparison apply to every viewport photo. Scopes and the navigator work only when the editing selection is one photo. With several, they keep their size and say they need one photo, so the editing controls below them do not move.
+There is no active photo. Other tools used by pointing act on the photo pointed at, whether or not it is in the editing selection. Pick tools do nothing on a photo outside the editing selection; see [multi-photo editing](./multi-edit.md#selection-and-tools). Inspection outputs and comparison apply to every viewport photo. The shared right-pane Scopes and Navigator panels work only when the editing selection is one photo. With several, they keep their size and say they need one photo, so the editing controls below them do not move. This restriction leaves the [per-photo histogram and navigator](./multi-edit.md#per-photo-viewing) available in the viewport.
 
 The selected photo still decides a few things in 0.9.0: the crop and rotation plane edits it, the Editing menu lists presets for its camera family, and the navigator shows it. Copy settings, Save preset and Set as default read one photo's recipe, so they are available only when the editing selection is one photo. Removing the remaining uses of the selected photo, and crop presets per photo, are in the [coherence cleanup](../../plans/coherence-cleanup.md).
 
@@ -120,7 +120,7 @@ The viewport sends the first region to the planner immediately. Changed regions 
 
 1. **Behind:** the whole image, a placeholder until a current one replaces it.
 2. **Top:** the patch when it is current, unless the whole image is a current full-size one, which covers every region. While the look changes faster than patches arrive, the latest patch stays on top unless the whole image already has a newer look.
-3. The navigator and the browser thumbnail downscale the whole image. The browser follows the images held, not their arrival, so a thumbnail returns when the browser reloads its folder.
+3. The right-pane navigator and the browser thumbnail downscale the whole image. The browser follows the images held, not their arrival, so a thumbnail returns when the browser reloads its folder.
 
 ### Presentation
 
@@ -128,8 +128,10 @@ What a view draws is its presentation: the whole image and patch the layer rule 
 
 | Consumer | Follows |
 |---|---|
-| Scopes and colour picks | The active view's presentation |
-| Navigator, information bar | The active view's whole image |
+| Right-pane scopes and colour picks | The active view's presentation |
+| Per-photo histogram | The photograph’s own presentation |
+| Per-photo navigator | The photograph’s frame and visible region |
+| Right-pane navigator, information bar | The active view's whole image |
 | Browser thumbnail | The photo's whole image for its Current look |
 | GPU drawing state | Each view's presentation |
 

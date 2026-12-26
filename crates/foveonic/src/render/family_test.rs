@@ -370,10 +370,10 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
     settings.despeckle = false;
     assert!(validate(family, &settings).is_err());
     settings = supported;
-    settings.exposure = -3.;
+    settings.exposure = -5.;
     assert!(validate(family, &settings).is_err());
     assert!(family.normalize(&mut settings));
-    assert_eq!(settings.exposure, -2.);
+    assert_eq!(settings.exposure, -4.);
     assert!(validate(family, &settings).is_ok());
 }
 

@@ -130,12 +130,6 @@ impl FamilyRecipe for Merrill {
         }
     }
 
-    /// Color Auto follows the noise tables; monochrome uses a fixed base.
-    fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool {
-        settings.is_monochrome() == other.is_monochrome()
-            && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
-    }
-
     fn regional_available(&self, _: &Metadata) -> bool {
         true
     }

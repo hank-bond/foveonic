@@ -2,7 +2,7 @@
 summary: "Three browser views share star ratings, metadata sorting and text/rating filters without changing photographic recipes."
 kind: reference
 status: accepted
-implementation: conforming
+implementation: incomplete
 ---
 
 # Browser review
@@ -25,7 +25,11 @@ Sorting must offer filename, capture date, rating and photographic metadata alre
 
 List columns must fit their longest formatted value across the folder, including off-screen photographs, or their header when it is longer. Reserve only the padding needed for review controls and sort indicators. Headers and values share a font and left alignment; the Name header aligns with filenames after the import-control gutter. Metadata arrivals refresh measurements, while ordinary scrolling reuses them.
 
-Search must perform a case-insensitive contains match against filenames and paths relative to the selected folder. Capture metadata must not contribute hidden text matches. A search popover offers minimum-star filters, including five stars, plus unrated and all ratings. Text and rating filters combine. No color tags or advanced query language are required. Filter changes must not automatically render another photograph. Hidden or filtered photographs are excluded from highlighted processing selections. A viewed photograph may remain displayed while filtered out.
+Search must perform a case-insensitive contains match against filenames and paths relative to the selected folder. Capture metadata must not contribute hidden text matches. A search popover offers minimum-star filters, including five stars, plus unrated and all ratings. Text and rating filters combine. No color tags or advanced query language are required.
+
+Changing a search or filter preserves the user's selection. Derive the visible selection from selected photographs that match the current results. Only visible members participate in selection-based operations. Clearing the filter reveals the original selection unless the user has changed it. Changing the filter alone must not automatically render another photograph.
+
+When a rating hides the current photograph, advance to the next photograph that still matches in browser order. Skip any others hidden by the same action. If no later photograph matches, leave the viewport empty, even when earlier matches remain. Never wrap around or step backwards automatically. The [rating and navigation](./session-history.md#two-histories) undo together.
 
 Metadata and rating reads run off the UI thread and use ready cache metadata when available. Thumbnail and selected-photo work retain their existing priorities. Late replies from a previous folder must not update the current browser. Sorting, filtering, arrow navigation and highlighted processing must use one browser order. Changing ratings must not alter photo settings, preview fingerprints or sensor-cache identities.
 

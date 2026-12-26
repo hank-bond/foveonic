@@ -1,5 +1,5 @@
 ---
-summary: "Processor derives enumerate parameter fields and registered operation variants."
+summary: "Processor derives describe recipe inputs, visit parameter fields and enumerate registered operations."
 ---
 
 # Processor derives
@@ -12,6 +12,6 @@ Keep cache identity and storage rules in the processor. Keep the derives mechani
 
 ### Directories
 
-- **[src/](./src/AGENTS.md)** NodeParameters visits struct fields and Operations forwards calls to marked enum variants.
+- **[src/](./src/AGENTS.md)** ControlInputs describes marked recipe fields, NodeParameters visits struct fields and Operations forwards calls to marked enum variants.
 
 <!-- INDEX:END -->

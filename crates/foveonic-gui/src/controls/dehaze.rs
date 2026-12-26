@@ -1,7 +1,11 @@
 //! Presents Dehaze strength, automatic shadow tone, a color swatch and on-image picking.
 
 use super::common;
-use crate::{editor, help, widgets};
+use crate::{
+    editor, help,
+    multi_edit_controls::{self, field::DEHAZE_SHADOW},
+    widgets,
+};
 use eframe::egui;
 use foveonic::render::Settings;
 
@@ -10,28 +14,25 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &Settings) -> bool {
     widgets::parameter_group(ui, |ui| {
         let column = common::LabelColumn::new(ui);
         let mut amount = settings.dehaze.amount;
-        changed |= crate::multi_edit_controls::field(ui, "/dehaze/amount", |ui| {
+        changed |= multi_edit_controls::field(ui, "/dehaze/amount", |ui| {
             column.adjustment(ui, ("Dehaze", "Dehaze"), &mut amount, -100. ..=100., 0.)
         });
         ui.horizontal(|ui| {
             column.label(ui, "Shadow tone");
-            let estimated = editor::dehaze::auto_color(ui.ctx(), settings);
+            let color = multi_edit_controls::focused_value(ui.ctx(), DEHAZE_SHADOW)
+                .unwrap_or(settings.dehaze.shadow);
             let automatic = settings.dehaze.shadow.is_none();
-            let auto = ui.add_enabled_ui(!automatic || crate::multi_edit_controls::optional_ready(ui.ctx(), "/dehaze/shadow"), |ui| widgets::auto_button(ui, automatic)).inner;
+            let auto = widgets::auto_button(ui, automatic);
             if help::attach(auto, "Estimate the haze color from the whole photograph. Turn off to adjust this color manually.")
                 .clicked()
             {
                 // Each photo leaving Auto keeps its own estimated color.
-                crate::multi_edit_controls::optional(ui.ctx(), "/dehaze/shadow", automatic);
+                multi_edit_controls::optional(ui.ctx(), DEHAZE_SHADOW.id(), automatic);
                 editor::dehaze::exit(ui.ctx());
                 changed = true;
             }
-            if let Some(color) = color_swatch(ui, settings.dehaze.shadow.or(estimated)) {
-                crate::multi_edit_controls::set(
-                    ui.ctx(),
-                    crate::multi_edit_controls::field::DEHAZE_SHADOW,
-                    &Some(color),
-                );
+            if let Some(color) = color_swatch(ui, color) {
+                multi_edit_controls::set(ui.ctx(), DEHAZE_SHADOW, &Some(color));
                 changed = true;
                 editor::dehaze::exit(ui.ctx());
             }

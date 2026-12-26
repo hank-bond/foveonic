@@ -22,6 +22,7 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &Settings) -> bool {
             let column = common::LabelColumn::new(ui);
             changed |= column.method_choice(
                 ui,
+                "/photographic/saturation_method",
                 "Saturation method",
                 "Method",
                 settings.photographic.saturation_method,

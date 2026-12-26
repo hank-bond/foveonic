@@ -15,17 +15,16 @@ pub(super) fn show(
     order: &mut Vec<EditingSection>,
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
-    let exposure = Some(super::capture_exposure(summary));
     let family = foveonic::render::family(summary.family);
     if family.editing_available(metadata) {
-        let mut changed = common::rendering(ui, settings);
         let mono = settings.is_monochrome();
         // Quattro's defaults come from the capture record, so the controls
         // are complete before the photograph is decoded.
         let defaults = family
             .editing_defaults(summary, settings.rendering)
             .unwrap_or_default();
-        changed |= common::color_mode(ui, settings, metadata, family.color_mode_active(settings));
+        let mut changed =
+            common::rendering_controls(ui, settings, metadata, family.color_mode_active(settings));
         let available = if mono {
             &[
                 EditingSection::Mix,
@@ -60,24 +59,22 @@ pub(super) fn show(
                     let mut mix = settings.monochrome.mix;
                     crate::mixer::show_with_help(ui, &mut mix, defaults.monochrome.mix, "RGB Mix")
                 }
-                EditingSection::Tone => common::tone(ui, settings, family, exposure),
+                EditingSection::Tone => common::tone(ui, settings, family),
                 EditingSection::Saturation => super::saturation::show(ui, settings),
                 EditingSection::ColorEditor => {
                     super::color_editor::show(ui, settings, &mut *range_preview)
                 }
                 EditingSection::Noise => noise_and_detail(ui, settings, &defaults, family),
-                EditingSection::Sharpening => {
-                    common::sharpening_with_range(ui, settings, defaults.sharpen_amount, -2. ..=2.)
-                }
+                EditingSection::Sharpening => common::sharpening(ui, settings),
                 EditingSection::Corrections => corrections(ui, settings, &defaults),
                 _ => false,
             });
-        return changed;
+        changed
     } else {
         ui.label("Rendering for this camera is not available yet.");
         ui.label("Use Inspect to view the available sensor planes.");
+        common::other_photos(ui, settings)
     }
-    false
 }
 
 fn noise_and_detail(

@@ -63,6 +63,11 @@ pub enum AutoExposureCompensation {
     Both,
 }
 impl AutoExposureCompensation {
+    /// Auto applies zero stops when the capture lacks the selected compensation.
+    pub fn exposure_ev(self, values: CaptureExposureCompensation) -> f32 {
+        self.inverse(values).unwrap_or(0.)
+    }
+
     /// Inverse EV for the selected components, or None if unavailable or unrepresentable.
     pub fn inverse(self, values: CaptureExposureCompensation) -> Option<f32> {
         let inverse = -match self {

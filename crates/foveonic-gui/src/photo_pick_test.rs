@@ -30,7 +30,7 @@ impl PickPhotos for Photos {
         self.runtime.editable_ready()
     }
     fn edit(&mut self, edits: Vec<Edit>) -> bool {
-        // These photos have no summary, as before their metadata is read.
+        // The browser still has no summary. The render supplied metadata with its numeric values.
         self.runtime
             .edit(
                 &self.editing,
@@ -38,7 +38,7 @@ impl PickPhotos for Photos {
                 &|_| None,
                 &mut self.sidecars,
             )
-            .render_changed
+            .render_changed()
     }
 }
 
@@ -71,13 +71,16 @@ impl Tiles {
             .collect();
         // The photo outside the editing selection is loaded too, as a displayed photo is.
         let outside = PathBuf::from("outside.x3f");
+        let metadata = Arc::new(crate::metadata::test_metadata(
+            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        ));
         let runtime = Runtime::rendered(
             paths
                 .iter()
                 .cloned()
                 .zip(editing)
                 .chain([(outside.clone(), Settings::default())])
-                .map(|(path, settings)| (path, settings.clone(), settings, None)),
+                .map(|(path, settings)| (path, settings.clone(), settings, Some(metadata.clone()))),
         );
         let mut tiles = Self {
             ctx,

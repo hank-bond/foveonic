@@ -29,6 +29,8 @@ The cleanup that applies this principle started in 0.9.0. The [coherence cleanup
 
 When features look different, find the one operation they share and make it the primitive. A primitive is small, knows nothing of its callers, and handles every case through its inputs. A feature is a choice of input and a reaction to the result. Generality comes from finding that operation, not from options, modes or flags.
 
+Aim for conceptual composability. One useful test is whether the result of an operation can serve directly as input to another use of it. In the [editing design](./design.md#from-a-gesture-to-a-recipe), applying a partial recipe can produce another partial recipe that reverses the edit. The caller decides whether to keep it for undo or redo.
+
 - **Paste, presets, defaults and conversion apply a map of control ids to a photo.** One apply serves them all. A partial preset is a smaller map, and anything the map does not name stays as it was. The sources differ only in where the map comes from and in what the caller does with the entries the photo could not take.
 - **A batch is many jobs submitted to the scheduler, not a loop around one job.** The scheduler already runs many jobs within the memory budget.
 - **The app and the command line are two hosts of one scheduler and one export.** A host answers the scheduler's questions. It never renders around it.

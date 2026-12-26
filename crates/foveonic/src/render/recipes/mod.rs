@@ -137,9 +137,6 @@ pub(super) trait FamilyRecipe: super::Family {
         metadata: &crate::source::Metadata,
     ) -> Result<f32>;
 
-    /// Whether two recipes resolve that amount from the same inputs.
-    fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool;
-
     /// Whether the recipe can process a visible region alone, with neighboring context.
     fn regional_available(&self, _metadata: &crate::source::Metadata) -> bool {
         false
@@ -500,13 +497,13 @@ fn build_photographic(
             .graph
             .outputs
             .iter()
-            .any(|o| o.name == "dehaze.analysis")
+            .any(|o| o.name == crate::render::controls::DEHAZE_ANALYSIS)
     {
         let analysis = build_camera(
             engine,
             source,
             &camera,
-            &["dehaze.analysis"],
+            &[crate::render::controls::DEHAZE_ANALYSIS],
             profile,
             execution,
         )?;

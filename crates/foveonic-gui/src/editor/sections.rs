@@ -95,8 +95,8 @@ impl Section {
                 Self::ColorEditor
             }
             _ if [
-                "/sharpening_enabled",
-                "/sharpen_amount",
+                Settings::SHARPENING_ENABLED.id,
+                Settings::SHARPEN_AMOUNT.id,
                 "/photographic/sharpening",
             ]
             .into_iter()

@@ -107,7 +107,7 @@ struct Control {
     noise_calibration: Option<String>,
     clear: bool,
     preview: Option<previews::PendingPreview>,
-    /// Each photo's identity at its last check, while the cache is active.
+    /// Each photo's identity at its last check, independent of disk storage.
     identities: HashMap<PathBuf, Identity>,
     summaries: HashMap<PathBuf, (Identity, crate::source::MetadataSummary)>,
 }
@@ -185,7 +185,6 @@ impl Cache {
     pub fn configure(&self, settings: Settings) {
         let mut state = self.control.lock().unwrap();
         state.settings = settings;
-        state.identities.clear();
         drop(state);
         let _ = self.writer.try_send(Command::Maintain);
     }
@@ -222,18 +221,18 @@ impl Cache {
     }
 
     /// Read the original's identity now, a metadata check that reads none of
-    /// its contents. Every use of an entry starts here. While the cache is
-    /// active the result becomes the photo's `source_origin`.
+    /// its contents. Editing and display use the checked identity even
+    /// when reading and writing disk entries is disabled.
     fn check(&self, path: &Path) -> Option<Identity> {
         // Read outside the lock: a racing check may leave the older identity
         // until the next one, which is harmless for an advisory report.
         let identity = Identity::read(path).ok();
         let mut control = self.control.lock().unwrap();
         match &identity {
-            Some(identity) if control.settings.active() => {
+            Some(identity) => {
                 control.identities.insert(path.to_owned(), identity.clone());
             }
-            _ => {
+            None => {
                 control.identities.remove(path);
             }
         }

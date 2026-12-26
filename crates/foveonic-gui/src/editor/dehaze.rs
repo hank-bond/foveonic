@@ -1,4 +1,4 @@
-//! Tracks automatic shadow colors and asynchronous patch picking while rejecting stale replies.
+//! Tracks asynchronous Dehaze patch picks and rejects stale replies.
 
 use crate::{
     photo_tools::{self, Tool},
@@ -15,11 +15,6 @@ struct Pending {
     expected: Settings,
     result: Option<Result<[f32; 3], String>>,
 }
-#[derive(Clone)]
-struct Estimate {
-    settings: Settings,
-    color: Option<[f32; 3]>,
-}
 #[derive(Clone, Default)]
 struct State {
     /// The photo pressed by the gesture that ends when the button is released.
@@ -27,7 +22,6 @@ struct State {
     generation: u64,
     pending: Option<Pending>,
     source: Option<PathBuf>,
-    estimate: Option<Estimate>,
 }
 fn id() -> egui::Id {
     egui::Id::unique("Dehaze shadow picker")
@@ -49,35 +43,6 @@ pub fn source(ctx: &egui::Context, path: Option<&Path>) {
         store(ctx, s);
         photo_tools::release(ctx, Tool::Dehaze);
     }
-}
-/// The settings an estimate belongs to. Speed and Quality estimate slightly
-/// differently, but an estimate from either counts as the photo's, as one from
-/// any working scale does. A render's reply carries the view's quality and a
-/// recipe the default, so keeping quality would leave an estimate rendered at
-/// Speed matching no recipe.
-pub(crate) fn estimate_settings(settings: &Settings) -> Settings {
-    let mut basis = settings.clone();
-    basis.dehaze = Default::default();
-    basis.parameters.dehaze_estimate = false;
-    basis.parameters.working_scale = foveonic::render::Scale::NATIVE;
-    basis.parameters.processing_quality = Default::default();
-    basis.parameters.preview_region = None;
-    basis.parameters.color_range_preview = None;
-    basis
-}
-pub fn set_estimate(ctx: &egui::Context, settings: &Settings, color: Option<[f32; 3]>) {
-    let mut s = state(ctx);
-    s.estimate = Some(Estimate {
-        settings: estimate_settings(settings),
-        color,
-    });
-    store(ctx, s);
-}
-pub fn auto_color(ctx: &egui::Context, settings: &Settings) -> Option<[f32; 3]> {
-    state(ctx)
-        .estimate
-        .filter(|estimate| estimate.settings == estimate_settings(settings))
-        .and_then(|estimate| estimate.color)
 }
 pub fn active(ctx: &egui::Context) -> bool {
     photo_tools::selected(ctx) == Tool::Dehaze
@@ -316,24 +281,6 @@ mod tests {
             assert!(!crate::editor::direct_color::dragging(&ctx));
             assert!(frame(&settings, vec![button(true)], 0.4).1.is_none());
         }
-    }
-    #[test]
-    fn the_automatic_color_follows_the_estimated_photo_and_recipe() {
-        let ctx = egui::Context::default();
-        source(&ctx, Some(Path::new("first.x3f")));
-        let mut settings = Settings::default();
-        let rgb = [0.12345678, 0.2345679, 0.3456789];
-        set_estimate(&ctx, &settings, Some(rgb));
-        assert_eq!(auto_color(&ctx, &settings), Some(rgb));
-        settings.dehaze.shadow = Some([0.5; 3]);
-        settings.dehaze.amount = 45.;
-        settings.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
-        assert_eq!(auto_color(&ctx, &settings), Some(rgb));
-        settings.white_balance = "Shade".into();
-        assert_eq!(auto_color(&ctx, &settings), None);
-        set_estimate(&ctx, &settings, Some(rgb));
-        source(&ctx, Some(Path::new("second.x3f")));
-        assert_eq!(auto_color(&ctx, &settings), None);
     }
     #[test]
     fn changed_photos_and_recipes_cannot_receive_old_shadow_colors() {

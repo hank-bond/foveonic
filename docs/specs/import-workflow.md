@@ -7,6 +7,8 @@ implementation: conforming
 
 # Import workflow
 
+This describes the current Browse and Import modes. The planned [single workspace](./session-history.md#opening-a-folder) automatically saves edits to photographs in a session.
+
 ## Agreed direction
 
 Foveonic focuses on fast browsing, culling, previews, and conversion for further editing. Import should use the existing workspace. A separate import window is unnecessary.

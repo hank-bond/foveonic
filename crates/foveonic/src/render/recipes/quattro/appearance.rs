@@ -1,5 +1,6 @@
 //! Prepares supported color-mode responses from exposure and tone controls.
 
+use super::controls::validate_exposure;
 use crate::{
     nodes::finish::{code_response, tone},
     recipe::{Key, Shared},
@@ -17,10 +18,11 @@ const CONTROL_SPACING: usize = 50;
 /// Curve positions evaluated together so the compiler can use vector lanes.
 const CURVE_LANES: usize = 8;
 /// Quarter-grid positions between exact curve evaluations. The smoothing curve
-/// has one control point per 200 codes, so cubic interpolation across 32 codes
-/// stays within `SAMPLED_TOLERANCE` (tests). Evaluating every position grows
-/// with the square of the domain, which doubles per stop of negative exposure.
+/// has one control point per 200 codes. Short color curves need closer
+/// samples to stay within `SAMPLED_TOLERANCE` near the shoulder.
 const CURVE_STRIDE: usize = 8;
+const SHORT_CURVE_STRIDE: usize = 4;
+const SHORT_CURVE_ABOVE_EV: f64 = 2.;
 /// The steeper neutral response shared by every monochrome table.
 const MONOCHROME_PROFILE: Profile = Profile {
     start: -1.17,
@@ -73,21 +75,24 @@ fn profile(mode: &str) -> Result<Profile> {
     })
 }
 
+fn validate_response(exposure: f64, controls: tone::Controls) -> Result<()> {
+    validate_exposure(exposure)?;
+    if [controls.contrast, controls.shadows, controls.highlights]
+        .iter()
+        .any(|value| !value.is_finite())
+    {
+        return Err("Quattro response requires finite controls".into());
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     metadata: &Metadata,
     mode: &str,
     exposure: f64,
     mut controls: tone::Controls,
 ) -> Result<code_response::Prepared> {
-    if !(-2. ..=2.).contains(&exposure)
-        || [controls.contrast, controls.shadows, controls.highlights]
-            .iter()
-            .any(|value| !value.is_finite())
-    {
-        return Err(
-            "Quattro response requires finite controls and exposure between -2 and 2 EV".into(),
-        );
-    }
+    validate_response(exposure, controls)?;
     if let Some(key) = metadata
         .lists
         .get("ColorModeContrastCompensations")
@@ -156,13 +161,7 @@ pub(super) fn prepare_monochrome(
     exposure: f64,
     controls: tone::Controls,
 ) -> Result<code_response::Prepared> {
-    if !(-2. ..=2.).contains(&exposure)
-        || [controls.contrast, controls.shadows, controls.highlights]
-            .iter()
-            .any(|v| !v.is_finite())
-    {
-        return Err("invalid monochrome response controls".into());
-    }
+    validate_response(exposure, controls)?;
     let profile = MONOCHROME_PROFILE;
     let response: Vec<f32> = curve_table(profile, exposure, controls, true)
         .into_iter()
@@ -177,7 +176,12 @@ fn curve_table(
     controls: tone::Controls,
     monochrome: bool,
 ) -> Vec<u16> {
-    curve_table_sampled(profile, exposure, controls, monochrome, CURVE_STRIDE)
+    let stride = if !monochrome && exposure > SHORT_CURVE_ABOVE_EV {
+        SHORT_CURVE_STRIDE
+    } else {
+        CURVE_STRIDE
+    };
+    curve_table_sampled(profile, exposure, controls, monochrome, stride)
 }
 
 /// `stride` 1 evaluates the smoothing curve at every quarter-grid position.
@@ -530,11 +534,42 @@ mod tests {
     #[test]
     #[ignore = "slow"]
     fn sampled_curve_stays_within_tolerance_across_controls() {
-        let worst = sampled_error(&[-2., -1.75, -1.3, 0., 0.7, 2.], &[-2., -0.5, 0., 0.5, 2.]);
+        let worst = sampled_error(
+            &[-2., -1.75, -1.3, 0., 0.7, 2., 3., 3.5, 4.],
+            &[-2., -0.5, 0., 0.5, 2.],
+        );
         assert!(
             worst <= SAMPLED_TOLERANCE,
             "largest difference {worst} codes"
         );
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn both_responses_cover_the_exposure_limits() {
+        let metadata = Metadata::synthetic(
+            crate::source::ProcessingFamily::Quattro,
+            [1, 1],
+            Default::default(),
+        );
+        for ev in [-4., 4.] {
+            let controls = tone::Controls::default();
+            let color = prepare(&metadata, "Standard", ev, controls).unwrap();
+            let mono = prepare_monochrome(ev, controls).unwrap();
+            for (response, profile, monochrome) in [
+                (color, profile("Standard").unwrap(), false),
+                (mono, MONOCHROME_PROFILE, true),
+            ] {
+                let exact = curve_table_sampled(profile, ev, controls, monochrome, 1);
+                for (code, expected) in exact.into_iter().enumerate() {
+                    let actual = response.evaluate([code as u16; 3])[0] * 65536.;
+                    assert!(
+                        (actual as u16).abs_diff(expected) <= SAMPLED_TOLERANCE,
+                        "EV {ev}, monochrome {monochrome}, code {code}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

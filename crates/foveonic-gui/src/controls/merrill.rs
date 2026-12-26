@@ -125,12 +125,10 @@ pub(super) fn show(
     order: &mut Vec<EditingSection>,
     menus: &mut crate::editor::Menus<'_>,
 ) -> bool {
-    let exposure = Some(super::capture_exposure(summary));
     let family = foveonic::render::family(summary.family);
     let rotation = summary.extent.orientation;
-    let mut changed = common::rendering(ui, settings);
     let mono = settings.is_monochrome();
-    changed |= common::color_mode(ui, settings, metadata, !mono);
+    let mut changed = common::rendering_controls(ui, settings, metadata, !mono);
     let available = if mono {
         EditingSection::ALL.as_slice()
     } else {
@@ -156,7 +154,7 @@ pub(super) fn show(
             let mut mix = settings.monochrome.mix;
             crate::mixer::show(ui, &mut mix)
         }
-        EditingSection::Tone => common::tone(ui, settings, family, exposure),
+        EditingSection::Tone => common::tone(ui, settings, family),
         EditingSection::Saturation => super::saturation::show(ui, settings),
         EditingSection::ColorEditor => super::color_editor::show(ui, settings, &mut *range_preview),
         EditingSection::Noise => {
@@ -184,7 +182,7 @@ pub(super) fn show(
                 )
             }
         }
-        EditingSection::Sharpening => common::sharpening(ui, settings, metadata),
+        EditingSection::Sharpening => common::sharpening(ui, settings),
         EditingSection::Corrections => corrections(ui, settings),
     });
     changed
@@ -263,7 +261,6 @@ fn corrections(ui: &mut egui::Ui, settings: &Settings) -> bool {
                                 &mut threshold,
                                 -2. ..=2.,
                                 0.,
-                                Some(0.),
                                 column.row_controls("Threshold"),
                             )
                         });

@@ -153,6 +153,14 @@ mod tests {
         let exposure = settings(Merrill, &["--auto-exposure", "--exposure", "0.4"]);
         assert!(!exposure.exposure_auto);
         assert_eq!(exposure.exposure, 0.4);
+        let auto = settings(Merrill, &["--exposure", "0.4", "--auto-exposure"]);
+        assert!(auto.exposure_auto);
+        assert_eq!(auto.exposure, 0.4);
+        let off = parse(&args(&["--no-auto-exposure"])).unwrap();
+        assert_eq!(
+            off.entries,
+            [("/exposure_auto".into(), false.into())].into()
+        );
         let banding = settings(Merrill, &["--merrill-banding-method", "directional"]);
         assert!(banding.merrill_banding.enabled);
         assert_eq!(
@@ -196,8 +204,18 @@ mod tests {
     }
 
     #[test]
+    fn sharpening_off_only_changes_the_section_switch() {
+        let off = parse(&args(&["--sharpen", "off"])).unwrap();
+        let section = parse(&args(&["--no-sharpening-section"])).unwrap();
+        assert_eq!(off.entries, section.entries);
+        let saved = settings(Merrill, &["--sharpen", "0.75", "--sharpen", "off"]);
+        assert_eq!(saved.sharpen_amount, Some(0.75));
+        assert!(!saved.sharpening_enabled);
+    }
+
+    #[test]
     fn sharpening_repair_and_color_sensitivity_write_their_fields() {
-        for (option, amount) in [("auto", None), ("off", Some(0.)), ("0.75", Some(0.75))] {
+        for (option, amount) in [("auto", None), ("0", Some(0.)), ("0.75", Some(0.75))] {
             assert_eq!(
                 settings(Merrill, &["--sharpen", option]).sharpen_amount,
                 amount
@@ -259,9 +277,15 @@ mod tests {
             let flags: Vec<_> = invalid.split_whitespace().collect();
             assert!(parse(&args(&flags)).is_err(), "{invalid}");
         }
-        let options = parse(&args(&["--exposure", "3", "--contrast", "0.5"])).unwrap();
-        let (quattro, skipped) =
-            camera_settings_with(&options.entries, &camera(Quattro, "Standard").record).unwrap();
+        let record = camera(Quattro, "Standard").record;
+        for (value, expected) in [("-4", -4.), ("4", 4.)] {
+            let options = parse(&args(&["--exposure", value])).unwrap();
+            let (settings, skipped) = camera_settings_with(&options.entries, &record).unwrap();
+            assert!(skipped.is_empty());
+            assert_eq!(settings.exposure, expected);
+        }
+        let options = parse(&args(&["--exposure", "5", "--contrast", "0.5"])).unwrap();
+        let (quattro, skipped) = camera_settings_with(&options.entries, &record).unwrap();
         assert_eq!(quattro.tone.contrast, 0.5);
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].id, "/exposure");

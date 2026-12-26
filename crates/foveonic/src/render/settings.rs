@@ -74,6 +74,7 @@ impl Default for ProcessingSections {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
+#[derive(foveonic_derive::ControlInputs)]
 pub struct Settings {
     pub crop: crate::crop::Crop,
     pub rotation: crate::rotation::Rotation,
@@ -107,6 +108,7 @@ pub struct Settings {
     /// Bypass Color Editor without changing its saved range adjustments.
     pub color_editor_enabled: bool,
     /// Bypass final sharpening while retaining its amount and Auto choice.
+    #[control]
     pub sharpening_enabled: bool,
     pub tone: ToneControls,
     /// Spatial photographic HDR ranges, applied before camera tone and baked into DNG.
@@ -144,6 +146,7 @@ pub struct Settings {
     pub reconstruction: Option<crate::noise::Controls>,
     /// None selects the recipe base. Some is a manual amount. Zero skips final
     /// sharpening in Classic/Merrill and retains baseline proportional detail in Quattro.
+    #[control]
     pub sharpen_amount: Option<f32>,
 }
 
@@ -248,6 +251,22 @@ impl Settings {
         retained.add_bytes(self.color_mode.capacity());
     }
 
+    /// The automatic slider mark exists only when the capture recorded compensation.
+    pub fn recommended_exposure(&self, record: &crate::source::MetadataSummary) -> Option<f32> {
+        self.exposure_auto_compensation
+            .inverse(record.choices.exposure_compensation)
+    }
+
+    /// Exposure for this capture, including the neutral fallback for absent compensation.
+    pub fn effective_exposure(&self, record: &crate::source::MetadataSummary) -> f32 {
+        if self.exposure_auto {
+            self.exposure_auto_compensation
+                .exposure_ev(record.choices.exposure_compensation)
+        } else {
+            self.exposure
+        }
+    }
+
     /// Effective requests use manual EV so nested DNG/reference recipes cannot resolve Auto twice.
     pub(crate) fn resolved_exposure(
         &self,
@@ -257,13 +276,17 @@ impl Settings {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut effective = self.clone();
-        effective.exposure = self
-            .exposure_auto_compensation
-            .inverse(metadata.record.choices.exposure_compensation)
-            .unwrap_or(0.);
+        effective.exposure = self.effective_exposure(&metadata.record);
         effective.exposure_auto = false;
         std::borrow::Cow::Owned(effective)
     }
+    /// Take the edited photographic values and keep this request's render parameters.
+    pub(super) fn with_recipe(&self, mut recipe: Self) -> Result<Self> {
+        recipe.parameters = self.parameters.clone();
+        recipe.validate_values()?;
+        Ok(recipe)
+    }
+
     /// Photographic values without viewport or output-job policy.
     #[cfg(test)]
     pub fn photographic_recipe(&self) -> Self {
@@ -373,25 +396,25 @@ impl Settings {
             self.sensor_noise_controls(),
         )
     }
-    /// Compare the inputs of the camera's automatic sharpening amount.
-    pub fn automatic_sharpening_matches(
-        &self,
-        other: &Self,
-        metadata: &crate::source::Metadata,
-    ) -> bool {
-        if self.photographic.sharpening.method != other.photographic.sharpening.method {
-            return false;
-        }
-        if self.photographic.sharpening.method == PhotographicMethod::Universal {
-            return true;
-        }
-        super::recipes::family_recipe_of(metadata)
-            .is_ok_and(|recipe| recipe.automatic_sharpening_matches(self, other))
+    /// Ask the graph for feedback alongside the photograph, even at zero Amount.
+    pub fn request_editing_feedback(&mut self) {
+        self.parameters.dehaze_estimate = self.dehaze_auto();
     }
-    /// Compare the inputs of automatic sensor-noise couplings and ColorDQ gain.
-    pub fn automatic_color_dq_matches(&self, other: &Self) -> bool {
-        self.white_balance == other.white_balance
-            && self.sensor_noise_controls() == other.sensor_noise_controls()
+
+    /// A whole-photo estimate survives viewport motion, the amount it drives
+    /// and non-photographic range names. Either preview quality can supply it.
+    pub fn same_shadow_inputs(&self, other: &Self) -> bool {
+        fn basis(settings: &Settings) -> Settings {
+            let mut basis = settings.clone();
+            basis.dehaze = Default::default();
+            basis.parameters = RenderParameters {
+                processing_sections: settings.parameters.processing_sections,
+                ..Default::default()
+            };
+            basis.photographic.color_editor.advanced.clear_names();
+            basis
+        }
+        basis(self) == basis(other)
     }
 
     fn processing_sharpen_amount(&self) -> Option<f32> {
@@ -685,6 +708,14 @@ impl Settings {
         settings
     }
 
+    pub(super) fn validate_exposure(ev: f32) -> Result<()> {
+        let gain = ev.exp2();
+        if !gain.is_finite() || gain <= 0. {
+            return Err("invalid exposure".into());
+        }
+        Ok(())
+    }
+
     /// Inspection can show sensor data before WB or mode is known. Check numbers
     /// here and let stages that use those camera choices resolve them later.
     pub fn validate_values(&self) -> Result<()> {
@@ -704,12 +735,7 @@ impl Settings {
         self.monochrome.validate()?;
         self.parameters.adaptive_tone_tuning.validate()?;
         self.color_field.validate()?;
-        if !self.exposure.is_finite()
-            || !self.exposure.exp2().is_finite()
-            || self.exposure.exp2() <= 0.
-        {
-            return Err("invalid exposure".into());
-        }
+        Self::validate_exposure(self.exposure)?;
         if [self.tone.contrast, self.tone.shadows, self.tone.highlights]
             .iter()
             .any(|v| !(-2. ..=2.).contains(v))

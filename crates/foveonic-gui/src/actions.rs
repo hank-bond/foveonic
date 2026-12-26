@@ -169,7 +169,7 @@ impl App {
                             &|path| self.browser.record(path),
                             &mut self.sidecars,
                         );
-                        changed |= edited.render_changed;
+                        changed |= edited.render_changed();
                         for path in &paths {
                             self.previews.invalidate_path(path);
                         }

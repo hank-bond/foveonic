@@ -3,7 +3,7 @@
 use crate::{help, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
-    render::{Rendering, RepairThreshold, Settings},
+    render::{controls::NumberInput, Rendering, RepairThreshold, Settings, UniversalSharpening},
     source::{Metadata, ProcessingFamily},
 };
 use std::ops::RangeInclusive;
@@ -17,7 +17,7 @@ pub(super) fn section_header(
     title: &str,
     enabled: Option<&mut bool>,
 ) -> bool {
-    section_header_with(ui, section, title, enabled, |_, _| {})
+    section_header_with(ui, section, title, enabled, false, |_, _| {})
 }
 
 pub(super) fn section_header_with(
@@ -25,6 +25,7 @@ pub(super) fn section_header_with(
     section: EditingSection,
     title: &str,
     enabled: Option<&mut bool>,
+    mixed: bool,
     contents: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
     let spacing = ui.spacing().item_spacing.y;
@@ -34,11 +35,12 @@ pub(super) fn section_header_with(
             ui.set_min_height(crate::widgets::ControlSize::Medium.group_height());
             let text = crate::widgets::section_title(ui, title);
             let (response, enabled) = if let Some(enabled) = enabled {
-                let response = crate::widgets::checkbox_sized(
+                let response = crate::widgets::checkbox_state(
                     ui,
                     enabled,
                     text,
                     crate::widgets::ControlSize::Medium,
+                    mixed,
                 );
                 (response, *enabled)
             } else {
@@ -169,6 +171,18 @@ impl LabelColumn {
             default,
             self.row_controls(label.1),
         )
+    }
+
+    fn number<S: Default>(
+        self,
+        ui: &mut egui::Ui,
+        label: (&str, &str),
+        settings: &S,
+        input: NumberInput<S>,
+    ) -> bool {
+        let mut value = input.read(settings);
+        let reset = input.read(&S::default());
+        self.parameter(ui, input.id, label, &mut value, input.domain, reset)
     }
 
     pub(super) fn parameter<T: egui::emath::Numeric>(
@@ -348,12 +362,13 @@ pub fn automatic_adjustment<T: egui::emath::Numeric>(
     manual: &mut Option<T>,
     range: RangeInclusive<T>,
     default: T,
-    calculated: Option<T>,
     controls: RowControls<'_>,
 ) -> bool {
     let before = manual.map(|v| v.to_f64());
     let mut request = None;
-    let mut value = manual.or(calculated).unwrap_or(default);
+    let mut value = manual
+        .or_else(|| crate::multi_edit_controls::first_number(ui.ctx()).map(T::from_f64))
+        .unwrap_or(default);
     let changed = adjustment_row(
         ui,
         label,
@@ -406,7 +421,8 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
         .is_some_and(|state| state.on || state.mixed);
     let before = value.to_f64();
     let mut toggled = false;
-    ui.push_id(label, |ui| {
+    let selection = crate::multi_edit_controls::selection_id(ui.ctx());
+    ui.push_id((label, selection), |ui| {
         ui.horizontal(|ui| {
             let enabled = if let Some(enabled) = enabled {
                 toggled = help::control(
@@ -452,7 +468,15 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                     })
                     .inner;
                 let auto_on = automatic_state.as_ref().is_some_and(|state| state.on);
-                let typed_automatic = std::cell::Cell::new(None);
+                #[derive(Clone, Copy, Default)]
+                enum Entry {
+                    #[default]
+                    Invalid,
+                    Auto,
+                    Manual(f64),
+                }
+                let typed_id = |id: egui::Id| id.with("typed choice");
+                let input = std::cell::Cell::new(None);
                 // DragValue handles keys while drawing. Find its stable ID first so our
                 // focused nudge can run without changing the row's layout.
                 let mixed = crate::multi_edit_controls::number_mixed(ui.ctx());
@@ -491,8 +515,14 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                                 };
                                 let before_nudge = value.to_f64();
                                 if coarse_nudges != 0. || fine_nudges != 0. {
+                                    let start = match ui
+                                        .data_mut(|data| data.remove_temp::<Entry>(typed_id(id)))
+                                    {
+                                        Some(Entry::Manual(number)) => number,
+                                        _ => before_nudge,
+                                    };
                                     *value = T::from_f64(nudged(
-                                        before_nudge,
+                                        start,
                                         coarse_nudges,
                                         fine_nudges,
                                         step,
@@ -515,17 +545,18 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                                 let mut field = crate::widgets::worded_drag_value(value, word);
                                 if automatic.is_some() {
                                     field = field.custom_parser(|text| {
-                                        let automatic = is_automatic_text(text);
-                                        // egui parses again the frame after entry ends,
-                                        // even after Escape. Only typing counts.
+                                        let number = parse_number(text).filter(|v| v.is_finite());
+                                        // egui parses again after focus loss, even on Escape.
                                         if focused {
-                                            typed_automatic.set(Some(automatic));
+                                            input.set(Some(if is_automatic_text(text) {
+                                                Entry::Auto
+                                            } else {
+                                                number.map_or(Entry::Invalid, Entry::Manual)
+                                            }));
                                         }
-                                        if automatic {
-                                            None
-                                        } else {
-                                            parse_number(text)
-                                        }
+                                        // Commit once on focus loss. DragValue would clamp
+                                        // each keystroke before the per-photo checks.
+                                        None
                                     });
                                 }
                                 let mut response = ui.add(
@@ -546,6 +577,7 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                         .inner
                     })
                     .inner;
+                let mut typed_amount = None;
                 if let (Some(request), Some(state)) = (automatic.as_mut(), &automatic_state) {
                     let box_command_click =
                         response.clicked() && ui.input(|input| input.modifiers.command);
@@ -556,28 +588,34 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                     let command_click = box_command_click || slider_command;
                     // Typed text applies when entry ends, as numbers do. Whether
                     // it asked for Auto is kept until then.
-                    let typed_id = response.id.with("typed auto");
-                    if let Some(typed) = typed_automatic.get() {
-                        ui.data_mut(|data| data.insert_temp(typed_id, typed));
+                    let typed_id = typed_id(response.id);
+                    if response.gained_focus() {
+                        ui.data_mut(|data| data.remove::<Entry>(typed_id));
                     }
-                    let typed = (response.lost_focus()
-                        && !ui.input(|input| input.key_pressed(egui::Key::Escape)))
-                    .then(|| ui.data(|data| data.get_temp::<bool>(typed_id)))
-                    .flatten();
-                    if response.lost_focus() {
-                        ui.data_mut(|data| data.remove::<bool>(typed_id));
+                    if let Some(entry) = input.get() {
+                        ui.data_mut(|data| data.insert_temp(typed_id, entry));
                     }
-                    if any_on && (response.changed() || typed == Some(false)) {
-                        // A typed number leaves Auto even when it equals the automatic value.
+                    let typed = if response.lost_focus() {
+                        let entry = ui.data_mut(|data| data.remove_temp::<Entry>(typed_id));
+                        entry.filter(|_| !ui.input(|input| input.key_pressed(egui::Key::Escape)))
+                    } else {
+                        None
+                    };
+                    if let Some(Entry::Manual(amount)) = typed {
+                        // The text field clamps to its track. Only the writer knows
+                        // which cameras accept the number that was actually entered.
+                        *value = T::from_f64(amount);
+                        typed_amount = Some(amount);
+                    }
+                    if any_on && (response.changed() || typed_amount.is_some()) {
                         **request = Some(false);
                     } else if state.known && command_click {
-                        // In Auto, the click keeps each photo's automatic value as manual.
                         **request = Some(!state.on);
-                    } else if state.known && typed == Some(true) && !state.on {
+                    } else if state.known && matches!(typed, Some(Entry::Auto)) && !state.on {
                         **request = Some(true);
                     }
                 }
-                if response.changed() {
+                if response.changed() || typed_amount.is_some() {
                     // Refresh the cached text after snapping so the value box does not
                     // show the typed overshoot.
                     let mut accepted = value.to_f64();
@@ -592,7 +630,9 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                     }
                     crate::multi_edit_controls::number(
                         ui.ctx(),
-                        crate::multi_edit_controls::NumberChange::Set(value.to_f64()),
+                        crate::multi_edit_controls::NumberChange::Set(
+                            typed_amount.unwrap_or_else(|| value.to_f64()),
+                        ),
                         [range.start().to_f64(), range.end().to_f64()],
                     );
                 }
@@ -625,7 +665,23 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
     toggled || before != value.to_f64()
 }
 
-pub(super) fn rendering(ui: &mut egui::Ui, settings: &Settings) -> bool {
+pub(super) fn rendering_controls(
+    ui: &mut egui::Ui,
+    settings: &Settings,
+    metadata: Option<&Metadata>,
+    color_active: bool,
+) -> bool {
+    ui.add_enabled_ui(
+        crate::multi_edit_controls::all_defaults_ready(ui.ctx()),
+        |ui| {
+            let changed = rendering(ui, settings);
+            changed | color_mode(ui, settings, metadata, color_active)
+        },
+    )
+    .inner
+}
+
+fn rendering(ui: &mut egui::Ui, settings: &Settings) -> bool {
     crate::multi_edit_controls::choice(ui, "/rendering", settings.rendering, |ui, rendering| {
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -808,10 +864,9 @@ pub(super) fn tone(
     ui: &mut egui::Ui,
     settings: &Settings,
     family: &dyn foveonic::render::Family,
-    compensation: Option<foveonic::source::CaptureExposureCompensation>,
 ) -> bool {
     let [low, high] = slider_span(family.id(), "/exposure", EXPOSURE_SPAN);
-    tone_with_exposure_range(ui, settings, low..=high, compensation)
+    tone_rows(ui, settings, low..=high)
 }
 
 /// The exposure slider's widest span, which a family's own limits narrow.
@@ -826,15 +881,6 @@ pub fn slider_span(family: ProcessingFamily, id: &str, span: [f32; 2]) -> [f32; 
     [low.max(span[0]), high.min(span[1])]
 }
 
-pub(super) fn tone_with_exposure_range(
-    ui: &mut egui::Ui,
-    settings: &Settings,
-    exposure_range: RangeInclusive<f32>,
-    compensation: Option<foveonic::source::CaptureExposureCompensation>,
-) -> bool {
-    tone_rows(ui, settings, exposure_range, compensation)
-}
-
 /// Draw a section's bypass switch and push its change.
 pub(super) fn section_switch(
     ui: &mut egui::Ui,
@@ -843,7 +889,7 @@ pub(super) fn section_switch(
     field: crate::multi_edit_controls::Field<bool>,
     enabled: bool,
 ) -> bool {
-    section_switch_with(ui, section, title, field, enabled, |_, _| {})
+    section_switch_with(ui, section, title, field, Some(enabled), |_, _| {})
 }
 
 pub(super) fn section_switch_with(
@@ -851,10 +897,14 @@ pub(super) fn section_switch_with(
     section: EditingSection,
     title: &str,
     field: crate::multi_edit_controls::Field<bool>,
-    mut enabled: bool,
+    state: Option<bool>,
     contents: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
-    let changed = section_header_with(ui, section, title, Some(&mut enabled), contents);
+    #[cfg(test)]
+    crate::multi_edit_controls::record_binding(ui.ctx(), field.id());
+    let mixed = state.is_none();
+    let mut enabled = state.unwrap_or(false);
+    let changed = section_header_with(ui, section, title, Some(&mut enabled), mixed, contents);
     if changed {
         crate::multi_edit_controls::set(ui.ctx(), field, &enabled);
     }
@@ -897,17 +947,13 @@ fn exposure_row(
     settings: &Settings,
     column: LabelColumn,
     range: RangeInclusive<f32>,
-    compensation: Option<foveonic::source::CaptureExposureCompensation>,
 ) -> bool {
-    let calculated = compensation.and_then(|c| settings.exposure_auto_compensation.inverse(c));
     let mut request = None;
-    let mut value = if settings.exposure_auto {
-        calculated.unwrap_or(0.)
-    } else {
-        settings.exposure
-    };
-    let range = range.start().min(calculated.unwrap_or(*range.start()))
-        ..=range.end().max(calculated.unwrap_or(*range.end()));
+    let mut value = crate::multi_edit_controls::focused_value(
+        ui.ctx(),
+        crate::multi_edit_controls::field::EXPOSURE,
+    )
+    .unwrap_or(settings.exposure);
     let changed = crate::multi_edit_controls::field(ui, "/exposure", |ui| {
         adjustment_row(
             ui,
@@ -932,11 +978,10 @@ fn exposure_row(
     changed || request.is_some()
 }
 
-fn tone_rows(
+pub(super) fn tone_rows(
     ui: &mut egui::Ui,
     settings: &Settings,
     exposure_range: RangeInclusive<f32>,
-    compensation: Option<foveonic::source::CaptureExposureCompensation>,
 ) -> bool {
     let mut changed = section_switch(
         ui,
@@ -949,6 +994,7 @@ fn tone_rows(
         let column = LabelColumn::new(ui);
         changed |= column.method_choice(
             ui,
+            "/photographic/tone_method",
             "Tone method",
             "Method",
             settings.photographic.tone_method,
@@ -987,7 +1033,7 @@ fn tone_rows(
                 },
             );
         }
-        changed |= exposure_row(ui, settings, column, exposure_range, compensation);
+        changed |= exposure_row(ui, settings, column, exposure_range);
         let mut photographic = settings.photographic;
         let mut tone = settings.tone;
         if universal {
@@ -1065,115 +1111,131 @@ fn tone_rows(
     changed
 }
 
-pub(super) fn sharpening(
-    ui: &mut egui::Ui,
-    settings: &Settings,
-    metadata: Option<&Metadata>,
-) -> bool {
-    let calculated = metadata.and_then(|metadata| {
-        let mut automatic = settings.clone();
-        automatic.sharpen_amount = None;
-        automatic.sharpening_enabled = true;
-        automatic.effective_sharpen_amount(metadata).ok()
-    });
-    sharpening_with_range(ui, settings, calculated, 0. ..=2.)
+pub(super) fn other_photos(ui: &mut egui::Ui, settings: &Settings) -> bool {
+    crate::multi_edit_controls::several(ui.ctx()) && sharpening(ui, settings)
 }
 
-pub(super) fn sharpening_with_range(
-    ui: &mut egui::Ui,
-    settings: &Settings,
-    calculated: Option<f32>,
-    reference_range: RangeInclusive<f32>,
-) -> bool {
-    let mut changed = section_switch(
-        ui,
-        EditingSection::Sharpening,
-        "Sharpening",
-        crate::multi_edit_controls::field::SHARPENING_ENABLED,
-        settings.sharpening_enabled,
-    );
-    ui.add_enabled_ui(settings.sharpening_enabled, |ui| {
-        changed |= method_choice(
+pub(super) fn sharpening(ui: &mut egui::Ui, settings: &Settings) -> bool {
+    use crate::multi_edit_controls::Targets;
+    use foveonic::render::PhotographicMethod;
+
+    let switch = Settings::SHARPENING_ENABLED;
+    let selection = Targets::current(ui.ctx());
+    let total = selection.len();
+    let all = selection.supporting(switch.id);
+    if total > 0 && all.is_empty() {
+        return false;
+    }
+    let enabled = all.matching(|s| switch.read(s));
+    let on = if all.is_empty() {
+        switch.read(settings)
+    } else {
+        !enabled.is_empty()
+    };
+    let mixed = on && enabled.len() < all.len();
+    let mut changed = all.show(ui, |ui| {
+        section_switch_with(
             ui,
-            "Sharpening method",
-            "Method",
-            settings.photographic.sharpening.method,
-        );
-        if settings.photographic.sharpening.method
-            == foveonic::render::PhotographicMethod::Universal
-        {
-            let mut sharp = settings.photographic.sharpening;
-            let column = LabelColumn::new(ui);
-            changed |=
-                crate::multi_edit_controls::field(ui, "/photographic/sharpening/amount", |ui| {
-                    column.adjustment(
-                        ui,
-                        ("Universal amount", "Amount"),
-                        &mut sharp.amount,
-                        0. ..=4.,
-                        0.,
-                    )
-                });
-            changed |=
-                crate::multi_edit_controls::field(ui, "/photographic/sharpening/radius", |ui| {
-                    column.adjustment(
-                        ui,
-                        ("Universal radius", "Radius"),
-                        &mut sharp.radius,
-                        0.3..=4.,
-                        0.8,
-                    )
-                });
-            crate::widgets::disclosure(
-                ui,
-                egui::CollapsingHeader::new("Advanced").id_salt("universal-sharpening"),
-                |ui| {
-                    let column = LabelColumn::new(ui);
-                    changed |= crate::multi_edit_controls::field(
-                        ui,
-                        "/photographic/sharpening/threshold",
-                        |ui| {
-                            adjustment_row(
-                                ui,
-                                "Sharpen threshold",
-                                &mut sharp.threshold,
-                                0. ..=0.2,
-                                0.01,
-                                column.row_controls("Threshold"),
-                            )
-                        },
-                    );
-                    changed |= crate::multi_edit_controls::field(
-                        ui,
-                        "/photographic/sharpening/halo_suppression",
-                        |ui| {
-                            column.adjustment(
-                                ui,
-                                ("Halo suppression", "Halos"),
-                                &mut sharp.halo_suppression,
-                                0. ..=1.,
-                                0.5,
-                            )
-                        },
-                    );
-                },
-            );
-            return;
-        }
+            EditingSection::Sharpening,
+            "Sharpening",
+            crate::multi_edit_controls::field::SHARPENING_ENABLED,
+            (!mixed).then_some(on),
+            |ui, _| {
+                if all.len() < total {
+                    ui.weak(format!("{}/{total}", all.len()));
+                }
+            },
+        )
+    });
+    // Keep the configured rows visible while the whole section is bypassed.
+    let visible = if on { &enabled } else { &all };
+    ui.add_enabled_ui(on, |ui| {
         let column = LabelColumn::new(ui);
-        let mut amount = settings.sharpen_amount;
-        changed |= crate::multi_edit_controls::field(ui, "/sharpen_amount", |ui| {
-            automatic_adjustment(
+        let method = UniversalSharpening::METHOD;
+        let method_of = |s: &Settings| method.read(&s.photographic.sharpening);
+        let selected = visible.first().map_or(settings, |t| &t.settings);
+        if mixed {
+            ui.weak(format!("Enabled · {}/{total}", visible.len()));
+        }
+        changed |= visible.show(ui, |ui| {
+            column.method_choice(
                 ui,
-                "Sharpen",
-                &mut amount,
-                *reference_range.start()..=reference_range.end().max(calculated.unwrap_or(0.)),
-                0.,
-                calculated,
-                column.row_controls("Amount"),
+                method.id,
+                "Sharpening method",
+                "Method",
+                method_of(selected),
             )
         });
+        for kind in [PhotographicMethod::Reference, PhotographicMethod::Universal] {
+            let group = visible.matching(|s| method_of(s) == kind);
+            let photo = group.first().map_or(settings, |t| &t.settings);
+            if group.is_empty() && (!visible.is_empty() || method_of(photo) != kind) {
+                continue;
+            }
+            if group.len() < visible.len() {
+                ui.weak(format!("{} · {}/{}", kind.label(), group.len(), total));
+            }
+            changed |= group.show(ui, |ui| match kind {
+                PhotographicMethod::Universal => {
+                    universal_sharpening(ui, column, &photo.photographic.sharpening)
+                }
+                PhotographicMethod::Reference => {
+                    let input = Settings::SHARPEN_AMOUNT;
+                    let mut amount = input.read(photo);
+                    let [low, high] = CAMERA_SHARPENING_SPAN;
+                    crate::multi_edit_controls::field(ui, input.id, |ui| {
+                        automatic_adjustment(
+                            ui,
+                            "Sharpen",
+                            &mut amount,
+                            low..=high,
+                            0.,
+                            column.row_controls("Amount"),
+                        )
+                    })
+                }
+            });
+        }
     });
+    changed
+}
+
+fn universal_sharpening(
+    ui: &mut egui::Ui,
+    column: LabelColumn,
+    sharp: &UniversalSharpening,
+) -> bool {
+    let mut changed = column.number(
+        ui,
+        ("Universal amount", "Amount"),
+        sharp,
+        UniversalSharpening::AMOUNT,
+    );
+    changed |= column.number(
+        ui,
+        ("Universal radius", "Radius"),
+        sharp,
+        UniversalSharpening::RADIUS,
+    );
+    crate::widgets::disclosure(
+        ui,
+        egui::CollapsingHeader::new("Advanced").id_salt("universal-sharpening"),
+        |ui| {
+            let column = LabelColumn::new(ui);
+            changed |= column.number(
+                ui,
+                ("Sharpen threshold", "Threshold"),
+                sharp,
+                UniversalSharpening::THRESHOLD,
+            );
+            changed |= column.number(
+                ui,
+                ("Halo suppression", "Halos"),
+                sharp,
+                UniversalSharpening::HALO_SUPPRESSION,
+            );
+        },
+    );
     changed
 }
 
@@ -1223,29 +1285,15 @@ pub(super) fn reconstruction(ui: &mut egui::Ui, settings: &Settings) -> bool {
 }
 
 /// Shared method selection keeps family interpretation out of editing widgets.
-pub(super) fn method_choice(
-    ui: &mut egui::Ui,
-    key: &str,
-    label: &str,
-    value: foveonic::render::PhotographicMethod,
-) -> bool {
-    LabelColumn::new(ui).method_choice(ui, key, label, value)
-}
-
 impl LabelColumn {
     pub(super) fn method_choice(
         self,
         ui: &mut egui::Ui,
+        pointer: &str,
         key: &str,
         label: &str,
         value: foveonic::render::PhotographicMethod,
     ) -> bool {
-        let pointer = match key {
-            "Tone method" => "/photographic/tone_method",
-            "Saturation method" => "/photographic/saturation_method",
-            "Sharpening method" => "/photographic/sharpening/method",
-            _ => "",
-        };
         crate::multi_edit_controls::choice(ui, pointer, value, |ui, value| {
             let mut changed = false;
             ui.horizontal(|ui| {

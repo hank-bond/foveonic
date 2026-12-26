@@ -24,7 +24,9 @@ Read the [architecture direction](../docs/architecture/design.md) before choosin
 
 ## Now
 
-Extend [scratch declarations](./render-memory.md#scratch-migration) under the existing scheduler after the [node migration](./self-contained-nodes.md) through `6beae1da`. Revisit [execution scheduling](./render-memory.md#later-cycle-for-execution-scheduling) once the memory contract is stable. The [refactor handoff](./refactor.md) records the sequence and remaining boundaries. Preserve photographic results and explain effects on latency, memory and node authorship before expanding declaration coverage. Track [mixed requests](./self-contained-nodes.md#mixed-output-requests) separately. B1 belongs to the independent editing track.
+Work through the [editing plan](./refactor.md#editing-intent) from the [agreed behaviour](../docs/architecture/design.md#from-a-gesture-to-a-recipe). Review how the decisions fit together across hosts and persistence before implementation.
+
+Keep the current scheduler after the [scheduling comparison](./render-memory.md#can-we-simplify-how-many-photos-run-together). Track [physical 4 GiB validation](./render-memory.md#gpu-allocation-recovery), [Metal failure attribution](./render-memory.md#a-metal-failure-can-reach-the-wrong-job) and [mixed requests](./self-contained-nodes.md#mixed-output-requests) separately.
 
 The [implemented map](../docs/interactive-rendering-architecture.md#from-a-host-to-a-photograph) follows a relative drag, a CLI assignment and an Auto preset. The GUI and core restore different sets of request parameters. Review the [proposed boundaries](../docs/architecture/boundaries.md) and [migration sequence](./refactor.md) with the owner. For the editing track, first reproduce the difference on exposure and sharpening and establish which values reach the editing store. The [three-family comparison](./refactor.md#comparing-the-three-families) supports sharing coverage calculations. Use the [spatial cases](./refactor.md#proposed-first-spatial-change) to check execution and retention changes. The [coherence audit](./coherence-cleanup.md) tracks the wider scope.
 

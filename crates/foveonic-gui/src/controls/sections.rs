@@ -42,6 +42,11 @@ pub(super) fn show(
         let divider = ui.add(egui::Separator::default().spacing(0.)).rect;
         let response = ui.push_id(section, |ui| {
             ui.spacing_mut().item_spacing.y = spacing;
+            if section != EditingSection::Sharpening
+                && !crate::multi_edit_controls::all_defaults_ready(ui.ctx())
+            {
+                ui.disable();
+            }
             draw(ui, section)
         });
         ui.spacing_mut().item_spacing.y = spacing;

@@ -34,11 +34,7 @@ fn render_result(stamp: Stamp, request: &RenderRequest) -> Reply {
         handling: None,
         stamp,
         request: std::sync::Arc::new(request.clone()),
-        metadata: None,
-        settings: request.settings.clone(),
         result: crate::rendering::worker::RenderOutcome::Cancelled,
-        numeric_settings: None,
-        reset_settings: None,
     }
 }
 

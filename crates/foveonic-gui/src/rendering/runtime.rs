@@ -417,6 +417,16 @@ impl Runtime {
             "coordinator.result",
         );
         let current = match &mut self.held {
+            Some(Update::Metadata { stamp, .. }) => {
+                if !self
+                    .coordinator
+                    .desired(&stamp.target)
+                    .is_some_and(|task| task.stamp == *stamp)
+                {
+                    self.held = None;
+                }
+                return;
+            }
             Some(Update::Image(reply)) if reply.handling.is_none() => {
                 reply.handling = Some(self.coordinator.handle_result(reply));
                 true

@@ -22,17 +22,23 @@ The [editor](../crates/foveonic-gui/Cargo.toml) and [Quick Look extension](../cr
 | CLI conversion | [CLI](../crates/foveonic/src/main.rs) uses control entries and `plan_conversion` | Core `Exporter` hosts its own Scheduler. It shares export semantics and scheduler code with the GUI. |
 | Quick Look | [Extension entry points](../crates/foveonic-quicklook/src/lib.rs) choose a preview or invoke `Engine::render` | The caller receives pixels in memory. An embedded preview can bypass photographic rendering. |
 
+### How sharpening reaches the editor
+
+[ControlInputs](../crates/foveonic-derive/src/lib.rs) gives each marked recipe field its saved path and a typed reader. [Universal sharpening](../crates/foveonic/src/nodes/finish/photographic.rs) supplies its four ranges once. The recipe check, [control table](../crates/foveonic/src/render/controls.rs) and [panel](../crates/foveonic-gui/src/controls/common.rs) use those declarations. The table assigns family offers, labels and CLI flags. Camera amount limits depend on the family. The GUI narrows its track to those limits and the family resolves Auto. Render code reads the same recipe fields directly.
+
+The [editing panel](../crates/foveonic-gui/src/multi_edit_controls.rs) keeps the ordered photo paths with their settings and camera data. The sharpening switch acts on supported photos. One selector changes the method for enabled photos. Each method’s rows use their own group for values, readiness, gesture identity and edits. A pending Camera amount can delay its own slider while Universal stays editable. The other sections still wait for render feedback across the selection.
+
 ### What an edit writes
 
 [Runtime::edit](../crates/foveonic-gui/src/multi_edit_runtime.rs) checks target readiness, applies a change to each loaded photo, queues changed settings with [sidecars](../crates/foveonic-gui/src/sidecars.rs) and separately decides whether the change needs pixels. A paste to an unloaded photo reaches the sidecar worker. The [opening rules](../crates/foveonic/src/render/edits.rs) choose saved entries or family defaults over camera settings.
 
 | Exposure case | Who makes the decision | What survives |
 | --- | --- | --- |
-| Drag two photos by +0.5 EV | `apply_fields` leaves Auto at each capture’s own value. [GUI field edits](../crates/foveonic-gui/src/multi_edit_controls.rs) apply deltas in control coordinates with per-photo limits. | Starting at +1 and +2 gives manual +1.5 and +2.5 when in range. |
-| Set CLI `--exposure` | The [flag definition](../crates/foveonic/src/render/controls.rs) supplies an absolute value and turns Auto off. | The conversion uses that manual value. The source sidecar stays unchanged. |
-| Transfer Auto | Core `controls::apply` applies the supplied entries. [Settings::resolved_exposure](../crates/foveonic/src/render/settings.rs) resolves the chosen compensation against the target capture for rendering. | The recipe retains Auto and its compensation choice. The resolved number is specific to that capture. |
+| Drag two photos by +0.5 EV | The [GUI](../crates/foveonic-gui/src/multi_edit_controls.rs) captures each effective value at press, adds the total drag distance in control coordinates and limits each result for its photo. | Starting at +1 and +2 gives manual +1.5 and +2.5. Reversing the drag restores the spacing even after both values clipped. |
+| Type +5 EV or set CLI `--exposure 5` | The [shared writer](../crates/foveonic/src/render/controls.rs) validates the amount and mode together for each photo. | Merrill accepts the manual value. Quattro keeps its previous mode and amount. The CLI leaves source sidecars untouched. |
+| Transfer Auto | [Settings::effective_exposure](../crates/foveonic/src/render/settings.rs) resolves the chosen compensation against the target capture. | The recipe retains Auto and its compensation choice. The resolved number belongs to that capture. |
 
-Both field writers round-trip through JSON. `Settings.parameters` is skipped. Core restores the entire value. GUI `apply` restores six fields individually, leaving processing quality, patch storage, output size and TIFF colour space at their deserialised defaults. The [worker](../crates/foveonic-gui/src/rendering/worker/mod.rs) sets quality from the request. The difference in the writers alone does not establish a visible regression.
+The GUI prepares assignments for the controls touched by the gesture. Core accepts or refuses each complete value and preserves the photo's render request parameters. A turn updates rotation and crop together, even without a camera summary. The [conversion planner](../crates/foveonic/src/export.rs) resolves the starting recipe before applying overrides so a refused override leaves the saved choice intact.
 
 ### From a recipe to pixels
 

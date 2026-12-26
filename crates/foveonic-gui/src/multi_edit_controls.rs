@@ -1,13 +1,15 @@
-//! Applies explicit property edits and draws mixed-value controls for viewport-selected photographs.
+//! Draws mixed-value controls and prepares per-photo assignments for the shared recipe writer.
 
 use eframe::egui;
-use foveonic::render::Settings;
+use foveonic::render::{controls, Settings};
+use foveonic::source::{Metadata, MetadataSummary};
 use serde::Serialize;
 use serde_json::Value;
-use std::{ops::RangeInclusive, sync::Arc};
+use std::{ops::RangeInclusive, path::PathBuf, sync::Arc};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NumberChange {
+    Drag { start: Arc<[f64]>, offset: f64 },
     Relative(f64),
     Set(f64),
     Reset(f64),
@@ -62,6 +64,9 @@ impl<T> Clone for Field<T> {
 }
 impl<T> Copy for Field<T> {}
 impl<T> Field<T> {
+    pub fn id(self) -> &'static str {
+        self.0
+    }
     const fn new(pointer: &'static str) -> Self {
         Self(pointer, std::marker::PhantomData)
     }
@@ -70,10 +75,21 @@ impl Edit {
     /// Set `field` to `value`.
     pub fn set<T: Serialize>(field: Field<T>, value: &T) -> Self {
         Self::Assign {
-            pointer: field.0.into(),
+            pointer: field.id().into(),
             value: serde_json::to_value(value).expect("recipe fields serialize"),
         }
     }
+    pub fn can_apply(&self, values: &Value) -> bool {
+        match self {
+            Self::Number { pointer, .. } => values.pointer(pointer).is_some_and(Value::is_number),
+            Self::Optional {
+                pointer,
+                enabled: true,
+            } => values.pointer(pointer).is_some_and(|v| !v.is_null()),
+            _ => true,
+        }
+    }
+
     pub fn pointer(&self) -> &str {
         match self {
             Self::Number { pointer, .. }
@@ -89,20 +105,19 @@ pub mod field {
     use foveonic::render::{
         AdvancedColorControls, AutoExposureCompensation, RepairThreshold, WhiteBalanceBias,
     };
-    pub const CROP: Field<foveonic::crop::Crop> = Field::new("/crop");
-    pub const ROTATION: Field<foveonic::rotation::Rotation> = Field::new("/rotation");
     pub const WHITE_BALANCE_BIAS: Field<WhiteBalanceBias> = Field::new("/white_balance_bias");
     pub const DEHAZE_SHADOW: Field<Option<[f32; 3]>> = Field::new("/dehaze/shadow");
     pub const COLOR_RANGES: Field<AdvancedColorControls> =
         Field::new("/photographic/color_editor/advanced");
     pub const PREVENT_COLOR_CLIPPING: Field<bool> = Field::new("/prevent_color_clipping");
+    pub const EXPOSURE: Field<f32> = Field::new("/exposure");
     pub const EXPOSURE_AUTO: Field<bool> = Field::new("/exposure_auto");
     pub const EXPOSURE_AUTO_COMPENSATION: Field<AutoExposureCompensation> =
         Field::new("/exposure_auto_compensation");
     pub const TONE_ENABLED: Field<bool> = Field::new("/tone_enabled");
     pub const SATURATION_ENABLED: Field<bool> = Field::new("/saturation_enabled");
     pub const COLOR_EDITOR_ENABLED: Field<bool> = Field::new("/color_editor_enabled");
-    pub const SHARPENING_ENABLED: Field<bool> = Field::new("/sharpening_enabled");
+    pub const SHARPENING_ENABLED: Field<bool> = Field::new(super::Settings::SHARPENING_ENABLED.id);
     pub const CORRECTIONS_ENABLED: Field<bool> = Field::new("/corrections_enabled");
     pub const DESPECKLE: Field<bool> = Field::new("/despeckle");
     pub const HIGHLIGHT_RESTORATION: Field<bool> = Field::new("/highlight_restoration");
@@ -110,15 +125,13 @@ pub mod field {
     pub const ROW_CORRECTION: Field<bool> = Field::new("/row_correction");
     pub const BANDING_ENABLED: Field<bool> = Field::new("/merrill_banding/enabled");
 }
-/// Each descriptor changes one authored property. Transient render policy stays on its owner.
-pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
-    if edits.is_empty() {
-        return false;
-    }
-    let Ok(mut encoded) = serde_json::to_value(&*settings) else {
-        return false;
-    };
-    let mut changed = false;
+/// Project ordered widget edits onto the complete controls they touch.
+pub fn assignments(
+    mut encoded: Value,
+    edits: &[Edit],
+    index: usize,
+    family: foveonic::source::ProcessingFamily,
+) -> controls::Entries {
     for edit in edits {
         if let Edit::Assign { pointer, value } = edit {
             if encoded.pointer(pointer).is_none() {
@@ -126,7 +139,6 @@ pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
                     if let Some(object) = encoded.pointer_mut(parent).and_then(Value::as_object_mut)
                     {
                         object.insert(key.replace("~1", "/").replace("~0", "~"), value.clone());
-                        changed = true;
                     }
                 }
             }
@@ -145,11 +157,7 @@ pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
                 ..
             } => {
                 let Some(old) = slot.as_f64() else { continue };
-                let value = match change {
-                    NumberChange::Relative(delta) => mapping.control(old) + delta,
-                    NumberChange::Set(value) | NumberChange::Reset(value) => *value,
-                }
-                .clamp(range[0], range[1]);
+                let value = change.applied(index, mapping.control(old), *range);
                 let value = mapping.stored(value);
                 if !value.is_finite() {
                     continue;
@@ -163,26 +171,9 @@ pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
                 }
             }
         };
-        changed |= *slot != next;
         *slot = next;
     }
-    if !changed {
-        return false;
-    }
-    let Ok(mut result) = serde_json::from_value::<Settings>(encoded) else {
-        return false;
-    };
-    result.parameters.working_scale = settings.parameters.working_scale;
-    result.parameters.preview_region = settings.parameters.preview_region;
-    result.parameters.dehaze_estimate = settings.parameters.dehaze_estimate;
-    result.parameters.processing_sections = settings.parameters.processing_sections;
-    result.parameters.color_range_preview = settings.parameters.color_range_preview;
-    result.parameters.adaptive_tone_tuning = settings.parameters.adaptive_tone_tuning;
-    if result.validate_values().is_err() {
-        return false;
-    }
-    *settings = result;
-    true
+    controls::assignments(&encoded, family, edits.iter().map(Edit::pointer))
 }
 
 #[derive(Clone)]
@@ -190,62 +181,162 @@ struct Property {
     pointer: String,
     mapping: Mapping,
 }
+pub enum Camera {
+    Full(Arc<Metadata>),
+    Summary(Box<MetadataSummary>),
+}
+
+impl Camera {
+    pub fn record(&self) -> &MetadataSummary {
+        match self {
+            Self::Full(metadata) => &metadata.record,
+            Self::Summary(record) => record,
+        }
+    }
+}
+
+/// Keep each photo's inputs together when a row edits part of the selection.
+pub struct Target {
+    path: PathBuf,
+    pub settings: Settings,
+    values: Value,
+    numeric: Value,
+    pub camera: Option<Camera>,
+    pub defaults_ready: bool,
+    pub automatic: std::collections::BTreeMap<String, AutomaticValue>,
+}
+
+impl Target {
+    pub fn number(&self, pointer: &str) -> Option<f64> {
+        self.numeric.pointer(pointer)?.as_f64()
+    }
+
+    pub fn new(path: PathBuf, settings: Settings, numeric: &Settings) -> Self {
+        Self {
+            path,
+            values: serde_json::to_value(&settings).expect("a recipe serializes"),
+            settings,
+            numeric: serde_json::to_value(numeric).expect("numeric settings serialize"),
+            camera: None,
+            defaults_ready: true,
+            automatic: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Targets(Arc<[Arc<Target>]>);
+
+impl Targets {
+    pub fn current(ctx: &egui::Context) -> Self {
+        ctx.data_mut(|d| d.get_temp::<State>(id()))
+            .map(|s| s.targets)
+            .unwrap_or_default()
+    }
+
+    pub fn supporting(&self, pointer: &str) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|target| {
+                    target
+                        .camera
+                        .as_ref()
+                        .is_some_and(|m| controls::offers(m.record().family, pointer))
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+
+    pub fn matching(&self, accepts: impl Fn(&Settings) -> bool) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|t| accepts(&t.settings))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn first(&self) -> Option<&Target> {
+        self.0.first().map(AsRef::as_ref)
+    }
+
+    pub fn show<R>(&self, ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let replace = |ctx: &egui::Context, targets| {
+            ctx.data_mut(|d| {
+                std::mem::replace(
+                    &mut d.get_temp_mut_or_default::<State>(id()).targets,
+                    targets,
+                )
+            })
+        };
+        let previous = replace(ui.ctx(), self.clone());
+        let result = draw(ui);
+        replace(ui.ctx(), previous);
+        result
+    }
+}
+
+#[derive(Clone)]
+pub struct Batch {
+    pub paths: Vec<PathBuf>,
+    pub edits: Vec<Edit>,
+}
+
 #[derive(Clone, Default)]
 struct State {
-    values: Arc<[Value]>,
-    numeric: Arc<[Value]>,
+    focused: Option<Arc<Target>>,
+    targets: Targets,
     mixed_override: Option<bool>,
-    metadata: Arc<[Arc<foveonic::source::Metadata>]>,
-    ranges: std::collections::BTreeMap<String, [f64; 2]>,
-    optional_ready: std::collections::BTreeMap<String, bool>,
-    automatic: std::collections::BTreeMap<String, Arc<[AutomaticValue]>>,
-    edits: Vec<Edit>,
+    batches: Vec<Batch>,
     property: Option<Property>,
     choice_clicked: bool,
 }
 fn id() -> egui::Id {
     egui::Id::unique("viewport editing controls")
 }
-pub fn begin_with_numeric(ctx: &egui::Context, authored: Vec<Settings>, numeric: Vec<Settings>) {
-    let encode = |settings: Vec<Settings>| -> Arc<[Value]> {
-        settings
-            .iter()
-            .filter_map(|s| serde_json::to_value(s).ok())
-            .collect::<Vec<_>>()
-            .into()
-    };
-    let values = encode(authored);
-    let numeric = encode(numeric);
+pub fn begin(ctx: &egui::Context, targets: Vec<Arc<Target>>, selected: Option<&std::path::Path>) {
     ctx.data_mut(|data| {
         data.insert_temp(
             id(),
             State {
-                values,
-                numeric,
+                focused: selected
+                    .and_then(|path| targets.iter().find(|target| target.path == path).cloned()),
+                targets: Targets(targets.into()),
                 ..Default::default()
             },
         )
     });
 }
-pub fn set_metadata(ctx: &egui::Context, metadata: Vec<Arc<foveonic::source::Metadata>>) {
-    if !active(ctx) {
-        return;
-    }
-    ctx.data_mut(|d| {
-        let mut s = d.get_temp::<State>(id()).unwrap();
-        s.metadata = metadata.into();
-        d.insert_temp(id(), s);
-    });
+
+#[cfg(test)]
+pub fn begin_with_numeric(ctx: &egui::Context, authored: Vec<Settings>, numeric: Vec<Settings>) {
+    let targets = authored
+        .into_iter()
+        .zip(numeric)
+        .enumerate()
+        .map(|(index, (settings, numeric))| {
+            Arc::new(Target::new(index.to_string().into(), settings, &numeric))
+        })
+        .collect();
+    begin(ctx, targets, None);
 }
-pub fn set_range(ctx: &egui::Context, pointer: &str, range: [f64; 2]) {
-    if !active(ctx) {
-        return;
-    }
-    ctx.data_mut(|d| {
-        let mut s = d.get_temp::<State>(id()).unwrap();
-        s.ranges.insert(pointer.into(), range);
-        d.insert_temp(id(), s);
-    });
+
+/// Scope the entire widget, including egui's text edit and drag state, to its targets.
+pub fn selection_id(ctx: &egui::Context) -> Option<egui::Id> {
+    let targets = Targets::current(ctx);
+    targets.first()?;
+    Some(targets.0.iter().fold(id(), |id, t| id.with(&t.path)))
 }
 pub fn control_range<T: egui::emath::Numeric>(
     ctx: &egui::Context,
@@ -253,8 +344,19 @@ pub fn control_range<T: egui::emath::Numeric>(
 ) -> RangeInclusive<T> {
     property(ctx)
         .and_then(|p| {
-            ctx.data_mut(|d| d.get_temp::<State>(id()))
-                .and_then(|s| s.ranges.get(&p.pointer).copied())
+            let targets = Targets::current(ctx);
+            targets
+                .0
+                .iter()
+                .filter_map(|target| {
+                    crate::multi_edit_runtime::control_range(
+                        &p.pointer,
+                        &target.settings,
+                        target.camera.as_ref()?.record(),
+                        target.number(&p.pointer),
+                    )
+                })
+                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
         })
         .map_or(fallback, |r| T::from_f64(r[0])..=T::from_f64(r[1]))
 }
@@ -262,45 +364,43 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
     if !active(ctx) || pointer.is_empty() {
         return true;
     }
-    ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
-        let exists = s.values.iter().enumerate().all(|(i, v)| {
-            v.pointer(pointer).is_some()
-                || s.numeric
-                    .get(i)
-                    .is_some_and(|v| v.pointer(pointer).is_some())
-        });
-        exists
-            && s.metadata
-                .iter()
-                .all(|metadata| foveonic::render::controls::offers(metadata.record.family, pointer))
+    Targets::current(ctx).0.iter().all(|t| {
+        (t.values.pointer(pointer).is_some() || t.numeric.pointer(pointer).is_some())
+            && t.camera
+                .as_ref()
+                .is_none_or(|m| controls::offers(m.record().family, pointer))
     })
 }
 /// With several photographs, offer only options every one of them has.
 pub fn camera_choice_available(ctx: &egui::Context, pointer: &str, option: &str) -> bool {
-    if !active(ctx) {
-        return true;
-    }
-    ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
-        s.metadata
-            .iter()
-            .all(|m| foveonic::render::controls::camera_offers(pointer, &m.record, option))
+    Targets::current(ctx).0.iter().all(|t| {
+        t.camera
+            .as_ref()
+            .is_none_or(|m| controls::camera_offers(pointer, m.record(), option))
     })
 }
-pub fn finish(ctx: &egui::Context) -> Vec<Edit> {
+pub fn finish_panel(ctx: &egui::Context) -> Vec<Batch> {
     ctx.data_mut(|data| {
         data.remove_temp::<State>(id())
-            .map_or_else(Vec::new, |s| s.edits)
+            .map_or_else(Vec::new, |s| s.batches)
     })
 }
-pub fn active(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|d| d.get_temp::<State>(id()))
-        .is_some_and(|s| !s.values.is_empty())
+#[cfg(test)]
+pub fn finish(ctx: &egui::Context) -> Vec<Edit> {
+    let mut batches = finish_panel(ctx);
+    assert!(batches.len() <= 1);
+    batches.pop().map_or_else(Vec::new, |batch| batch.edits)
 }
-/// More than one photo is being edited, so per-photo display choices such as
-/// orientation cannot apply to the controls.
+pub fn active(ctx: &egui::Context) -> bool {
+    !Targets::current(ctx).is_empty()
+}
+/// Sections using shared defaults wait for every participating photo’s metadata.
+pub fn all_defaults_ready(ctx: &egui::Context) -> bool {
+    Targets::current(ctx).0.iter().all(|t| t.defaults_ready)
+}
+
 pub fn several(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|d| d.get_temp::<State>(id()))
-        .is_some_and(|s| s.values.len() > 1)
+    Targets::current(ctx).len() > 1
 }
 fn property(ctx: &egui::Context) -> Option<Property> {
     ctx.data_mut(|d| d.get_temp::<State>(id()))?.property
@@ -311,7 +411,7 @@ pub(crate) fn observed_property(ctx: &egui::Context) -> Option<(String, Mapping)
 pub fn different(ctx: &egui::Context, pointer: &str) -> bool {
     ctx.data_mut(|d| d.get_temp::<State>(id()))
         .is_some_and(|s| {
-            let mut values = s.values.iter().map(|v| v.pointer(pointer));
+            let mut values = s.targets.0.iter().map(|t| t.values.pointer(pointer));
             let first = values.next();
             first.is_some() && values.any(|v| Some(v) != first)
         })
@@ -424,9 +524,16 @@ fn push(ctx: &egui::Context, edit: Edit) {
     }
     check_path(edit.pointer());
     ctx.data_mut(|d| {
-        let mut s = d.get_temp::<State>(id()).unwrap();
-        s.edits.push(edit);
-        d.insert_temp(id(), s);
+        let s = d.get_temp_mut_or_default::<State>(id());
+        let paths: Vec<_> = s.targets.0.iter().map(|t| t.path.clone()).collect();
+        if let Some(batch) = s.batches.last_mut().filter(|b| b.paths == paths) {
+            batch.edits.push(edit);
+        } else {
+            s.batches.push(Batch {
+                paths,
+                edits: vec![edit],
+            });
+        }
     });
 }
 pub fn field<R>(
@@ -436,6 +543,19 @@ pub fn field<R>(
 ) -> R {
     mapped_field(ui, pointer, Mapping::Identity, contents)
 }
+#[cfg(test)]
+pub fn record_binding(ctx: &egui::Context, pointer: &str) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(id())
+            .insert(pointer.to_owned())
+    });
+}
+
+#[cfg(test)]
+pub fn bindings(ctx: &egui::Context) -> std::collections::BTreeSet<String> {
+    ctx.data_mut(|d| d.get_temp(id()).unwrap_or_default())
+}
+
 pub fn mapped_field<R>(
     ui: &mut egui::Ui,
     pointer: impl Into<String>,
@@ -447,6 +567,8 @@ pub fn mapped_field<R>(
     }
     let pointer = pointer.into();
     check_path(&pointer);
+    #[cfg(test)]
+    record_binding(ui.ctx(), &pointer);
     let enabled = available(ui.ctx(), &pointer);
     let previous = property(ui.ctx());
     if active(ui.ctx()) {
@@ -522,43 +644,31 @@ pub struct AutomaticValue {
     pub on: bool,
     pub value: Option<f64>,
 }
-pub fn set_automatic(ctx: &egui::Context, pointer: &str, photos: Vec<AutomaticValue>) {
-    ctx.data_mut(|data| {
-        if let Some(mut state) = data.get_temp::<State>(id()) {
-            state.automatic.insert(pointer.into(), photos.into());
-            data.insert_temp(id(), state);
-        }
-    });
-}
-/// Every editing photo's Auto choice and value for the current automatic row,
-/// when the store knows them.
-pub fn automatic_photos(ctx: &egui::Context) -> Option<Arc<[AutomaticValue]>> {
+pub fn automatic_photos(ctx: &egui::Context) -> Option<Vec<AutomaticValue>> {
     let pointer = property(ctx)?.pointer;
-    ctx.data_mut(|data| data.get_temp::<State>(id()))?
-        .automatic
-        .get(&pointer)
-        .cloned()
+    Targets::current(ctx)
+        .0
+        .iter()
+        .map(|t| t.automatic.get(&pointer).copied())
+        .collect()
 }
 pub fn optional_current(ctx: &egui::Context, enabled: bool) {
     if let Some(p) = property(ctx) {
         optional(ctx, p.pointer, enabled);
     }
 }
-pub fn set_optional_ready(ctx: &egui::Context, pointer: &str, ready: bool) {
-    ctx.data_mut(|data| {
-        if let Some(mut state) = data.get_temp::<State>(id()) {
-            state.optional_ready.insert(pointer.into(), ready);
-            data.insert_temp(id(), state);
-        }
-    });
+/// Match the photo that supplies a grouped row's manual setting.
+pub fn first_number(ctx: &egui::Context) -> Option<f64> {
+    let p = property(ctx)?;
+    let value = Targets::current(ctx).first()?.number(&p.pointer)?;
+    Some(p.mapping.control(value))
 }
-pub fn optional_ready(ctx: &egui::Context, pointer: &str) -> bool {
-    if !active(ctx) {
-        return true;
-    }
-    ctx.data_mut(|data| data.get_temp::<State>(id()))
-        .and_then(|state| state.optional_ready.get(pointer).copied())
-        .unwrap_or(true)
+pub fn focused_value<T: serde::de::DeserializeOwned>(
+    ctx: &egui::Context,
+    field: Field<T>,
+) -> Option<T> {
+    let target = ctx.data_mut(|d| d.get_temp::<State>(id()))?.focused?;
+    serde_json::from_value(target.numeric.pointer(field.id())?.clone()).ok()
 }
 pub fn optional(ctx: &egui::Context, pointer: impl Into<String>, enabled: bool) {
     push(
@@ -598,12 +708,13 @@ fn numeric_values(ctx: &egui::Context) -> Option<(Property, Vec<f64>)> {
     let p = property(ctx)?;
     let state = ctx.data_mut(|d| d.get_temp::<State>(id()))?;
     let numbers = state
-        .numeric
+        .targets
+        .0
         .iter()
-        .filter_map(|v| v.pointer(&p.pointer).and_then(Value::as_f64))
+        .filter_map(|t| t.number(&p.pointer))
         .map(|v| p.mapping.control(v))
         .collect::<Vec<_>>();
-    (numbers.len() == state.values.len()).then_some((p, numbers))
+    (numbers.len() == state.targets.len()).then_some((p, numbers))
 }
 pub fn number_mixed(ctx: &egui::Context) -> bool {
     numeric_values(ctx).is_some_and(|(_, values)| values[1..].iter().any(|v| *v != values[0]))
@@ -651,7 +762,7 @@ pub fn slider<T: egui::emath::Numeric>(
     let (mut response, change, command_pressed) =
         selection_slider(ui, &values, bounds, step, default.to_f64(), automatic);
     if let Some(change) = change {
-        *value = T::from_f64(change.applied(value.to_f64(), bounds));
+        *value = T::from_f64(change.applied(0, value.to_f64(), bounds));
         number(ui.ctx(), change, bounds);
         response.mark_changed();
     }
@@ -659,11 +770,14 @@ pub fn slider<T: egui::emath::Numeric>(
 }
 
 impl NumberChange {
-    /// The value after this change, within `bounds`.
-    fn applied(self, value: f64, bounds: [f64; 2]) -> f64 {
+    /// Limit gestures to the track. The writer validates absolute assignments.
+    fn applied(&self, index: usize, value: f64, bounds: [f64; 2]) -> f64 {
         match self {
+            Self::Drag { start, offset: 0. } => return start[index],
+            Self::Drag { start, offset } => start[index] + offset,
             Self::Relative(delta) => value + delta,
-            Self::Set(value) | Self::Reset(value) => value,
+            Self::Set(value) => return *value,
+            Self::Reset(value) => *value,
         }
         .clamp(bounds[0], bounds[1])
     }
@@ -677,11 +791,14 @@ const TRACK_HEIGHT: f32 = 6.;
 const AUTOMATIC_MARK_OVERHANG: f32 = 3.;
 pub(crate) const AUTOMATIC_MARK_WIDTH: f32 = 2.;
 
-/// Where a drag began and how far it has moved the photos so far.
-#[derive(Clone, Copy)]
+/// Clamping can collapse all handles. Only the press values preserve their spacing.
+#[derive(Clone)]
 struct Drag {
+    start: Arc<[f64]>,
     start_x: f32,
-    applied: f64,
+    bounds: [f64; 2],
+    jump: f64,
+    offset: f64,
 }
 
 /// Shows the photos' values as a range that collapses to one handle when they
@@ -699,29 +816,30 @@ fn selection_slider(
     automatic: Option<AutomaticMark>,
 ) -> (egui::Response, Option<NumberChange>, bool) {
     let mark = automatic.unwrap_or_default();
-    let span = bounds[1] - bounds[0];
-    let low = values
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min)
-        .clamp(bounds[0], bounds[1]);
-    let high = values
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max)
-        .clamp(bounds[0], bounds[1]);
+    let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     // Sensing only drags lets a press move the value at once; sensing clicks too
     // would make egui wait to tell a click from a drag.
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.spacing().slider_width, ui.spacing().interact_size.y),
         egui::Sense::drag(),
     );
+    // An authored amount can extend the track. Keep the press scale as it moves.
+    let drag_id = response.id.with("drag");
+    let bounds = if response.dragged() && !response.drag_started() {
+        ui.data(|d| d.get_temp::<Drag>(drag_id))
+            .map_or(bounds, |drag| drag.bounds)
+    } else {
+        bounds
+    };
+    let span = bounds[1] - bounds[0];
     response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), low, ""));
     let track = egui::Rect::from_center_size(
         rect.center(),
         egui::vec2((rect.width() - 2. * HANDLE_RADIUS).max(1.), TRACK_HEIGHT),
     );
-    let x = |v: f64| track.left() + ((v - bounds[0]) / span) as f32 * track.width();
+    // A legal amount can be outside the visible track. Only clip its position.
+    let x = |v: f64| track.left() + ((v - bounds[0]) / span).clamp(0., 1.) as f32 * track.width();
     let value_at = |pos_x: f32| f64::from((pos_x - track.left()) / track.width()) * span;
     let half_pixel = span / f64::from(track.width()) * 0.5;
     let snap = |delta: f64| match step {
@@ -745,7 +863,7 @@ fn selection_slider(
     );
     let selected = ui.visuals().selection;
     if let Some(v) = mark.value {
-        let x = x(v.clamp(bounds[0], bounds[1]));
+        let x = x(v);
         ui.painter().vline(
             x,
             track.y_range().expand(AUTOMATIC_MARK_OVERHANG),
@@ -757,7 +875,11 @@ fn selection_slider(
     } else {
         (ui.visuals().widgets.inactive.bg_fill, color)
     };
-    let handles: &[f64] = if low == high { &[low] } else { &[low, high] };
+    let handles: &[f64] = if x(low) == x(high) {
+        &[low]
+    } else {
+        &[low, high]
+    };
     for &v in handles {
         ui.painter().circle(
             egui::pos2(x(v), track.center().y),
@@ -766,7 +888,6 @@ fn selection_slider(
             egui::Stroke::new(1_f32, color),
         );
     }
-    let drag_id = response.id.with("drag");
     let double_clicked = response.hovered()
         && ui.input(|i| {
             i.pointer
@@ -782,50 +903,79 @@ fn selection_slider(
     } else if double_clicked && !command {
         Some(NumberChange::Reset(default))
     } else if response.drag_started() {
-        let pos = response.interact_pointer_pos();
-        if let Some(pos) = pos {
+        response.interact_pointer_pos().and_then(|pos| {
+            let jump = if pos.x < x(low) - HANDLE_RADIUS || pos.x > x(high) + HANDLE_RADIUS {
+                let target = (bounds[0] + value_at(pos.x)).clamp(bounds[0], bounds[1]);
+                snap(target - if target < low { low } else { high })
+            } else {
+                0.
+            };
+            let start: Arc<[f64]> = values.into();
             ui.data_mut(|d| {
                 d.insert_temp(
                     drag_id,
                     Drag {
+                        start: start.clone(),
                         start_x: pos.x,
-                        applied: 0.,
+                        bounds,
+                        jump,
+                        offset: jump,
                     },
                 )
             });
-        }
-        pos.filter(|pos| pos.x < x(low) - HANDLE_RADIUS || pos.x > x(high) + HANDLE_RADIUS)
-            .map(|pos| {
-                let target = (bounds[0] + value_at(pos.x)).clamp(bounds[0], bounds[1]);
-                let nearest = if target < low { low } else { high };
-                NumberChange::Relative(snap(target - nearest))
+            (jump != 0.).then_some(NumberChange::Drag {
+                start,
+                offset: jump,
             })
+        })
     } else if response.dragged() {
-        let drag = ui.data_mut(|d| d.get_temp::<Drag>(drag_id));
-        drag.zip(response.interact_pointer_pos())
-            .map(|(drag, pos)| {
-                // Measuring from the press, not frame to frame, keeps snapping from
-                // adding up and leaves the photos under the pointer.
-                let total = snap(value_at(pos.x) - value_at(drag.start_x));
-                ui.data_mut(|d| {
-                    d.insert_temp(
-                        drag_id,
-                        Drag {
-                            applied: total,
-                            ..drag
-                        },
-                    )
-                });
-                NumberChange::Relative(total - drag.applied)
+        response.interact_pointer_pos().and_then(|pos| {
+            ui.data_mut(|d| {
+                let mut drag = d.get_temp::<Drag>(drag_id)?;
+                let offset = drag.jump + snap(value_at(pos.x) - value_at(drag.start_x));
+                if drag.offset == offset {
+                    return None;
+                }
+                drag.offset = offset;
+                let start = drag.start.clone();
+                d.insert_temp(drag_id, drag);
+                Some(NumberChange::Drag { start, offset })
             })
+        })
     } else {
         None
     };
     if response.drag_stopped() {
         ui.data_mut(|d| d.remove::<Drag>(drag_id));
     }
-    let change = change.filter(|change| !matches!(change, NumberChange::Relative(0.)));
     (response, change, command_pressed)
+}
+
+#[cfg(test)]
+pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
+    apply_at(settings, edits, 0)
+}
+
+#[cfg(test)]
+pub fn apply_at(settings: &mut Settings, edits: &[Edit], index: usize) -> bool {
+    let record =
+        crate::metadata::test_metadata([("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into())
+            .calibrated(foveonic::source::Calibration::offering(
+                &["Sunlight", "Shade"],
+                &["Standard", "Vivid"],
+            ))
+            .record;
+    let entries = assignments(
+        serde_json::to_value(&*settings).unwrap(),
+        edits,
+        index,
+        record.family,
+    );
+    let (result, skipped) = controls::apply(&entries, settings, &record);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let changed = result != *settings;
+    *settings = result;
+    changed
 }
 
 #[cfg(test)]
@@ -862,8 +1012,6 @@ mod tests {
     #[test]
     fn every_named_field_sets_its_recipe_value() {
         let mut settings = Settings::default();
-        settings.crop.bounds = [0.1, 0.2, 0.9, 0.8];
-        settings.rotation.turns = 1;
         settings.white_balance_bias.warmth = 0.3;
         settings.dehaze.shadow = Some([0.1, 0.2, 0.3]);
         settings
@@ -877,8 +1025,6 @@ mod tests {
         settings.prevent_color_clipping = !settings.prevent_color_clipping;
         settings.exposure_auto_compensation = foveonic::render::AutoExposureCompensation::Dial;
         let edits = [
-            Edit::set(field::CROP, &settings.crop),
-            Edit::set(field::ROTATION, &settings.rotation),
             Edit::set(field::WHITE_BALANCE_BIAS, &settings.white_balance_bias),
             Edit::set(field::DEHAZE_SHADOW, &settings.dehaze.shadow),
             Edit::set(
@@ -956,7 +1102,7 @@ mod tests {
     }
     fn relative(change: Option<NumberChange>) -> f64 {
         match change {
-            Some(NumberChange::Relative(delta)) => delta,
+            Some(NumberChange::Drag { offset, .. }) => offset,
             other => panic!("expected a relative change, got {other:?}"),
         }
     }
@@ -991,6 +1137,26 @@ mod tests {
             (relative(change) + 0.1).abs() < 1e-3,
             "the low handle is nearer, so every photo moves down by its offset"
         );
+        let moved = at(rect, 0.3);
+        let (_, change) = slider_frame(&ctx, &[0.1, 0.5], vec![egui::Event::PointerMoved(moved)]);
+        assert!(
+            (relative(change) - 0.1).abs() < 1e-3,
+            "the drag includes the initial jump"
+        );
+        slider_frame(&ctx, &[0.3, 0.7], vec![button(moved, false)]);
+    }
+
+    #[test]
+    fn an_outlying_handle_moves_to_the_press_position() {
+        let ctx = egui::Context::default();
+        let (rect, _) = slider_frame(&ctx, &[1.25], vec![]);
+        let press = at(rect, 0.5);
+        let (_, change) = slider_frame(
+            &ctx,
+            &[1.25],
+            vec![egui::Event::PointerMoved(press), button(press, true)],
+        );
+        assert!((relative(change) + 0.75).abs() < 1e-3);
     }
 
     #[test]
@@ -1076,21 +1242,36 @@ mod tests {
     }
     #[test]
     fn assign_preserves_workspace_policy() {
-        let mut s = Settings::new("Sunlight", "Standard");
-        s.parameters.working_scale = foveonic::render::Scale::new(8).unwrap();
-        s.parameters.preview_region = Some([1, 2, 30, 40]);
-        s.parameters.dehaze_estimate = true;
-        assert!(apply(
-            &mut s,
-            &[Edit::Assign {
-                pointer: "/color_mode".into(),
-                value: Value::from("Vivid")
-            }]
-        ));
-        assert_eq!(s.color_mode, "Vivid");
-        assert_eq!(s.parameters.working_scale.divisor(), 8);
-        assert_eq!(s.parameters.preview_region, Some([1, 2, 30, 40]));
-        assert!(s.parameters.dehaze_estimate);
+        use foveonic::render::{ProcessingQuality, RenderParameters, Scale, TiffColorSpace};
+        let reduced = RenderParameters {
+            working_scale: Scale::new(2).unwrap(),
+            dehaze_estimate: true,
+            ..Default::default()
+        };
+        let regional = RenderParameters {
+            processing_quality: ProcessingQuality::Speed,
+            preview_region: Some([16, 16, 32, 32]),
+            patch_storage: Some([0, 0, 80, 80]),
+            ..Default::default()
+        };
+        let export = RenderParameters {
+            output_size: Some([600, 400]),
+            tiff_color_space: Some(TiffColorSpace::ProPhotoRgb),
+            ..Default::default()
+        };
+        for parameters in [reduced, regional, export] {
+            let mut s = Settings::new("Sunlight", "Standard");
+            s.parameters = parameters.clone();
+            assert!(apply(
+                &mut s,
+                &[Edit::Assign {
+                    pointer: "/color_mode".into(),
+                    value: Value::from("Vivid")
+                }]
+            ));
+            assert_eq!(s.color_mode, "Vivid");
+            assert_eq!(s.parameters, parameters);
+        }
     }
     #[test]
     fn live_group_drag_moves_other_photos_when_active_is_already_at_limit() {
@@ -1133,7 +1314,7 @@ mod tests {
             edits
         };
         assert!(draw(0., vec![], &a, &b).is_empty());
-        let at = egui::pos2(160., 18.);
+        let at = egui::pos2(214., 18.);
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -1153,10 +1334,10 @@ mod tests {
             &b,
         );
         assert!(
-            matches!(edits.as_slice(),[Edit::Number {change:NumberChange::Relative(delta),..}] if *delta>0.)
+            matches!(edits.as_slice(),[Edit::Number {change:NumberChange::Drag {offset,..},..}] if *offset>0.)
         );
         assert!(!apply(&mut a, &edits));
-        assert!(apply(&mut b, &edits));
+        assert!(apply_at(&mut b, &edits, 1));
         assert_eq!(a.exposure, 4.);
         assert!(b.exposure > 1. && b.exposure < 4.);
         assert_eq!(b.saturation, 0.3);
@@ -1168,10 +1349,10 @@ mod tests {
             &b,
         );
         assert!(
-            matches!(edits.as_slice(),[Edit::Number {change:NumberChange::Relative(delta),..}] if *delta>0.),
+            matches!(edits.as_slice(),[Edit::Number {change:NumberChange::Drag {offset,..},..}] if *offset>0.),
             "each frame of a sustained drag must contribute its pointer movement"
         );
-        assert!(apply(&mut b, &edits));
+        assert!(apply_at(&mut b, &edits, 1));
         assert!(b.exposure > previous);
         let previous = b.exposure;
         let edits = draw(
@@ -1180,12 +1361,8 @@ mod tests {
             &a,
             &b,
         );
-        assert!(
-            matches!(edits.as_slice(),[Edit::Number {change:NumberChange::Relative(delta),..}] if *delta<0.),
-            "reversing the pointer must reverse the relative edit"
-        );
-        assert!(apply(&mut a, &edits));
-        assert!(apply(&mut b, &edits));
+        assert!(!apply_at(&mut a, &edits, 0));
+        assert!(apply_at(&mut b, &edits, 1));
         assert!(b.exposure < previous);
     }
 
@@ -1223,8 +1400,8 @@ mod tests {
                     },
                 )
                 .discard_textures();
-            for photo in photos {
-                apply(photo, &edits);
+            for (index, photo) in photos.iter_mut().enumerate() {
+                apply_at(photo, &edits, index);
             }
         };
         frame(0., vec![], &mut photos);

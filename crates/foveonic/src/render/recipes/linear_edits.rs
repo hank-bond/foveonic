@@ -124,7 +124,7 @@ pub(super) fn requested_output(name: &str) -> bool {
         name,
         "dehaze.input"
             | "dehaze.rgb"
-            | "dehaze.analysis"
+            | crate::render::controls::DEHAZE_ANALYSIS
             | "base-response.mask"
             | "base-response.rgb"
             | "base-response.analysis"

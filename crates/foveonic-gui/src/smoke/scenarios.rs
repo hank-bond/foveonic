@@ -2403,7 +2403,7 @@ pub(super) fn apply_edits(app: &mut App, edits: &[Edit]) {
                 &|path| app.browser.record(path),
                 &mut app.sidecars
             )
-            .render_changed,
+            .render_changed(),
         "edit changed no photo"
     );
     app.submit_photos();

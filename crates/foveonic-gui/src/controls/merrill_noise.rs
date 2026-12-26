@@ -53,7 +53,6 @@ pub(super) fn color(ui: &mut egui::Ui, settings: &Settings, rotation: u32) -> bo
                         &mut gain,
                         0. ..=2.,
                         1.,
-                        None,
                         column.row_controls("ColorDQ gain"),
                     )
                 });
@@ -486,7 +485,7 @@ mod tests {
                 assert_eq!(edit.pointer(), "/reconstruction/chroma");
             }
             crate::multi_edit_controls::apply(&mut a, &edits);
-            crate::multi_edit_controls::apply(&mut b, &edits);
+            crate::multi_edit_controls::apply_at(&mut b, &edits, 1);
             active = a.clone();
             recorded.extend(edits);
         }

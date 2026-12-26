@@ -583,16 +583,15 @@ impl App {
                     range: [-4., 4.],
                     mapping: Mapping::Identity,
                 };
-                assert!(
-                    self.multi_edit
-                        .edit(
-                            self.edit_selection.paths(),
-                            &crate::multi_edit_runtime::Change::Fields(vec![edit]),
-                            &|path| self.browser.record(path),
-                            &mut self.sidecars,
-                        )
-                        .render_changed
-                );
+                assert!(self
+                    .multi_edit
+                    .edit(
+                        self.edit_selection.paths(),
+                        &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                        &|path| self.browser.record(path),
+                        &mut self.sidecars,
+                    )
+                    .render_changed());
                 for path in self.edit_selection.paths() {
                     let index = smoke
                         .multi_paths
@@ -674,16 +673,15 @@ impl App {
                     pointer: "/photographic/base_response".into(),
                     value: serde_json::to_value(foveonic::render::BaseResponse::Natural).unwrap(),
                 };
-                assert!(
-                    self.multi_edit
-                        .edit(
-                            self.edit_selection.paths(),
-                            &crate::multi_edit_runtime::Change::Fields(vec![edit]),
-                            &|path| self.browser.record(path),
-                            &mut self.sidecars,
-                        )
-                        .render_changed
-                );
+                assert!(self
+                    .multi_edit
+                    .edit(
+                        self.edit_selection.paths(),
+                        &crate::multi_edit_runtime::Change::Fields(vec![edit]),
+                        &|path| self.browser.record(path),
+                        &mut self.sidecars,
+                    )
+                    .render_changed());
                 for (index, path) in smoke.multi_paths.iter().enumerate() {
                     smoke.multi_expected[index] = self.multi_edit.settings(path).unwrap().clone();
                     assert_eq!(
@@ -964,7 +962,7 @@ impl App {
                     &|path| self.browser.record(path),
                     &mut self.sidecars,
                 )
-                .render_changed,
+                .render_changed(),
             "multi-edit sweep reached the exposure limit"
         );
         for (index, path) in smoke.multi_paths.iter().enumerate() {

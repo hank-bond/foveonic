@@ -510,3 +510,27 @@ fn saved_settings_cannot_enable_a_cache_without_a_temporary_directory() {
     assert!(saved.active_where(true));
     assert!(!saved.active_where(false));
 }
+
+#[test]
+fn disabling_disk_entries_still_identifies_a_replaced_photo_for_editing() {
+    let fixture = Fixture::new();
+    let (cache, _foreground, first) = fixture.ready_cache();
+    cache.configure(Settings {
+        enabled: false,
+        ..Default::default()
+    });
+    assert!(cache.selection(&fixture.source).is_none());
+    let original = cache.source_origin(&fixture.source);
+    fs::write(&fixture.source, b"another photo at the same path").unwrap();
+    let _ = cache.metadata_summary(&fixture.source);
+    let replacement = cache.source_origin(&fixture.source);
+    assert_ne!(original, replacement);
+    assert_eq!(original, Some(crate::source::SourceOrigin::File(first)));
+    assert_eq!(
+        replacement,
+        Some(crate::source::SourceOrigin::File(
+            Identity::read(&fixture.source).unwrap()
+        ))
+    );
+    assert!(cache.selection(&fixture.source).is_none());
+}

@@ -16,7 +16,7 @@ These specifications capture the agreed scope. Detailed algorithm, format, and i
 - **[advanced-color-range](./advanced-color-range.md)** _(accepted, conforming, reference)._ Advanced Color Range uses soft hue and saturation selections for saved HSL edits.
 - **[application-workflows](./application-workflows.md)** _(accepted, incomplete, reference)._ A personal Merrill X3F app shares processing settings and one image engine between its GUI and batch CLI.
 - **[browser-previews](./browser-previews.md)** _(accepted, conforming, reference)._ Small embedded thumbnails appear immediately and asynchronous cached previews follow the latest photographic render.
-- **[browser-review](./browser-review.md)** _(accepted, conforming, reference)._ Three browser views share star ratings, metadata sorting and text/rating filters without changing photographic recipes.
+- **[browser-review](./browser-review.md)** _(accepted, incomplete, reference)._ Three browser views share star ratings, metadata sorting and text/rating filters without changing photographic recipes.
 - **[camera-pipelines](./camera-pipelines.md)** _(accepted, incomplete, reference)._ How camera families, pipelines, steps, methods and recipes relate, what crosses the shared RGB boundary, and how a camera outside X3F is decoded.
 - **[capture-record](./capture-record.md)** _(accepted, incomplete, reference)._ One typed record states a photograph's family, extent, capture details and recorded choices, so shared code and the app do not read a format's own metadata.
 - **[chromaticity-mixer](./chromaticity-mixer.md)** _(accepted, conforming, reference)._ The monochrome layer mixer presents preserved proportions inside a fixed dashed triangle on a CIE xy illustration.
@@ -32,8 +32,8 @@ These specifications capture the agreed scope. Detailed algorithm, format, and i
 - **[disk-cache](./disk-cache.md)** _(accepted, conforming, reference)._ A bounded temporary disk LRU keeps selection records and display previews of opened photos, each used only after re-checking its original's identity; photos are always decoded from their files when shown or exported.
 - **[display-color-management](./display-color-management.md)** _(accepted, incomplete, reference)._ Display colors follow each image's declared encoding and the host monitor's active profile.
 - **[editing-sidecars](./editing-sidecars.md)** _(accepted, conforming, reference)._ Original X3Fs and editing recipes in a visible source-folder subdirectory are authoritative.
-- **[editor-workflow](./editor-workflow.md)** _(accepted, conforming, reference)._ Editor tools share As Shot white-balance bias, scoped presets, architecture defaults and transient Before comparisons.
-- **[family-controls](./family-controls.md)** _(accepted, conforming, reference)._ Family-authored editing panels share widgets and use processing-owned capabilities and defaults.
+- **[editor-workflow](./editor-workflow.md)** _(accepted, incomplete, reference)._ Editor tools share As Shot white-balance bias, scoped presets, architecture defaults and transient Before comparisons.
+- **[family-controls](./family-controls.md)** _(accepted, incomplete, reference)._ Family-authored editing panels share widgets and use processing-owned capabilities and defaults.
 - **[gui-screenshot](./gui-screenshot.md)** _(accepted, conforming, reference)._ An explicit Cargo task refreshes a lossless WebP README screenshot using the shared local example-photograph cache.
 - **[gui-workspace](./gui-workspace.md)** _(accepted, incomplete, reference)._ The GUI uses a persistent three-pane workspace with a reflowing organizer, current-buffer scopes, and reorderable editor sections.
 - **[highlight-restoration](./highlight-restoration.md)** _(accepted, conforming, reference)._ Classic highlight restoration uses immutable original saturation provenance, ordered donor statistics, and clipped-neighborhood conditioning before despeckle.

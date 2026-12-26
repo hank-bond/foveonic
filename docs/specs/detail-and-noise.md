@@ -7,7 +7,7 @@ implementation: conforming
 
 # Detail and noise processing
 
-This specification describes Merrill color reconstruction. [Monochrome rendering](./monochrome-rendering.md) and Quattro retain their own algorithms and controls. The owner accepted the neutral portrait rendering and selected this approach to replace the earlier reference residual-gain restoration.
+This specification describes Merrill color reconstruction. [Monochrome rendering](./monochrome-rendering.md) and Quattro retain their own algorithms and settings. The [family control requirements](./family-controls.md#requirements) describe how Merrill Fine Detail spans modes. The owner accepted the neutral portrait rendering and selected this approach to replace the earlier reference residual-gain restoration.
 
 ## Requirements
 

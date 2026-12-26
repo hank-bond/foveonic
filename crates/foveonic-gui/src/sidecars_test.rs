@@ -497,12 +497,12 @@ fn fresh_capture_defaults_follow_the_recorded_adjustments() {
 fn a_recorded_exposure_beyond_the_quattro_range_opens_at_its_limit() {
     let properties = [
         ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
-        ("X3F_ADJUSTMENT_EXPOSURE".into(), "3".into()),
+        ("X3F_ADJUSTMENT_EXPOSURE".into(), "5".into()),
     ]
     .into();
     let fresh =
         capture_defaults(MetadataSummary::new(properties, Default::default()).unwrap()).unwrap();
-    assert_eq!(fresh.exposure, 2.);
+    assert_eq!(fresh.exposure, 4.);
 }
 
 #[test]

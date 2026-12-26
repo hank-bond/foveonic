@@ -14,7 +14,7 @@ use foveonic::{
     priority::Priority,
     profile::Profile,
     render::{
-        Engine, Interruption, Job, Outcome, Outputs, PhotoKey, Purpose, Render, Resolution, Scale,
+        Engine, Interruption, Job, Outcome, Outputs, PhotoKey, Purpose, Render, Resolution,
         Scheduler, Settings, Start, WorkingSet,
     },
     source::Metadata,
@@ -538,6 +538,22 @@ impl WorkerHost {
         render.started = None;
         let task = render.task.clone();
         let request = &task.request;
+        // Publish before processing can fail, so a bad recipe stays editable.
+        let mut publish_metadata =
+            |metadata: &Arc<Metadata>, origin: &foveonic::source::SourceOrigin| {
+                if request.rendition == crate::editor::Rendition::Current
+                    && self
+                        .tx
+                        .send(Update::Metadata {
+                            origin: origin.clone(),
+                            stamp: task.stamp.clone(),
+                            metadata: metadata.clone(),
+                        })
+                        .is_err()
+                {
+                    self.disconnected = true;
+                }
+            };
         if let Some(seed) = &task.seed {
             self.presented.seed(seed);
         }
@@ -560,6 +576,7 @@ impl WorkerHost {
         }
         engine.set_noise_calibration(request.calibration.clone());
         if let Some(composed) = self.presented.prepare(request, &self.cache)? {
+            publish_metadata(&composed.metadata, &composed.origin);
             reporter.loaded(foveonic::source::LoadStage::Decoded);
             reporter.rendered(foveonic::render::RenderProgress::Prepared);
             reporter.rendered(foveonic::render::RenderProgress::Stage {
@@ -641,6 +658,7 @@ impl WorkerHost {
                 native.source().origin().clone(),
             )
         };
+        publish_metadata(&metadata, &origin);
         self.rendered_from.insert(task.stamp.target.clone(), key);
         reporter.loaded(foveonic::source::LoadStage::Decoded);
         let mut settings = resolve_settings(request, &metadata, None)?;
@@ -648,8 +666,6 @@ impl WorkerHost {
             settings.parameters.working_scale = quality;
             settings.parameters.preview_region = None;
         }
-        // Record the photo and settings before preparing them, so a recipe
-        // that cannot render still replies with what the editor needs to repair it.
         render.started = Some(Box::new(Started {
             metadata: metadata.clone(),
             origin,
@@ -886,40 +902,6 @@ impl WorkerHost {
             Ok(None) => RenderOutcome::Cancelled,
             Err(error) => RenderOutcome::Failed(error),
         };
-        let metadata = started.map(|started| started.metadata.clone());
-        // Reply settings populate photo edits. Preview policy stays in UI preferences.
-        let mut settings = started.map_or_else(
-            || request.settings.clone(),
-            |started| started.settings.clone(),
-        );
-        settings.parameters.working_scale = Scale::NATIVE;
-        settings.parameters.preview_region = None;
-        settings.parameters.dehaze_estimate = false;
-        let prepare_defaults = matches!(
-            task.stamp.target.purpose,
-            crate::rendering::request::Purpose::Current
-        );
-        let dehaze_estimate = result
-            .rendered()
-            .and_then(|image| image.artifact.dehaze_estimate);
-        let (mut numeric_settings, mut reset_settings) = if prepare_defaults {
-            metadata
-                .as_deref()
-                .and_then(|metadata| foveonic::render::numeric_settings(&settings, metadata).ok())
-                .map_or((None, None), |(numeric, reset)| {
-                    (Some(numeric), Some(reset))
-                })
-        } else {
-            (None, None)
-        };
-        if let Some(numeric) = &mut numeric_settings {
-            if numeric.dehaze.shadow.is_none() {
-                numeric.dehaze.shadow = dehaze_estimate;
-            }
-        }
-        if let Some(defaults) = &mut reset_settings {
-            defaults.dehaze.shadow = dehaze_estimate;
-        }
         let publication = crate::timing::Span::new(request.id.0, "reply_publication");
         crate::timing::task(&task.stamp, "execution_finished", || {
             serde_json::json!({
@@ -943,10 +925,6 @@ impl WorkerHost {
                 handling: None,
                 stamp: task.stamp.clone(),
                 request: task.request.clone(),
-                metadata,
-                settings,
-                numeric_settings,
-                reset_settings,
                 result,
             })))
             .is_err()

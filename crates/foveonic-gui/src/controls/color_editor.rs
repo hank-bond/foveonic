@@ -28,7 +28,7 @@ pub(super) fn show(
         EditingSection::ColorEditor,
         "Color Range",
         crate::multi_edit_controls::field::COLOR_EDITOR_ENABLED,
-        settings.color_editor_enabled,
+        Some(settings.color_editor_enabled),
         |ui, enabled| modes(ui, &mut state, enabled),
     );
     crate::editor::advanced_color::store(ui.ctx(), state.clone());

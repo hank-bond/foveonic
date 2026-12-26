@@ -629,12 +629,10 @@ impl App {
             &mut self.sidecars,
         );
         self.report_kept(&edited.kept);
-        if edited.render_changed {
-            for path in paths {
-                self.previews.invalidate_path(path);
-            }
+        for path in &edited.changed_previews {
+            self.previews.invalidate_path(path);
         }
-        edited.render_changed
+        edited.render_changed()
     }
     /// Tell the person which choices photos kept because their camera does
     /// not offer the one applied.
@@ -662,13 +660,12 @@ impl App {
         crop: foveonic::crop::Crop,
         rotation: foveonic::rotation::Rotation,
     ) -> bool {
-        use multi_edit_controls::{field, Edit};
         self.edit_paths(
             &[path.to_owned()],
-            &multi_edit_runtime::Change::Fields(vec![
-                Edit::set(field::CROP, &crop),
-                Edit::set(field::ROTATION, &rotation),
-            ]),
+            &multi_edit_runtime::Change::Frame(foveonic::render::controls::Framing {
+                crop,
+                rotation,
+            }),
         )
     }
     /// Record when the selected photo's settings load.
@@ -732,6 +729,22 @@ impl App {
         }
         while let Ok(update) = self.worker.replies.try_recv() {
             let reply = match update {
+                worker::Update::Metadata {
+                    stamp,
+                    metadata,
+                    origin,
+                } => {
+                    let path = &stamp.target.path;
+                    if self
+                        .worker
+                        .cache
+                        .source_origin(path)
+                        .is_none_or(|current| current == origin)
+                    {
+                        self.multi_edit.set_metadata(path, metadata, origin);
+                    }
+                    continue;
+                }
                 worker::Update::Image(reply) => {
                     self.memory_reply_epoch = self.memory_reply_epoch.wrapping_add(1);
                     *reply
@@ -774,12 +787,12 @@ impl App {
                 "reply_dequeued",
                 || serde_json::json!({"mailbox":"image_replies"}),
             );
-            self.receive_image(ctx, reply);
+            self.receive_image(reply);
         }
     }
     /// Store a result the coordinator accepted as an image in use, unless an
     /// image of the same kind is newer, and apply its side effects.
-    fn receive_image(&mut self, ctx: &egui::Context, reply: worker::Reply) {
+    fn receive_image(&mut self, reply: worker::Reply) {
         let handling = reply
             .handling
             .unwrap_or(rendering::coordinator::ResultUpdate {
@@ -787,15 +800,6 @@ impl App {
                 accepted: false,
             });
         self.sync_busy();
-        if handling.current && reply.request.rendition == editor::Rendition::Current {
-            self.multi_edit.complete(
-                &reply.request.path,
-                reply.metadata.clone(),
-                reply.numeric_settings.clone(),
-                reply.reset_settings.clone(),
-                &reply.settings,
-            );
-        }
         match reply.result {
             worker::RenderOutcome::Rendered(frame) if handling.accepted => {
                 timing::image_received(
@@ -816,13 +820,13 @@ impl App {
                     }
                 }
                 if handling.current
-                    && self.selected.as_ref() == Some(&frame.request.path)
-                    && frame.request.rendition == editor::Rendition::Current
-                    && frame.artifact.settings.parameters.dehaze_estimate
+                    && self
+                        .worker
+                        .cache
+                        .source_origin(&frame.request.path)
+                        .is_none_or(|current| current == frame.origin)
                 {
-                    if let Some(settings) = self.selected_settings() {
-                        editor::dehaze::set_estimate(ctx, settings, frame.artifact.dehaze_estimate);
-                    }
+                    self.multi_edit.receive_frame(&frame);
                 }
                 let active = self.selected.as_ref() == Some(&frame.request.path);
                 let whole = !frame.request.detail;
@@ -1283,7 +1287,7 @@ impl App {
                 ui.add_enabled_ui(
                     self.selection_loaded()
                         && !self.edit_selection.paths().is_empty()
-                        && self.multi_edit.editable_ready(),
+                        && multi_edit_controls::active(ui.ctx()),
                     |ui| {
                         let summary = self
                             .selected
@@ -1977,7 +1981,10 @@ impl eframe::App for App {
         };
         self.sync_multi_edit();
         self.note_selection_ready();
-        self.multi_edit.begin_panel(ctx);
+        self.multi_edit
+            .begin_panel(ctx, self.selected.as_deref(), &|path| {
+                self.browser.record(path)
+            });
         let tools_limit =
             (ui.available_rect_before_wrap().width() - 240.).clamp(TOOLS_MIN_WIDTH, 600.);
         let settings_panel = egui::Panel::right("settings")
@@ -1992,13 +1999,16 @@ impl eframe::App for App {
                 changed |= self.tools(ui);
             });
         automation::panel(settings_panel.response.rect);
-        let edits = multi_edit_controls::finish(ctx);
-        if !edits.is_empty() {
+        let batches = multi_edit_controls::finish_panel(ctx);
+        if !batches.is_empty() {
             // Controls drew the settings before these edits.
             ctx.request_repaint();
         }
-        if self.multi_edit.editable_ready() {
-            changed |= self.edit_editing(&multi_edit_runtime::Change::Fields(edits));
+        for batch in batches {
+            changed |= self.edit_paths(
+                &batch.paths,
+                &multi_edit_runtime::Change::Fields(batch.edits),
+            );
         }
         let mut viewport_frame = egui::Frame::central_panel(&ctx.global_style());
         // The information row owns its vertical spacing down to the window edge.

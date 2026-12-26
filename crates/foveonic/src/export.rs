@@ -15,7 +15,7 @@ use crate::{
         Start, TiffColorSpace, WorkingSet,
     },
     shared_settings::{Library, RecipeSource},
-    source::{Metadata, Result, Source},
+    source::{Metadata, MetadataSummary, Result, Source},
 };
 use std::{
     path::{Path, PathBuf},
@@ -104,8 +104,7 @@ impl Destination {
 pub struct Conversion {
     pub recipe: RecipeSource,
     /// Entries over the recipe's own, such as the command line's flags.
-    /// They replace the recipe's entry for the same control, and the photo
-    /// takes them all in one apply.
+    /// A refused override leaves the photo's previous value intact.
     pub entries: Entries,
     pub parameters: RenderParameters,
     pub destination: Destination,
@@ -114,18 +113,31 @@ pub struct Conversion {
 }
 
 impl Conversion {
-    /// The entries a photo of `family` takes: its recipe's, with this
-    /// conversion's own in place of any for the same control. `saved` is
-    /// the photo's own recipe, which only `Sidecar` reads.
-    fn entries_for(
+    /// Start with the photo's recipe so a refused override leaves the
+    /// original choice available. Rendering determines the camera defaults.
+    fn settings_for(
         &self,
         library: &Library,
-        family: crate::source::ProcessingFamily,
+        record: &MetadataSummary,
         saved: Option<&Settings>,
-    ) -> Result<Entries> {
-        let mut entries = library.entries(&self.recipe, family, saved)?.into_owned();
-        entries.extend(self.entries.clone());
-        Ok(entries)
+    ) -> Result<(Settings, Vec<Skipped>)> {
+        let mut entries = library.entries(&self.recipe, record.family, saved)?;
+        if entries.is_empty() {
+            return render::camera_settings_with(&self.entries, record);
+        }
+        if let Some(rendering) = self.entries.get("/rendering") {
+            entries
+                .to_mut()
+                .insert("/rendering".into(), rendering.clone());
+        }
+        let (base, mut skipped) = render::camera_settings_with(&entries, record)?;
+        if self.entries.is_empty() {
+            return Ok((base, skipped));
+        }
+        skipped.retain(|skip| !self.entries.contains_key(&skip.id));
+        let (settings, refused) = render::controls::apply(&self.entries, &base, record);
+        skipped.extend(refused);
+        Ok((settings, skipped))
     }
 }
 
@@ -181,8 +193,8 @@ fn plan_photo(
         RecipeSource::Sidecar => saved_recipe(input)?,
         _ => None,
     };
-    let entries = conversion.entries_for(library, metadata.record.family, saved.as_ref())?;
-    let (mut settings, skipped) = render::camera_settings_with(&entries, &metadata.record)?;
+    let (mut settings, skipped) =
+        conversion.settings_for(library, &metadata.record, saved.as_ref())?;
     settings.parameters = conversion.parameters.clone();
     let output = Output {
         path,

@@ -72,7 +72,7 @@ impl ArtifactPlan {
             graph
                 .outputs
                 .iter()
-                .position(|o| o.name == "dehaze.analysis")
+                .position(|o| o.name == crate::render::controls::DEHAZE_ANALYSIS)
         } else {
             None
         };

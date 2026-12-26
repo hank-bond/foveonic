@@ -236,11 +236,7 @@ pub struct Reply {
     pub stamp: crate::rendering::coordinator::Stamp,
     /// The request the result answers, which a failure is recorded against.
     pub request: Arc<RenderRequest>,
-    pub metadata: Option<Arc<Metadata>>,
-    pub settings: Settings,
     pub result: RenderOutcome,
-    pub numeric_settings: Option<Settings>,
-    pub reset_settings: Option<Settings>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +259,11 @@ pub struct ScopeSnapshot {
 }
 
 pub enum Update {
+    Metadata {
+        origin: foveonic::source::SourceOrigin,
+        stamp: super::coordinator::Stamp,
+        metadata: Arc<Metadata>,
+    },
     Image(Box<Reply>),
     ColorPick {
         id: crate::rendering::coordinator::TaskId,
@@ -489,9 +490,9 @@ fn resolve_settings(
     } else {
         request.apply_preview(&mut settings, metadata)?;
     }
-    settings.parameters.dehaze_estimate = request.output == "final"
-        && request.rendition == crate::editor::Rendition::Current
-        && settings.dehaze_auto();
+    if request.output == "final" && request.rendition == crate::editor::Rendition::Current {
+        settings.request_editing_feedback();
+    }
     Ok(settings)
 }
 
@@ -1162,6 +1163,32 @@ pub(crate) mod tests {
             }
         }
     }
+    fn receive_with_metadata(
+        worker: &super::Worker,
+    ) -> (super::Reply, std::sync::Arc<foveonic::source::Metadata>) {
+        let mut ready = std::collections::HashMap::new();
+        loop {
+            match worker
+                .replies
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap()
+            {
+                super::Update::Metadata {
+                    stamp, metadata, ..
+                } => {
+                    ready.insert(stamp, metadata);
+                }
+                super::Update::Image(reply) => {
+                    let metadata = ready
+                        .remove(&reply.stamp)
+                        .expect("editing metadata arrives before completion");
+                    handling(&reply);
+                    return (*reply, metadata);
+                }
+                _ => {}
+            }
+        }
+    }
     #[test]
     #[ignore = "gpu"]
     fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
@@ -1733,15 +1760,18 @@ pub(crate) mod tests {
                 foveonic::image::Space::SensorLayers
             );
             // The photograph's recorded choices render, and every reply keeps As Shot.
-            assert_eq!(reply.settings.white_balance, foveonic::render::AS_SHOT);
-            assert_eq!(reply.settings.color_mode, foveonic::render::AS_SHOT);
+            assert_eq!(
+                reply.request.settings.white_balance,
+                foveonic::render::AS_SHOT
+            );
+            assert_eq!(reply.request.settings.color_mode, foveonic::render::AS_SHOT);
             assert_eq!(
                 frame.artifact.settings.white_balance,
                 foveonic::render::AS_SHOT
             );
-            assert!(reply
+            assert!(frame
+                .artifact
                 .metadata
-                .unwrap()
                 .record
                 .properties
                 .contains_key("CAMMODEL"));
@@ -1788,20 +1818,20 @@ pub(crate) mod tests {
             output: "black.histogram".into(),
             comparison: false,
         });
-        let reply = receive(&worker);
+        let (reply, metadata) = receive_with_metadata(&worker);
         assert_eq!(reply.request.id, RequestId(22));
-        assert_eq!(reply.settings.white_balance, foveonic::render::AS_SHOT);
-        assert_eq!(reply.settings.color_mode, foveonic::render::AS_SHOT);
-        assert_eq!(reply.settings.parameters.working_scale, Scale::NATIVE);
-        assert!(reply.settings.parameters.preview_region.is_none());
-        assert!(!reply.settings.parameters.dehaze_estimate);
-        assert!(reply
-            .metadata
-            .as_ref()
-            .unwrap()
-            .record
-            .properties
-            .contains_key("CAMMODEL"));
+        assert_eq!(
+            reply.request.settings.white_balance,
+            foveonic::render::AS_SHOT
+        );
+        assert_eq!(reply.request.settings.color_mode, foveonic::render::AS_SHOT);
+        assert_eq!(
+            reply.request.settings.parameters.working_scale,
+            Scale::NATIVE
+        );
+        assert!(reply.request.settings.parameters.preview_region.is_none());
+        assert!(!reply.request.settings.parameters.dehaze_estimate);
+        assert!(metadata.record.properties.contains_key("CAMMODEL"));
         assert!(reply
             .result
             .unwrap_failed()
@@ -2199,6 +2229,7 @@ pub(crate) mod tests {
                         break;
                     }
                 }
+                super::Update::Metadata { .. } => continue,
                 super::Update::Image(_) | super::Update::ColorPick { .. } => {
                     panic!("scope-only jobs must not publish other jobs")
                 }
@@ -2748,16 +2779,17 @@ pub(crate) mod tests {
                 .iter()
                 .position(|path| *path == reply.request.path)
                 .unwrap();
-            let numeric = reply
-                .numeric_settings
-                .as_ref()
-                .expect("worker resolves each target's numeric defaults");
-            assert!(numeric.sharpen_amount.is_some());
+            let settings = &reply.request.settings;
             let frame = reply.result.unwrap_rendered();
             assert!(worker.is_settled_and_admitted(&frame));
+            assert!(
+                foveonic::render::editing_defaults(settings, &frame.artifact.metadata)
+                    .unwrap()
+                    .sharpen_amount
+                    .is_some()
+            );
             if index == 0 {
-                assert_eq!(numeric.dehaze.shadow, frame.artifact.dehaze_estimate);
-                assert!(numeric.dehaze.shadow.is_some());
+                assert!(frame.artifact.dehaze_estimate.is_some());
             }
             assert_eq!(
                 frame.artifact.settings.parameters.working_scale.divisor(),
@@ -2787,10 +2819,12 @@ pub(crate) mod tests {
             request.preview_scale = preview_scale;
             request.settings.color_mode = "Unavailable".into();
             worker.submit(request);
-            let reply = receive(&worker);
+            let (reply, metadata) = receive_with_metadata(&worker);
             assert!(reply.result.failed(), "{preview_scale:?}");
-            assert!(reply.numeric_settings.is_some(), "{preview_scale:?}");
-            assert!(reply.reset_settings.is_some(), "{preview_scale:?}");
+            assert!(
+                foveonic::render::editing_defaults(&reply.request.settings, &metadata).is_ok(),
+                "{preview_scale:?}"
+            );
         }
     }
 
@@ -2820,8 +2854,10 @@ pub(crate) mod tests {
                 request.settings = foveonic::render::camera_settings(&record, None).unwrap();
                 request.settings.rendering = rendering;
                 worker.submit(request);
-                let reply = receive(&worker);
-                assert!(reply.numeric_settings.is_some());
+                let (reply, metadata) = receive_with_metadata(&worker);
+                assert!(
+                    foveonic::render::editing_defaults(&reply.request.settings, &metadata).is_ok()
+                );
                 if let super::RenderOutcome::Failed(error) = reply.result {
                     panic!("{rendering:?} at {preview_scale:?}: {error}");
                 }

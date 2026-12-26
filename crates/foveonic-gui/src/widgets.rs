@@ -984,6 +984,16 @@ pub fn checkbox_sized(
     label: impl Into<egui::WidgetText>,
     size: ControlSize,
 ) -> egui::Response {
+    checkbox_state(ui, value, label, size, false)
+}
+
+pub fn checkbox_state(
+    ui: &mut egui::Ui,
+    value: &mut bool,
+    label: impl Into<egui::WidgetText>,
+    size: ControlSize,
+    mixed: bool,
+) -> egui::Response {
     let side = size.side();
     let label = label.into();
     let observed_label = if crate::automation::enabled() {
@@ -1007,7 +1017,7 @@ pub fn checkbox_sized(
                 visual.bg_fill = egui::Color32::TRANSPARENT;
                 visual.bg_stroke = egui::Stroke::NONE;
             }
-            let response = ui.checkbox(value, label);
+            let response = ui.add(egui::Checkbox::new(value, label).indeterminate(mixed));
             let (_, icon) = ui.spacing().icon_rectangles(response.rect);
             (response, icon)
         })

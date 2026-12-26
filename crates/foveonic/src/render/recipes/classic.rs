@@ -111,10 +111,6 @@ impl FamilyRecipe for Classic {
         Ok(1.)
     }
 
-    fn automatic_sharpening_matches(&self, _settings: &Settings, _other: &Settings) -> bool {
-        true
-    }
-
     fn estimated_white_balance(
         &self,
         engine: &Engine,

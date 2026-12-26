@@ -69,6 +69,10 @@ impl Menus<'_> {
                 .max_rect(bounds)
                 .id_salt(format!("recipe actions {scope:?}")),
         );
+        // Header actions still apply to the entire editing selection.
+        if !crate::multi_edit_controls::all_defaults_ready(ui.ctx()) {
+            overlay.disable();
+        }
         {
             let ui = &mut overlay;
             ui.set_min_size(bounds.size());

@@ -15,17 +15,23 @@ pub(super) fn smooth_crisp_level(value: f32) -> Result<u8> {
     Ok((f64::from(scaled) + 0.1) as u8)
 }
 
-pub(in crate::render) const EXPOSURE_RANGE: [f32; 2] = [-2., 2.];
+pub(in crate::render) const EXPOSURE_RANGE: [f32; 2] = [-4., 4.];
 pub(in crate::render) const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
+
+pub(super) fn validate_exposure(exposure: f64) -> Result<()> {
+    let [low, high] = EXPOSURE_RANGE.map(f64::from);
+    if !(low..=high).contains(&exposure) {
+        return Err(format!("Quattro exposure must be in {low}..{high} EV").into());
+    }
+    Ok(())
+}
 
 /// Validate the supported photographic and reconstruction controls.
 pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()> {
     if let Some(controls) = settings.reconstruction {
         smooth_crisp_level(controls.detail)?;
     }
-    if !(EXPOSURE_RANGE[0]..=EXPOSURE_RANGE[1]).contains(&settings.exposure) {
-        return Err("Quattro exposure must be in -2..2 EV".into());
-    }
+    validate_exposure(f64::from(settings.exposure))?;
     let mut selected = settings.clone();
     normalize_photographic(&mut selected);
     if selected != *settings {

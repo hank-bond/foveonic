@@ -244,10 +244,6 @@ impl FamilyRecipe for Quattro {
         controls::default_sharpen_amount(settings, &metadata.record)
     }
 
-    fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool {
-        settings.is_monochrome() == other.is_monochrome()
-    }
-
     fn regional_available(&self, metadata: &crate::source::Metadata) -> bool {
         fast_available(metadata)
     }

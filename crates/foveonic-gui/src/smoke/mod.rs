@@ -1835,7 +1835,10 @@ impl App {
                         assert_eq!(frame.artifact.settings.parameters.preview_region, None);
                         assert_eq!(frame.artifact.settings.dehaze, self.smoke_recipe().dehaze);
                     }
-                    let estimated = crate::editor::dehaze::auto_color(ctx, self.smoke_recipe());
+                    let estimated = self
+                        .selected
+                        .as_deref()
+                        .and_then(|p| self.multi_edit.estimate(p));
                     if target == "final" {
                         assert!(!self.smoke_recipe().dehaze_auto());
                         assert!(frame.artifact.dehaze_estimate.is_none());
@@ -3181,6 +3184,15 @@ impl App {
                     && !resized
                     && ctx.input(|input| input.viewport().fullscreen) == Some(false)
                 {
+                    // Keep the bottom edge in place when shrinking. macOS can
+                    // stop drawing a fully covered background window.
+                    #[cfg(macos)]
+                    if let Some(window) = ctx.input(|i| i.viewport().outer_rect) {
+                        let shrink = ctx.viewport_rect().height() - RESIZED_VIEWPORT.y;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                            window.min + egui::vec2(0., shrink),
+                        ));
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(RESIZED_VIEWPORT));
                 }
                 let ready = ready

@@ -117,10 +117,6 @@ fn result(task: &Task) -> Update {
         handling: None,
         stamp: task.stamp.clone(),
         request: task.request.clone(),
-        metadata: None,
-        settings: task.request.settings.clone(),
-        numeric_settings: None,
-        reset_settings: None,
         result: crate::rendering::worker::RenderOutcome::Failed("test source failure".into()),
     }))
 }
@@ -387,4 +383,34 @@ fn work_the_bar_does_not_follow_leaves_the_finished_time_showing() {
     rig.handle.plan(planned(photos), vec![full], Instant::now());
     rig.applied();
     assert!(rig.progress.snapshot().unwrap().running());
+}
+
+#[test]
+fn current_metadata_reaches_the_editor_without_settling_the_image() {
+    let rig = Rig::new();
+    rig.requests(vec![request("a.x3f", 1, 0.)]);
+    let old = rig.tasks()[0].stamp.clone();
+    rig.requests(vec![request("a.x3f", 2, 1.)]);
+    let task = rig.tasks()[0].clone();
+    let metadata = Arc::new(crate::metadata::test_metadata(
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    ));
+    for stamp in [old, task.stamp.clone()] {
+        rig.results
+            .send(Update::Metadata {
+                stamp,
+                metadata: metadata.clone(),
+                origin: Default::default(),
+            })
+            .unwrap();
+    }
+    let Update::Metadata { stamp, .. } = rig.updates.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("expected metadata")
+    };
+    assert_eq!(stamp, task.stamp);
+    assert!(rig.handle.busy());
+    assert_eq!(rig.tasks().len(), 1);
+    rig.results.send(result(&task)).unwrap();
+    assert!(rig.receive().handling.unwrap().current);
 }

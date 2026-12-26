@@ -25,7 +25,9 @@ fn numeric_snapshots_leave_authored_automatic_choices_unchanged() {
         ..Default::default()
     };
     let before = settings.clone();
-    let (numeric, reset) = numeric_settings(&settings, &classic_metadata()).unwrap();
+    let metadata = classic_metadata();
+    let reset = editing_defaults(&settings, &metadata).unwrap();
+    let numeric = numeric_settings(&settings, Some(&metadata.record), Some(&reset));
     assert_eq!(settings, before);
     assert_eq!(numeric.exposure, 1.5);
     assert!(numeric.exposure_auto);
@@ -48,7 +50,9 @@ fn explicit_numeric_values_do_not_become_reset_values() {
         ..Default::default()
     };
     settings.dehaze.shadow = Some([0.1, 0.2, 0.3]);
-    let (numeric, reset) = numeric_settings(&settings, &classic_metadata()).unwrap();
+    let metadata = classic_metadata();
+    let reset = editing_defaults(&settings, &metadata).unwrap();
+    let numeric = numeric_settings(&settings, Some(&metadata.record), Some(&reset));
     assert_eq!(numeric, settings);
     assert_eq!(reset.sharpen_amount, Some(1.));
     assert_eq!(reset.highlight_threshold_ev, Some(0.));
@@ -142,4 +146,56 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
             .unwrap(),
         (taken, vec![])
     );
+}
+
+#[test]
+fn recommendations_follow_camera_support_and_remain_visible_in_manual_mode() {
+    let metadata = classic_metadata();
+    let settings = Settings {
+        sharpen_amount: Some(0.37),
+        ..Default::default()
+    };
+    let defaults = editing_defaults(&settings, &metadata).unwrap();
+    let recommendation = |id| {
+        super::super::controls::find(id).unwrap().automatic_number(
+            &settings,
+            &metadata.record,
+            Some(&defaults),
+        )
+    };
+    assert_eq!(recommendation("/sharpen_amount"), Some((false, Some(1.))));
+    assert_eq!(recommendation("/highlight_threshold_ev"), None);
+    assert_eq!(recommendation("/color_dq_gain"), None);
+}
+
+#[test]
+fn control_sources_cover_implicit_numbers_and_the_requested_graph_output() {
+    use crate::render::controls::{self, Automatic, Value};
+    for control in controls::CONTROLS {
+        if control
+            .offers
+            .iter()
+            .any(|(_, value)| matches!(value, Value::Automatic(..)))
+        {
+            assert!(
+                matches!(control.automatic, Some(Automatic::Metadata { .. })),
+                "{}",
+                control.id
+            );
+        }
+    }
+    let shadow = controls::find("/dehaze/shadow").unwrap();
+    assert!(matches!(
+        shadow.automatic,
+        Some(Automatic::Graph("dehaze.analysis"))
+    ));
+    let mut settings = Settings::default();
+    settings.request_editing_feedback();
+    assert!(!settings.parameters.dehaze_estimate);
+    settings.dehaze.shadow = None;
+    settings.request_editing_feedback();
+    assert!(settings.parameters.dehaze_estimate);
+    settings.corrections_enabled = false;
+    settings.request_editing_feedback();
+    assert!(!settings.parameters.dehaze_estimate);
 }

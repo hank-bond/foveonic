@@ -25,7 +25,7 @@ thread_local! {
 
 const PHOTO: &str = "photo.x3f";
 
-/// The store holding `settings` as one editing photo after its render, with
+/// The store holding `settings` as one editing photo with metadata and
 /// the panel's collector started. Fixtures that name no camera are a Merrill
 /// photo.
 pub(super) fn begin(
@@ -36,7 +36,7 @@ pub(super) fn begin(
     let rendered = metadata.cloned().unwrap_or_else(|| {
         crate::metadata::test_metadata([("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into())
     });
-    let numeric = foveonic::render::numeric_settings(settings, &rendered).map_or_else(
+    let numeric = foveonic::render::editing_defaults(settings, &rendered).map_or_else(
         // Without camera tables, a render's generic values.
         |_| Settings {
             reconstruction: settings.reconstruction.or(Some(foveonic::noise::Controls {
@@ -49,15 +49,17 @@ pub(super) fn begin(
             monochrome_smoothness: settings.monochrome_smoothness.or(Some(0.5)),
             ..settings.clone()
         },
-        |(numeric, _)| numeric,
+        |defaults| {
+            foveonic::render::numeric_settings(settings, Some(&rendered.record), Some(&defaults))
+        },
     );
     let runtime = Runtime::rendered([(
         PHOTO.into(),
         settings.clone(),
         numeric,
-        metadata.cloned().map(std::sync::Arc::new),
+        Some(std::sync::Arc::new(rendered)),
     )]);
-    runtime.begin_panel(ctx);
+    runtime.begin_panel(ctx, Some(std::path::Path::new(PHOTO)), &|_| None);
     runtime
 }
 
@@ -1579,19 +1581,19 @@ fn automatic_store(
         *settings.pointer_mut(pointer).unwrap() = serde_json::json!(value);
         serde_json::from_value(settings).unwrap()
     };
-    crate::multi_edit_controls::begin_with_numeric(
-        ctx,
-        vec![with(manual)],
-        vec![with(manual.or(calculated))],
+    let mut target = crate::multi_edit_controls::Target::new(
+        "photo".into(),
+        with(manual),
+        &with(manual.or(calculated)),
     );
-    crate::multi_edit_controls::set_automatic(
-        ctx,
-        pointer,
-        vec![crate::multi_edit_controls::AutomaticValue {
+    target.automatic.insert(
+        pointer.to_owned(),
+        crate::multi_edit_controls::AutomaticValue {
             on: manual.is_none(),
             value: calculated.map(f64::from),
-        }],
+        },
     );
+    crate::multi_edit_controls::begin(ctx, vec![std::sync::Arc::new(target)], None);
 }
 
 /// One automatic row drawn alone over a store holding one photo.
@@ -1638,7 +1640,11 @@ impl AutomaticRow {
                     ..Default::default()
                 },
                 |ui| {
-                    let pointer = "/sharpen_amount";
+                    let pointer = match self.label {
+                        "ColorDQ gain" => "/color_dq_gain",
+                        "Sharpen" => "/sharpen_amount",
+                        _ => unreachable!(),
+                    };
                     automatic_store(ui.ctx(), pointer, self.manual, self.calculated);
                     egui::CentralPanel::default().show(ui, |ui| {
                         changed = crate::multi_edit_controls::field(ui, pointer, |ui| {
@@ -1648,7 +1654,6 @@ impl AutomaticRow {
                                 &mut self.manual,
                                 Self::RANGE,
                                 self.default,
-                                self.calculated,
                                 super::common::RowControls::default(),
                             )
                         });
@@ -1917,7 +1922,6 @@ fn automatic_rows_share_the_slider_width_of_ordinary_rows() {
                         &mut automatic,
                         0. ..=2.,
                         1.,
-                        Some(1.4_f32),
                         super::common::RowControls::default(),
                     );
                 });
@@ -2157,7 +2161,6 @@ fn tone_methods_show_only_their_active_controls_and_preserve_edits() {
                             ui,
                             s,
                             foveonic::render::family(ProcessingFamily::Merrill),
-                            None
                         )));
                     });
                 },
@@ -2208,7 +2211,6 @@ fn tone_and_saturation_have_separate_rows_and_visible_tonal_group() {
                                     ui,
                                     settings,
                                     foveonic::render::family(ProcessingFamily::Merrill),
-                                    None,
                                 )
                             }
                         });
@@ -2316,7 +2318,6 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
                                     &mut manual,
                                     -2. ..=2.,
                                     0.,
-                                    Some(0.),
                                     super::common::RowControls {
                                         enabled: Some(&mut enabled),
                                         ..Default::default()
@@ -2588,7 +2589,6 @@ fn highlight_popover_opens_on_all_row_parts_and_switches_without_editing() {
                                         &mut manual,
                                         -2_f32..=2.,
                                         0.,
-                                        Some(0.),
                                         super::common::RowControls {
                                             enabled: Some(&mut enabled),
                                             ..Default::default()
@@ -3811,8 +3811,7 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
     }
 }
 
-#[test]
-fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
+pub(crate) fn quattro_panel_metadata() -> Metadata {
     use foveonic::source::{Matrix, MatrixEncoding, PropertyList};
     let mut metadata = family_metadata("SIGMA sd Quattro");
     metadata.calibration.processing_version = Some([3, 1, 2, 0]);
@@ -3837,7 +3836,12 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
         ])
         .unwrap(),
     );
-    let metadata = described(metadata);
+    described(metadata)
+}
+
+#[test]
+fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
+    let metadata = quattro_panel_metadata();
     let ctx = egui::Context::default();
     let mut settings = Settings::new("Shade", "Standard");
     settings.exposure = 0.7;
@@ -3996,7 +4000,7 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
         settings.rendering = rendering;
         settings.sharpen_amount = None;
         // Beyond Quattro's exposure range, so drawing must not clamp it.
-        settings.exposure = 3.;
+        settings.exposure = 5.;
         let before = settings.clone();
         let mut values = Vec::new();
         for full in [None, Some(&metadata)] {
@@ -4594,7 +4598,7 @@ fn universal_sharpening_values_fit_the_reserved_field_and_keep_panel_width_stabl
                         .default_size(330.)
                         .size_range(300. ..=600.)
                         .show(ui, |ui| {
-                            unedited(ui, &settings, None, |ui, s| common::sharpening(ui, s, None));
+                            unedited(ui, &settings, None, common::sharpening);
                         })
                         .response
                         .rect
@@ -4998,13 +5002,6 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_automatic_value() {
                                         ui,
                                         settings,
                                         foveonic::render::family(ProcessingFamily::Merrill),
-                                        calculated.map(|v| {
-                                            foveonic::source::CaptureExposureCompensation {
-                                                dial: Some(-f64::from(v)),
-                                                bracket: Some(0.),
-                                                net: Some(-f64::from(v)),
-                                            }
-                                        }),
                                     )
                                 });
                         });
@@ -5148,11 +5145,6 @@ fn tone_menu_selects_auto_exposure_source_without_a_value_context_menu() {
             settings.photographic.tone_method = method;
             settings.exposure_auto = true;
             settings.exposure = 0.6;
-            let compensation = foveonic::source::CaptureExposureCompensation {
-                dial: Some(0.5),
-                bracket: Some(1.),
-                net: Some(1.5),
-            };
             let frame = |time, events, settings: &mut Settings| {
                 let mut state = crate::editor::State::default();
                 let mut menu_position = egui::Pos2::ZERO;
@@ -5175,7 +5167,6 @@ fn tone_menu_selects_auto_exposure_source_without_a_value_context_menu() {
                                             ui,
                                             s,
                                             foveonic::render::family(ProcessingFamily::Merrill),
-                                            Some(compensation),
                                         )
                                     }));
                                 });
@@ -5478,7 +5469,13 @@ fn form_rows_use_a_responsive_column_and_keep_dropdowns_inside_the_pane() {
                                 );
                                 widths.push(width);
                                 common::adjustment(ui, label, value, -1. ..=1., 0.);
-                                common::method_choice(ui, label, label, method);
+                                common::LabelColumn::new(ui).method_choice(
+                                    ui,
+                                    "/photographic/saturation_method",
+                                    label,
+                                    label,
+                                    method,
+                                );
                             }
                             assert!(ui.min_rect().right() <= right + 1., "form widened the pane");
                         });
@@ -5580,7 +5577,7 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
                             -4. ..=4.
                         };
                         assert!(!unedited(ui, &settings, None, |ui, settings| {
-                            common::tone_with_exposure_range(ui, settings, range, None)
+                            common::tone_rows(ui, settings, range)
                         }));
                     });
                 })
@@ -5644,11 +5641,42 @@ fn panels_and_the_engines_table_agree_for_each_family() {
                 .all(|(id, part)| id == part || part.starts_with('{'))
     };
     let mut edited: Vec<(ProcessingFamily, String)> = Vec::new();
+    // Typed bindings have no path literal in the panel source. Observe both
+    // methods in the real panel, including the advanced controls.
+    for metadata in [
+        family_metadata("SIGMA SD14"),
+        family_metadata("SIGMA DP2 Merrill"),
+        quattro_panel_metadata(),
+    ] {
+        let ctx = egui::Context::default();
+        for method in [
+            foveonic::render::PhotographicMethod::Reference,
+            foveonic::render::PhotographicMethod::Universal,
+        ] {
+            let mut settings = Settings::new("Sunlight", "Standard");
+            settings.photographic.sharpening.method = method;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!processing_expanded(ui, &mut settings, Some(&metadata)));
+                });
+            })
+            .discard_textures();
+        }
+        for pointer in crate::multi_edit_controls::bindings(&ctx) {
+            let family = metadata.record.family;
+            assert!(
+                foveonic::render::controls::offers(family, &pointer),
+                "{family:?} panel bound {pointer}"
+            );
+            edited.push((family, pointer));
+        }
+    }
     let mut problems = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         // Inline tests name fields that do not exist on purpose.
-        let text = text.split("#[cfg(test)]").next().unwrap();
+        let text = text.replace("\r\n", "\n");
+        let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
         let families = families_of(&file);
         for literal in text.split('"').skip(1).step_by(2) {
             let formatted_root = literal.starts_with('{') && literal.contains("}/");
@@ -5700,7 +5728,7 @@ fn sliders_span_each_familys_own_limits_within_their_widest_span() {
     for (family, exposure, sharpening) in [
         (Merrill, [-4., 4.], [0., 2.]),
         (Classic, [-4., 4.], [0., 2.]),
-        (Quattro, [-2., 2.], [-2., 2.]),
+        (Quattro, [-4., 4.], [-2., 2.]),
     ] {
         assert_eq!(slider_span(family, "/exposure", EXPOSURE_SPAN), exposure);
         assert_eq!(
@@ -5708,4 +5736,17 @@ fn sliders_span_each_familys_own_limits_within_their_widest_span() {
             sharpening
         );
     }
+}
+
+#[test]
+fn a_nudge_after_a_typed_amount_survives_enter() {
+    let mut row = AutomaticRow::new("Sharpen", Some(0.5), Some(1.4));
+    row.click(AutomaticRow::FIELD, false);
+    row.frame(vec![egui::Event::Text("1".into())]);
+    row.frame(vec![arrow(egui::Key::ArrowUp, false)]);
+    let nudged = row.manual;
+    row.frame(vec![arrow(egui::Key::Enter, false)]);
+    row.frame(vec![]);
+    assert_eq!(row.manual, nudged);
+    assert!(nudged.unwrap() > 1.);
 }

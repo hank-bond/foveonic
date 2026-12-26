@@ -17,7 +17,7 @@ Reset and comparison baselines must come from the camera adapter. Keep display-o
 - **[actions.rs](./actions.rs)** Applies queued editor actions, presets, resets and defaults through the existing editing session.
 - **[advanced_color.rs](./advanced_color.rs)** Stores transient color-tab selection and range-name editing apart from saved adjustments.
 - **[before.rs](./before.rs)** Selects the Before look (Camera or Defaults) and derives its settings without changing authored edits.
-- **[dehaze.rs](./dehaze.rs)** Tracks automatic shadow colors and asynchronous patch picking while rejecting stale replies.
+- **[dehaze.rs](./dehaze.rs)** Tracks asynchronous Dehaze patch picks and rejects stale replies.
 - **[direct_color.rs](./direct_color.rs)** Routes on-image color gestures into existing range sliders using asynchronous guide picks.
 - **[direct_color_settings.rs](./direct_color_settings.rs)** Stores direct-color gesture preferences and draws the eyedropper and configuration popover.
 - **[menus.rs](./menus.rs)** Collects section actions, presets and defaults from header buttons and a named-preset dialog.

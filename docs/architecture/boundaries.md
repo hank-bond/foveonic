@@ -54,7 +54,7 @@ Paths below are relative to the respective crate’s `src` directory. Proposed g
 | Owner | Starting files | Proposed home and interface |
 | --- | --- | --- |
 | GUI workspace | `main.rs`, `browser/`, `viewport_selection.rs`, `application_settings.rs` | Keep selection, layout, user actions and preferences in the GUI. The application root wires components. Browser membership and editing targets remain distinct. |
-| GUI editing | `multi_edit_runtime.rs`, `multi_edit_controls.rs`, `sidecars.rs`, `editor/` | Group the loaded-photo store, gesture interpretation and asynchronous sidecar work under `editor/`. A target can be one photo or many. A worker owns pending writes, never a second editable recipe. |
+| GUI editing | `multi_edit_runtime.rs`, `multi_edit_controls.rs`, `sidecars.rs`, `editor/` | Keep target selection, gestures and coordination of background work in the host. Move the rules for changing a photograph behind the [shared editing boundary](#editing). |
 | GUI views | `rendering/views.rs`, `viewport_plan.rs`, `view_plan.rs`, `view_images.rs`, `rendered.rs` in `rendering/`, plus `viewport.rs` | Keep planning and image selection together in `rendering/`. Tools supply placement and visible geometry. The viewport draws chosen layers. |
 | Demand reconciliation | `rendering/runtime.rs`, `coordinator.rs` and `worker/` in `rendering/` | The GUI declares demand and accepts results. Core schedules work. [Review where replacement and cancellation belong](./design.md#demand-and-delivery) before moving coordinator or worker code. |
 | Core edits | `render/settings.rs`, `render/controls.rs`, `render/edits.rs`, `sidecar.rs` | Keep a typed recipe and one definition of each portable control. Keep flag spelling and help generation separate from applying entries. Share validation and recipe writes. Core handles encoding and file operations. Hosts choose when to save. |
@@ -66,6 +66,23 @@ Paths below are relative to the respective crate’s `src` directory. Proposed g
 ## Checks on the proposed layout
 
 ### Editing
+
+**Proposal for review.** Start with ordinary functions in the existing library and GUI. Use Rust module privacy to protect the owners below. Test a crate boundary when the types it needs can move with it. The first useful dependency check is whether a headless caller can change a recipe without constructing a window, device, scheduler or history stack.
+
+| Owner | Decision it makes | What crosses the boundary |
+| --- | --- | --- |
+| Recipe, shared library | Which absolute assignments this photo accepts and how they change its authored choices | Current recipe, control values and the relevant camera facts in. Updated recipe and reasons for skipped entries out. No file or selection access. |
+| Photograph, shared library | Which values are current for one target, what changed at commit and later how to reverse it | Apply the recipe operation to live state. Commit yields the previous values of changed fields for this target. A rating changes the same photograph without touching its recipe. |
+| Storage, shared library with host scheduling | How to read and atomically replace a sidecar | Load a record or save a committed snapshot. The host decides which photos persist and when. A write completion can report success or failure but cannot supply a new edit. |
+| Workspace, GUI | Which photos the user sees and targets, what a gesture means and which changes form one application action | Resolve explicit targets, translate relative input to absolute assignments, group the results and request any needed views. A headless host can supply its own targets directly. |
+
+The [render path](#display-and-execution) reads the current recipe and request parameters whenever a consumer needs pixels. A displayed recommendation may arrive later. Only operations that require it wait. A render completion cannot commit an edit. Conversion can apply the same recipe operation to a temporary value and export without changing a photograph.
+
+**Live editing, commit and save.** The host remembers the targets and starting values at press. It translates total movement into an absolute value per photo and decides when to finish. At commit the photograph compares authored choices with the starting choices once. The host can now queue a save and group the results for undo. Escape restores the starting choices without creating a commit. A single assignment can go straight to commit. Search shares the [gesture rules](./design.md#from-a-gesture-to-a-recipe) without becoming a photographic control.
+
+**Lifetime.** The host keeps one live record per loaded target. A photo with temporary or unsaved work can outlive its viewport tile. The writer can keep an immutable snapshot for an outstanding save. Import and export freeze the current choices at submission. A change can need a save without needing pixels, as when renaming a colour range. Use that case to check that scheduling and saving can proceed independently.
+
+Keep the [two histories](../specs/session-history.md#two-histories) independent. Per-photo history must work headlessly. The application groups changes by target and captures workspace changes it owns. Moving through photo history can itself be undone, including restoring a redo branch displaced by a later edit. A list of previous control values alone cannot represent that case. Prove it before settling the history representation.
 
 Preserve the current `Settings` carrier until [recipe organisation](../../plans/general-raw-editor.md#work) justifies a physical split. Review equality by purpose before excluding any parameter from matching. A rejected change must preserve unrelated fields. A missing analysis value should delay only actions that need it. See [the gesture and recipe distinction](./design.md#from-a-gesture-to-a-recipe).
 

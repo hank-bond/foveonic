@@ -32,13 +32,20 @@ impl Method {
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
+#[derive(foveonic_derive::ControlInputs)]
+#[control_prefix("/photographic/sharpening")]
 pub struct Sharpening {
+    #[control]
     pub method: Method,
+    #[control(0. ..=4.)]
     pub amount: f32,
     /// Gaussian sigma in native image pixels.
+    #[control(0.3..=4.)]
     pub radius: f32,
     /// Minimum high-pass difference in square-root brightness.
+    #[control(0. ..=0.2)]
     pub threshold: f32,
+    #[control(0. ..=1.)]
     pub halo_suppression: f32,
 }
 impl Default for Sharpening {
@@ -57,11 +64,7 @@ impl Sharpening {
         self.method == Method::Universal && self.amount != 0.
     }
     pub(crate) fn validate(self) -> Result<()> {
-        if !(0. ..=4.).contains(&self.amount)
-            || !(0.3..=4.).contains(&self.radius)
-            || !(0. ..=0.2).contains(&self.threshold)
-            || !(0. ..=1.).contains(&self.halo_suppression)
-        {
+        if !self.controls_in_range() {
             return Err("invalid universal sharpening controls".into());
         }
         Ok(())

@@ -37,58 +37,51 @@ pub fn camera_settings_with(
     Ok(super::controls::apply(entries, &camera, record))
 }
 
-/// Derive numeric control values and context-dependent reset values from camera metadata.
-/// The returned pair is `(numeric_values, reset_values)`. Both are editing
-/// snapshots, not authored or executable recipes. Automatic choices remain in
-/// the caller's settings. Render-produced estimates are supplied separately.
-pub fn numeric_settings(
+/// Compute the recommendations and reset values for the current recipe.
+/// Missing optional calibration leaves just that recommendation unavailable.
+pub fn editing_defaults(
     settings: &Settings,
     metadata: &Metadata,
-) -> crate::source::Result<(Settings, Settings)> {
+) -> crate::source::Result<Settings> {
     let family = super::family_of(metadata)?;
-    let defaults = family.editing_defaults(&metadata.record, settings.rendering)?;
-    let mut reset = defaults.clone();
-    let noise = family.recorded_noise_controls(&metadata.record)?;
-    reset.reconstruction = Some(noise);
+    let mut reset = family.editing_defaults(&metadata.record, settings.rendering)?;
+    reset.reconstruction = Some(family.recorded_noise_controls(&metadata.record)?);
     let mut automatic = settings.clone();
     automatic.sharpening_enabled = true;
     automatic.sharpen_amount = None;
-    reset.sharpen_amount = Some(automatic.effective_sharpen_amount(metadata)?);
-    automatic.color_dq_gain = None;
+    reset.sharpen_amount = automatic.effective_sharpen_amount(metadata).ok();
     if super::controls::offers_control(family.id(), "/color_dq_gain") {
-        reset.color_dq_gain = Some(automatic.effective_color_dq_gain(metadata)?);
+        automatic.color_dq_gain = None;
+        reset.color_dq_gain = automatic.effective_color_dq_gain(metadata).ok();
     }
     reset.highlight_threshold_ev = Some(0.);
-    reset.highlight_amount = Some(defaults.highlight_amount.unwrap_or(1.));
-    reset.monochrome_smoothness = Some(defaults.monochrome_smoothness.unwrap_or(0.5));
+    reset.highlight_amount.get_or_insert(1.);
+    reset.monochrome_smoothness.get_or_insert(0.5);
     reset.dehaze.shadow = None;
+    Ok(reset)
+}
+
+/// Fill only the implicit fields in a working copy. The authored recipe
+/// stays symbolic even if its effective amount equals a manual setting.
+pub fn numeric_settings(
+    settings: &Settings,
+    record: Option<&MetadataSummary>,
+    defaults: Option<&Settings>,
+) -> Settings {
     let mut numeric = settings.clone();
-    numeric.reconstruction.get_or_insert(noise);
-    if numeric.sharpen_amount.is_none() {
-        numeric.sharpen_amount = reset.sharpen_amount;
+    if let Some(d) = defaults {
+        numeric.reconstruction = numeric.reconstruction.or(d.reconstruction);
+        numeric.sharpen_amount = numeric.sharpen_amount.or(d.sharpen_amount);
+        numeric.color_dq_gain = numeric.color_dq_gain.or(d.color_dq_gain);
+        numeric.highlight_threshold_ev =
+            numeric.highlight_threshold_ev.or(d.highlight_threshold_ev);
+        numeric.highlight_amount = numeric.highlight_amount.or(d.highlight_amount);
+        numeric.monochrome_smoothness = numeric.monochrome_smoothness.or(d.monochrome_smoothness);
     }
-    if numeric.color_dq_gain.is_none()
-        && super::controls::offers_control(family.id(), "/color_dq_gain")
-    {
-        numeric.color_dq_gain = reset.color_dq_gain;
+    if let Some(record) = record {
+        numeric.exposure = settings.effective_exposure(record);
     }
-    if numeric.highlight_threshold_ev.is_none() {
-        numeric.highlight_threshold_ev = Some(0.);
-    }
-    if numeric.highlight_amount.is_none() {
-        numeric.highlight_amount = Some(defaults.highlight_amount.unwrap_or(1.));
-    }
-    if numeric.monochrome_smoothness.is_none() {
-        numeric.monochrome_smoothness = Some(defaults.monochrome_smoothness.unwrap_or(0.5));
-    }
-    if settings.exposure_auto {
-        let capture = metadata.record.choices.exposure_compensation;
-        numeric.exposure = settings
-            .exposure_auto_compensation
-            .inverse(capture)
-            .unwrap_or(0.);
-    }
-    Ok((numeric, reset))
+    numeric
 }
 
 /// Each camera family's default entries, which a photo without saved edits
