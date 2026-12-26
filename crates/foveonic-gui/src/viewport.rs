@@ -11,6 +11,13 @@ use std::{collections::HashMap, sync::Arc};
 
 /// The navigator's zoom readout reserves room for this many digits, enough for the 6400% zoom limit.
 const ZOOM_READOUT_DIGITS: usize = 4;
+/// Maximum deviation from a positive integer physical zoom still snapped to whole display pixels.
+const INTEGER_ZOOM_TOLERANCE: f32 = 1e-4;
+
+/// Round to the nearest integer physical pixel consistently across negative and positive coordinates.
+fn snap_pixel(value: f32) -> f32 {
+    (value + 0.5).floor()
+}
 
 /// Display-only side, component, and difference amplification. Zero gain shows the selected side normally.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,25 +49,6 @@ impl Mapping {
 }
 
 impl Params {
-    /// Fit against the original image, but draw only inside the visible canvas.
-    /// egui-wgpu clamps offscreen callback viewports, which would otherwise squeeze the image.
-    fn clipped(
-        canvas: egui::Rect,
-        image: egui::Rect,
-        clip_rect: egui::Rect,
-        space: Space,
-        channel: i32,
-        srgb_target: bool,
-    ) -> Option<(egui::Rect, Self)> {
-        let visible = canvas.intersect(clip_rect);
-        visible.is_positive().then(|| {
-            (
-                visible,
-                Self::new(visible, image, space, channel, srgb_target),
-            )
-        })
-    }
-
     fn filter_photo(&mut self, texture: [u32; 2], displayed: egui::Vec2, zoom: f32) {
         // Fade to the native view's bilinear sampling as zoom reaches 1:1.
         const FADE_WIDTH: f32 = 0.05;
@@ -71,12 +59,6 @@ impl Params {
             strength,
             0.,
         ];
-    }
-
-    fn clip_circle(&mut self, lens: egui::Rect, visible: egui::Rect) {
-        let center = (lens.center() - visible.min) / visible.size();
-        let radius = lens.size() * 0.5 / visible.size();
-        self.circle = [center.x, center.y, radius.x, radius.y];
     }
 
     fn rotate(&mut self, degrees: f32, input: [u32; 2], output: [u32; 2]) {
@@ -478,48 +460,194 @@ impl LayerView {
     }
 }
 
-fn show_layer(
+/// Physical-pixel placement of a callback layer so shader UVs, lens clipping and
+/// display filtering match the rounded GPU viewport `egui-wgpu` rasterizes into
+/// and integer zooms land on whole display pixels.
+#[derive(Clone, Copy)]
+struct RasterView {
+    visible: egui::Rect,
+    /// Shared grid anchor in logical points so an overview and its detail patch snap identically.
+    anchor: egui::Pos2,
+    points_per_pixel: egui::Vec2,
+    native_offset: [f32; 2],
+    native_extent: [u32; 2],
+    circle: Option<egui::Rect>,
+    /// Photographic texture extent when display filtering applies below 100%.
+    photo_texture: Option<[u32; 2]>,
+    snap: bool,
+}
+
+impl RasterView {
+    fn physical_image(&self, pixels_per_point: f32) -> (egui::Pos2, egui::Vec2, f32) {
+        let zoom = self.points_per_pixel * pixels_per_point;
+        if self.snap && self.native_extent[0] > 0 && self.native_extent[1] > 0 {
+            let scale = zoom.x.round();
+            if scale >= 1.
+                && (zoom.x - scale).abs() <= INTEGER_ZOOM_TOLERANCE
+                && (zoom.y - scale).abs() <= INTEGER_ZOOM_TOLERANCE
+            {
+                let anchor = egui::pos2(
+                    snap_pixel(self.anchor.x * pixels_per_point),
+                    snap_pixel(self.anchor.y * pixels_per_point),
+                );
+                return (
+                    anchor
+                        + egui::vec2(
+                            self.native_offset[0] * scale,
+                            self.native_offset[1] * scale,
+                        ),
+                    egui::vec2(
+                        self.native_extent[0] as f32 * scale,
+                        self.native_extent[1] as f32 * scale,
+                    ),
+                    scale,
+                );
+            }
+        }
+        (
+            egui::pos2(
+                self.anchor.x * pixels_per_point + self.native_offset[0] * zoom.x,
+                self.anchor.y * pixels_per_point + self.native_offset[1] * zoom.y,
+            ),
+            egui::vec2(
+                self.native_extent[0] as f32 * zoom.x,
+                self.native_extent[1] as f32 * zoom.y,
+            ),
+            zoom.x,
+        )
+    }
+
+    fn apply(&self, params: &mut Params, pixels_per_point: f32, screen_size_px: [u32; 2]) {
+        let raster = egui::PaintCallbackInfo {
+            viewport: self.visible,
+            clip_rect: self.visible,
+            pixels_per_point,
+            screen_size_px,
+        }
+        .viewport_in_pixels();
+        if raster.width_px <= 0 || raster.height_px <= 0 {
+            return;
+        }
+        let vp_min = egui::pos2(raster.left_px as f32, raster.top_px as f32);
+        let vp_size = egui::vec2(raster.width_px as f32, raster.height_px as f32);
+        let (img_min, img_size, zoom) = self.physical_image(pixels_per_point);
+        params.rect = [
+            (img_min.x - vp_min.x) / vp_size.x,
+            (img_min.y - vp_min.y) / vp_size.y,
+            img_size.x / vp_size.x,
+            img_size.y / vp_size.y,
+        ];
+        if let Some(texture) = self.photo_texture {
+            params.filter_photo(texture, img_size, zoom);
+        }
+        if let Some(lens) = self.circle {
+            let center = egui::pos2(
+                lens.center().x * pixels_per_point,
+                lens.center().y * pixels_per_point,
+            );
+            let radius = lens.size() * (0.5 * pixels_per_point);
+            params.circle = [
+                (center.x - vp_min.x) / vp_size.x,
+                (center.y - vp_min.y) / vp_size.y,
+                radius.x / vp_size.x,
+                radius.y / vp_size.y,
+            ];
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_raster_params(
+    view: LayerView,
+    coverage: [u32; 4],
+    texture_extent: [u32; 2],
+    space: Space,
+    clip_rect: egui::Rect,
+    framing: Option<crate::framing::Presentation>,
+    mapping: Mapping,
+    srgb_target: bool,
+) -> Option<(egui::Rect, Params, RasterView)> {
+    let (canvas, tile) = view.rectangles(coverage)?;
+    let visible = canvas.intersect(clip_rect);
+    if !visible.is_positive() {
+        return None;
+    }
+    let mut params = Params::new(visible, tile, space, mapping.channel, srgb_target);
+    if let Some(framing) = framing {
+        params.rotate(framing.angle(), framing.native_extent, framing.extent());
+    }
+    let raster = RasterView {
+        visible,
+        anchor: view.origin,
+        points_per_pixel: view.points_per_pixel,
+        native_offset: [
+            coverage[0] as f32 - view.native_origin.x,
+            coverage[1] as f32 - view.native_origin.y,
+        ],
+        native_extent: [coverage[2] - coverage[0], coverage[3] - coverage[1]],
+        circle: view.circle,
+        photo_texture: (mapping.photographic && view.circle.is_none() && framing.is_none())
+            .then_some(texture_extent),
+        snap: framing.is_none(),
+    };
+    Some((visible, mapping.apply(params), raster))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_layer(
     painter: &egui::Painter,
     key: DrawSlot,
     view: LayerView,
     layer: ImageLayer,
+    input: Option<Arc<ImageTexture>>,
+    framing: Option<crate::framing::Presentation>,
     mapping: Mapping,
     srgb_target: bool,
 ) {
-    let Some((canvas, tile)) = view.rectangles(layer.coverage) else {
-        return;
-    };
-    let Some((visible, mut params)) = Params::clipped(
-        canvas,
-        tile,
+    let description = layer.texture.description();
+    let Some((visible, params, raster)) = build_raster_params(
+        view,
+        layer.coverage,
+        description.extent,
+        description.space,
         painter.clip_rect().intersect(painter.ctx().viewport_rect()),
-        layer.texture.description().space,
-        mapping.channel,
+        framing,
+        mapping,
         srgb_target,
     ) else {
         return;
     };
-    if let Some(circle) = view.circle {
-        params.clip_circle(circle, visible);
-    } else if mapping.photographic {
-        let density = painter.ctx().pixels_per_point();
-        params.filter_photo(
-            layer.texture.description().extent,
-            tile.size() * density,
-            view.points_per_pixel.x * density,
-        );
-    }
     painter.add(egui_wgpu::Callback::new_paint_callback(
         visible,
         Draw {
             key,
             frame: painter.ctx().cumulative_pass_nr(),
             texture: layer.texture,
-            input: None,
-            params: mapping.apply(params),
+            input,
+            params,
+            raster,
             probe: crate::timing::DrawProbe::new(layer.identity),
         },
     ));
+}
+
+fn loupe_view(
+    lens: egui::Rect,
+    focus_native: [f32; 2],
+    points_per_native_pixel: f32,
+) -> LayerView {
+    // Anchor at the nearest integer native pixel below focus so integer-zoom
+    // snapping aligns overview and detail layers to one physical grid without
+    // large-origin float cancellation near the far edges of the photograph.
+    let base = egui::vec2(focus_native[0].floor(), focus_native[1].floor());
+    LayerView {
+        origin: lens.center()
+            - (egui::vec2(focus_native[0], focus_native[1]) - base) * points_per_native_pixel,
+        native_origin: base,
+        points_per_pixel: egui::Vec2::splat(points_per_native_pixel),
+        clip: lens,
+        circle: Some(lens),
+    }
 }
 
 /// The overview and latest detail share one transform and circular clip.
@@ -546,19 +674,13 @@ pub fn show_loupe(
     }
     let radius = lens.width().min(lens.height()) * 0.5;
     painter.circle_filled(lens.center(), radius, egui::Color32::from_gray(18));
-    let view = LayerView {
-        origin: lens.center(),
-        native_origin: egui::vec2(focus_native[0], focus_native[1]),
-        points_per_pixel: egui::Vec2::splat(points_per_native_pixel),
-        clip: lens,
-        circle: Some(lens),
-    };
+    let view = loupe_view(lens, focus_native, points_per_native_pixel);
     for (key, layer) in [DrawSlot::LoupeOverview(photo), DrawSlot::LoupeDetail(photo)]
         .into_iter()
         .zip(layers)
     {
         if let Some(layer) = layer {
-            show_layer(painter, key, view, layer, mapping, srgb_target);
+            paint_layer(painter, key, view, layer, None, None, mapping, srgb_target);
         }
     }
     painter.circle_stroke(
@@ -579,6 +701,7 @@ struct Draw {
     texture: Arc<ImageTexture>,
     input: Option<Arc<ImageTexture>>,
     params: Params,
+    raster: RasterView,
     probe: crate::timing::DrawProbe,
 }
 impl CallbackTrait for Draw {
@@ -586,7 +709,7 @@ impl CallbackTrait for Draw {
         &self,
         device: &wgpu::Device,
         _queue: &wgpu::Queue,
-        _screen: &egui_wgpu::ScreenDescriptor,
+        screen: &egui_wgpu::ScreenDescriptor,
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
@@ -600,6 +723,8 @@ impl CallbackTrait for Draw {
             r.frame = Some(self.frame);
         }
         let mut params = self.params;
+        self.raster
+            .apply(&mut params, screen.pixels_per_point, screen.size_in_pixels);
         params.color_transform = r.color_transform;
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("View parameters"),
@@ -1327,6 +1452,20 @@ impl Viewport {
         );
     }
 
+    fn layer_view(canvas: egui::Rect, image: egui::Rect, window: [u32; 4]) -> LayerView {
+        LayerView {
+            origin: image.min,
+            native_origin: egui::vec2(window[0] as f32, window[1] as f32),
+            points_per_pixel: image.size()
+                / egui::vec2(
+                    window[2].saturating_sub(window[0]).max(1) as f32,
+                    window[3].saturating_sub(window[1]).max(1) as f32,
+                ),
+            clip: canvas,
+            circle: None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -1340,39 +1479,23 @@ impl Viewport {
     ) {
         let (rect, image) = self.layout(ui, display_extent);
         self.last_image = Some((rect, image));
-        let Some((visible, mut params)) = Params::clipped(
-            rect,
-            image,
-            ui.clip_rect().intersect(ui.ctx().viewport_rect()),
-            texture.description().space,
-            mapping.channel,
-            srgb_target,
-        ) else {
-            return;
+        let coverage = [0, 0, display_extent[0], display_extent[1]];
+        let view = Self::layer_view(rect, image, coverage);
+        let layer = ImageLayer {
+            texture,
+            coverage,
+            identity,
         };
-        if let Some(view) = self.framing {
-            params.rotate(view.angle(), view.native_extent, view.extent());
-        } else if mapping.photographic {
-            let density = ui.ctx().pixels_per_point();
-            if let Some(percent) = self.zoom_percent(density) {
-                params.filter_photo(
-                    texture.description().extent,
-                    image.size() * density,
-                    percent / 100.,
-                );
-            }
-        }
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-            visible,
-            Draw {
-                key: DrawSlot::Main(self.id),
-                frame: ui.ctx().cumulative_pass_nr(),
-                texture,
-                input,
-                params: mapping.apply(params),
-                probe: crate::timing::DrawProbe::new(identity),
-            },
-        ));
+        paint_layer(
+            ui.painter(),
+            DrawSlot::Main(self.id),
+            view,
+            layer,
+            input,
+            self.framing,
+            mapping,
+            srgb_target,
+        );
     }
 
     pub fn pointer(
@@ -1441,22 +1564,14 @@ impl Viewport {
         let Some((canvas, image)) = self.last_image else {
             return;
         };
-        let view = LayerView {
-            origin: image.min,
-            native_origin: egui::vec2(window[0] as f32, window[1] as f32),
-            points_per_pixel: image.size()
-                / egui::vec2(
-                    (window[2] - window[0]) as f32,
-                    (window[3] - window[1]) as f32,
-                ),
-            clip: canvas,
-            circle: None,
-        };
-        show_layer(
+        let view = Self::layer_view(canvas, image, window);
+        paint_layer(
             ui.painter(),
             DrawSlot::Detail(self.id),
             view,
             layer,
+            None,
+            None,
             mapping,
             srgb_target,
         );
@@ -1887,51 +2002,70 @@ mod tests {
             ] {
                 let canvas = egui::Rect::from_min_size(origin, egui::vec2(384., 150.));
                 let image = Viewport::default().image_rect(canvas, extent);
-                let (visible, params) = Params::clipped(
-                    canvas,
-                    image,
-                    clip.intersect(screen),
+                let view = Viewport::layer_view(canvas, image, [0, 0, extent[0], extent[1]]);
+                let (visible, base_params, raster) = build_raster_params(
+                    view,
+                    [0, 0, extent[0], extent[1]],
+                    extent,
                     Space::CalibratedLayers,
-                    0,
+                    clip.intersect(screen),
+                    None,
+                    Mapping::normal(0),
                     false,
                 )
                 .unwrap();
                 assert_eq!(visible, canvas.intersect(clip));
-                assert!(
-                    (egui::vec2(params.rect[2], params.rect[3]) * visible.size() - image.size())
-                        .length()
-                        < 0.001
-                );
-                // The shader's sampled UV must agree with the original image and navigator overlay.
-                for point in [visible.min, visible.center(), visible.max] {
-                    let canvas_uv = (point - visible.min) / visible.size();
-                    let shader_uv = (canvas_uv - egui::vec2(params.rect[0], params.rect[1]))
-                        / egui::vec2(params.rect[2], params.rect[3]);
-                    let image_uv = (point - image.min) / image.size();
-                    assert!((shader_uv - image_uv).length() < 1e-6);
-                }
-                for pixels_per_point in [1., 2.] {
-                    let info = egui::PaintCallbackInfo {
+                for pixels_per_point in [1., 1.25, 2.] {
+                    let screen_size_px = [
+                        (screen.width() * pixels_per_point).round() as u32,
+                        (screen.height() * pixels_per_point).round() as u32,
+                    ];
+                    let mut params = base_params;
+                    raster.apply(&mut params, pixels_per_point, screen_size_px);
+                    let viewport = egui::PaintCallbackInfo {
                         viewport: visible,
                         clip_rect: clip,
                         pixels_per_point,
-                        screen_size_px: [
-                            (screen.width() * pixels_per_point) as u32,
-                            (screen.height() * pixels_per_point) as u32,
-                        ],
-                    };
-                    let viewport = info.viewport_in_pixels();
-                    assert_eq!(viewport.width_px as f32, visible.width() * pixels_per_point);
-                    assert_eq!(
-                        viewport.height_px as f32,
-                        visible.height() * pixels_per_point
+                        screen_size_px,
+                    }
+                    .viewport_in_pixels();
+                    let vp_min = egui::pos2(viewport.left_px as f32, viewport.top_px as f32);
+                    let vp_size = egui::vec2(viewport.width_px as f32, viewport.height_px as f32);
+                    assert!(
+                        (egui::vec2(params.rect[2], params.rect[3]) * vp_size
+                            - image.size() * pixels_per_point)
+                            .length()
+                            < 0.001
                     );
+                    // The shader's sampled UV must agree with the original image and navigator overlay.
+                    for point in [visible.min, visible.center(), visible.max] {
+                        let physical = egui::pos2(
+                            point.x * pixels_per_point,
+                            point.y * pixels_per_point,
+                        );
+                        let canvas_uv = (physical - vp_min) / vp_size;
+                        let shader_uv = (canvas_uv - egui::vec2(params.rect[0], params.rect[1]))
+                            / egui::vec2(params.rect[2], params.rect[3]);
+                        let image_uv = (point - image.min) / image.size();
+                        assert!((shader_uv - image_uv).length() < 1e-5);
+                    }
                 }
             }
         }
         for top in [-200., 310.] {
             let canvas = egui::Rect::from_min_size(egui::pos2(8., top), egui::vec2(384., 150.));
-            assert!(Params::clipped(canvas, canvas, clip, Space::ScalarField, -1, false).is_none());
+            let view = Viewport::layer_view(canvas, canvas, [0, 0, 384, 150]);
+            assert!(build_raster_params(
+                view,
+                [0, 0, 384, 150],
+                [384, 150],
+                Space::ScalarField,
+                clip,
+                None,
+                Mapping::normal(-1),
+                false,
+            )
+            .is_none());
         }
     }
 
@@ -3139,20 +3273,23 @@ mod loupe_tests {
             egui::Rect::from_min_size(egui::pos2(3.17, 7.31), egui::vec2(593.41, 587.23)),
         ] {
             let view = LayerView { clip, ..view };
-            for pixels_per_point in [1., 1.5, 2., 2.5] {
+            for pixels_per_point in [1., 1.25, 1.5, 2., 2.5] {
                 let physical_point = egui::pos2(270.5 * pixels_per_point, 310.5 * pixels_per_point);
                 let mut expected = None;
                 for coverage in [[0, 0, 900, 900], [100, 100, 500, 500], [150, 120, 550, 520]] {
-                    let (canvas, tile) = view.rectangles(coverage).unwrap();
-                    let (visible, params) = Params::clipped(
-                        canvas,
-                        tile,
-                        view.clip,
+                    let extent = [coverage[2] - coverage[0], coverage[3] - coverage[1]];
+                    let (visible, mut params, raster_view) = build_raster_params(
+                        view,
+                        coverage,
+                        extent,
                         Space::ToneMappedRgb(ColorSpace::Srgb),
-                        -1,
+                        view.clip,
+                        None,
+                        Mapping::normal(-1),
                         true,
                     )
                     .unwrap();
+                    raster_view.apply(&mut params, pixels_per_point, [1500, 1500]);
                     // egui-wgpu rounds callback viewports to physical pixel edges.
                     // Test the actual raster viewport rather than ideal point-space math.
                     let raster = egui::PaintCallbackInfo {
@@ -3168,14 +3305,12 @@ mod loupe_tests {
                     let sample = (uv - egui::vec2(params.rect[0], params.rect[1]))
                         / egui::vec2(params.rect[2], params.rect[3]);
                     let actual = egui::vec2(coverage[0] as f32, coverage[1] as f32)
-                        + sample
-                            * egui::vec2(
-                                (coverage[2] - coverage[0]) as f32,
-                                (coverage[3] - coverage[1]) as f32,
-                            );
+                        + sample * egui::vec2(extent[0] as f32, extent[1] as f32);
                     let expected = *expected.get_or_insert(actual);
-                    assert!((actual-expected).length() < 0.001,
-                    "DPR {pixels_per_point}, section {coverage:?}: {actual:?}, expected {expected:?}");
+                    assert!(
+                        (actual - expected).length() < 0.001,
+                        "DPR {pixels_per_point}, section {coverage:?}: {actual:?}, expected {expected:?}"
+                    );
                 }
             }
         }
@@ -3221,25 +3356,25 @@ mod loupe_tests {
             assert!(overlap.is_positive());
             assert!(overlap.width() < clip.width());
             for coverage in [overview, detail] {
-                let image = view.placement(coverage).unwrap();
-                let (visible, params) = Params::clipped(
-                    view.clip.intersect(image),
-                    image,
-                    clip,
+                let extent = [coverage[2] - coverage[0], coverage[3] - coverage[1]];
+                let (visible, mut params, raster_view) = build_raster_params(
+                    view,
+                    coverage,
+                    extent,
                     Space::ToneMappedRgb(ColorSpace::Srgb),
-                    -1,
+                    clip,
+                    None,
+                    Mapping::normal(-1),
                     true,
                 )
                 .unwrap();
+                raster_view.apply(&mut params, 1., [1000, 1000]);
                 let point = overlap.center();
                 let uv = ((point - visible.min) / visible.size()
                     - egui::vec2(params.rect[0], params.rect[1]))
                     / egui::vec2(params.rect[2], params.rect[3]);
                 let native = egui::vec2(coverage[0] as f32, coverage[1] as f32)
-                    + uv * egui::vec2(
-                        (coverage[2] - coverage[0]) as f32,
-                        (coverage[3] - coverage[1]) as f32,
-                    );
+                    + uv * egui::vec2(extent[0] as f32, extent[1] as f32);
                 let expected = view.native_origin + (point - view.origin) / view.points_per_pixel;
                 assert!((native - expected).length() < 0.001);
             }
@@ -3263,24 +3398,47 @@ mod loupe_tests {
     #[test]
     fn clipping_the_callback_keeps_the_original_lens_circle() {
         let lens = egui::Rect::from_min_max(egui::pos2(100., 80.), egui::pos2(340., 320.));
-        let visible = egui::Rect::from_min_max(egui::pos2(150., 100.), egui::pos2(340., 270.));
-        let mut params = Params::new(
-            visible,
-            lens,
+        let clip = egui::Rect::from_min_max(egui::pos2(150., 100.), egui::pos2(340., 270.));
+        let view = loupe_view(lens, [500., 500.], 1.);
+        let (visible, params, raster_view) = build_raster_params(
+            view,
+            [0, 0, 1000, 1000],
+            [1000, 1000],
             Space::ToneMappedRgb(ColorSpace::Srgb),
-            -1,
+            clip,
+            None,
+            Mapping::normal(-1),
             true,
-        );
-        params.clip_circle(lens, visible);
-        let ellipse = |point: egui::Pos2| {
-            let uv = (point - visible.min) / visible.size();
-            ((uv - egui::vec2(params.circle[0], params.circle[1]))
-                / egui::vec2(params.circle[2], params.circle[3]))
-            .length_sq()
-        };
-        assert!(ellipse(lens.center()) < 1e-10);
-        assert!((ellipse(lens.right_center()) - 1.).abs() < 1e-6);
-        assert!(ellipse(lens.min) > 1.9);
+        )
+        .unwrap();
+        assert_eq!(visible, lens.intersect(clip));
+        for pixels_per_point in [1., 1.25] {
+            let screen_size_px = [
+                (800. * pixels_per_point) as u32,
+                (600. * pixels_per_point) as u32,
+            ];
+            let mut applied = params;
+            raster_view.apply(&mut applied, pixels_per_point, screen_size_px);
+            let raster = egui::PaintCallbackInfo {
+                viewport: visible,
+                clip_rect: visible,
+                pixels_per_point,
+                screen_size_px,
+            }
+            .viewport_in_pixels();
+            let vp_min = egui::pos2(raster.left_px as f32, raster.top_px as f32);
+            let vp_size = egui::vec2(raster.width_px as f32, raster.height_px as f32);
+            let ellipse = |point: egui::Pos2| {
+                let physical = egui::pos2(point.x * pixels_per_point, point.y * pixels_per_point);
+                let uv = (physical - vp_min) / vp_size;
+                ((uv - egui::vec2(applied.circle[0], applied.circle[1]))
+                    / egui::vec2(applied.circle[2], applied.circle[3]))
+                .length_sq()
+            };
+            assert!(ellipse(lens.center()) < 1e-10);
+            assert!((ellipse(lens.right_center()) - 1.).abs() < 1e-5);
+            assert!(ellipse(lens.min) > 1.9);
+        }
     }
 
     #[test]
@@ -3481,6 +3639,566 @@ mod loupe_tests {
         );
         assert!(viewport.take_interacted());
         assert!(!viewport.take_interacted());
+    }
+
+    /// Evaluates the same texture coordinate `view.wgsl::sample_at` computes for
+    /// physical pixel `(px, py)` inside `egui-wgpu`'s rounded callback viewport.
+    fn sampled_texel(
+        visible: egui::Rect,
+        params: &Params,
+        texture_extent: [u32; 2],
+        pixels_per_point: f32,
+        screen_size_px: [u32; 2],
+        px: i32,
+        py: i32,
+    ) -> egui::Vec2 {
+        let raster = egui::PaintCallbackInfo {
+            viewport: visible,
+            clip_rect: visible,
+            pixels_per_point,
+            screen_size_px,
+        }
+        .viewport_in_pixels();
+        let uv = egui::vec2(
+            (px as f32 + 0.5 - raster.left_px as f32) / raster.width_px as f32,
+            (py as f32 + 0.5 - raster.top_px as f32) / raster.height_px as f32,
+        );
+        let shown = (uv - egui::vec2(params.rect[0], params.rect[1]))
+            / egui::vec2(params.rect[2], params.rect[3]);
+        shown * egui::vec2(texture_extent[0] as f32, texture_extent[1] as f32)
+            - egui::Vec2::splat(0.5)
+    }
+
+    #[test]
+    fn integer_zooms_snap_main_and_detail_across_fractional_dpis_and_edge_patches() {
+        let screen_size_px = [1920, 1080];
+        let photographic = Mapping {
+            photographic: true,
+            ..Mapping::normal(-1)
+        };
+        // Fractional logical canvas producing an odd physical viewport at 1.25 DPI
+        // whose unrounded physical size differs from viewport_in_pixels().
+        let canvas = egui::Rect::from_min_max(egui::pos2(224.1, 116.7), egui::pos2(1228.3, 802.5));
+        for pixels_per_point in [1.1_f32, 1.2, 1.25, 4. / 3., 1.7] {
+            for (window, coverage, pan, zoom) in [
+                // Odd cropped extent at 100%, centered and panned.
+                ([501_u32, 301, 3502, 2302], [1100_u32, 700, 2500, 1700], egui::Vec2::ZERO, 1.),
+                ([501, 301, 3502, 2302], [1100, 700, 2500, 1700], egui::vec2(13.3, -27.7), 1.),
+                // Letterboxed positive anchor at 100% (image smaller than canvas).
+                ([0, 0, 501, 333], [100, 50, 400, 250], egui::Vec2::ZERO, 1.),
+                // 200% and 400% integer zooms.
+                ([0, 0, 4704, 3136], [2000, 1200, 2800, 1800], egui::vec2(-11.4, 7.6), 2.),
+                ([0, 0, 4704, 3136], [2100, 1300, 2600, 1700], egui::vec2(5.2, -9.8), 4.),
+                // 6400% at the far bottom-right edge with a narrow 16x16 patch to catch
+                // float cancellation between main and detail.
+                (
+                    [0, 0, 4704, 3136],
+                    [4688, 3120, 4704, 3136],
+                    egui::vec2(-2340. * 64. / pixels_per_point, -1556. * 64. / pixels_per_point),
+                    64.,
+                ),
+            ] {
+                let display_extent = [window[2] - window[0], window[3] - window[1]];
+                let patch_extent = [coverage[2] - coverage[0], coverage[3] - coverage[1]];
+                let viewport = Viewport {
+                    scale: Some(zoom / pixels_per_point),
+                    pan,
+                    ..Default::default()
+                };
+                let image = viewport.image_rect(canvas, display_extent);
+                let main_view = Viewport::layer_view(
+                    canvas,
+                    image,
+                    [0, 0, display_extent[0], display_extent[1]],
+                );
+                let (visible, mut main_params, main_raster) = build_raster_params(
+                    main_view,
+                    [0, 0, display_extent[0], display_extent[1]],
+                    display_extent,
+                    Space::ToneMappedRgb(ColorSpace::Srgb),
+                    canvas,
+                    None,
+                    photographic,
+                    true,
+                )
+                .unwrap();
+                main_raster.apply(&mut main_params, pixels_per_point, screen_size_px);
+
+                // Snapped integer zooms >= 100% must leave display photo filtering off,
+                // even when `(1. / ppp) * ppp < 1.` in f32 (e.g. 1.1 and 1.7 DPI).
+                assert_eq!(
+                    main_params.sampling[2], 0.,
+                    "DPR {pixels_per_point}, zoom {zoom}: photo filter stayed active"
+                );
+
+                let detail_view = Viewport::layer_view(canvas, image, window);
+                let (detail_visible, mut detail_params, detail_raster) = build_raster_params(
+                    detail_view,
+                    coverage,
+                    patch_extent,
+                    Space::ToneMappedRgb(ColorSpace::Srgb),
+                    canvas,
+                    None,
+                    photographic,
+                    true,
+                )
+                .unwrap();
+                detail_raster.apply(&mut detail_params, pixels_per_point, screen_size_px);
+                assert_eq!(detail_params.sampling[2], 0.);
+
+                // Pick a physical pixel inside the overlapping patch.
+                let (detail_min, detail_size, _) = detail_raster.physical_image(pixels_per_point);
+                let px = (detail_min.x + detail_size.x * 0.5).floor() as i32;
+                let py = (detail_min.y + detail_size.y * 0.5).floor() as i32;
+                let main_p = sampled_texel(
+                    visible,
+                    &main_params,
+                    display_extent,
+                    pixels_per_point,
+                    screen_size_px,
+                    px,
+                    py,
+                );
+                let detail_p = sampled_texel(
+                    detail_visible,
+                    &detail_params,
+                    patch_extent,
+                    pixels_per_point,
+                    screen_size_px,
+                    px,
+                    py,
+                );
+                if zoom == 1. {
+                    assert!(
+                        (main_p.x - main_p.x.round()).abs() < 1e-3
+                            && (main_p.y - main_p.y.round()).abs() < 1e-3,
+                        "DPR {pixels_per_point}: 100% must hit texel centers, got ({:.6}, {:.6})",
+                        main_p.x,
+                        main_p.y,
+                    );
+                } else {
+                    // Integer zoom N > 1 maps each texel to N physical pixels cleanly.
+                    let main_next = sampled_texel(
+                        visible,
+                        &main_params,
+                        display_extent,
+                        pixels_per_point,
+                        screen_size_px,
+                        px + zoom as i32,
+                        py + zoom as i32,
+                    );
+                    assert!(
+                        ((main_next.x - main_p.x) - 1.).abs() < 1e-2
+                            && ((main_next.y - main_p.y) - 1.).abs() < 1e-2,
+                        "DPR {pixels_per_point}, zoom {zoom}: step was {:?}",
+                        main_next - main_p
+                    );
+                }
+                let main_native = main_p + egui::vec2(window[0] as f32, window[1] as f32);
+                let detail_native = detail_p + egui::vec2(coverage[0] as f32, coverage[1] as f32);
+                assert!(
+                    (main_native - detail_native).length() < 1e-2,
+                    "DPR {pixels_per_point}, zoom {zoom}: main {main_native:?} != detail {detail_native:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loupe_one_to_one_aligns_layers_and_circle_to_rounded_raster_viewport() {
+        let screen_size_px = [1920, 1080];
+        let lens = egui::Rect::from_min_max(egui::pos2(300.1, 200.3), egui::pos2(499.7, 399.9));
+        let focus = [4650.37_f32, 3090.81];
+        let overview = [0_u32, 0, 4704, 3136];
+        let detail = [4300_u32, 2800, 4704, 3136];
+        for pixels_per_point in [1.1_f32, 1.25, 1.7] {
+            let view = loupe_view(lens, focus, 1. / pixels_per_point);
+            let native_at = |coverage: [u32; 4], px: i32, py: i32| {
+                let extent = [coverage[2] - coverage[0], coverage[3] - coverage[1]];
+                let (visible, mut params, raster_view) = build_raster_params(
+                    view,
+                    coverage,
+                    extent,
+                    Space::ToneMappedRgb(ColorSpace::Srgb),
+                    lens,
+                    None,
+                    Mapping {
+                        photographic: true,
+                        ..Mapping::normal(-1)
+                    },
+                    true,
+                )
+                .unwrap();
+                raster_view.apply(&mut params, pixels_per_point, screen_size_px);
+                assert_eq!(params.sampling, [0.; 4], "loupe keeps display filter off");
+                let p = sampled_texel(
+                    visible,
+                    &params,
+                    extent,
+                    pixels_per_point,
+                    screen_size_px,
+                    px,
+                    py,
+                );
+                (p, params)
+            };
+            let px = (lens.center().x * pixels_per_point).floor() as i32;
+            let py = (lens.center().y * pixels_per_point).floor() as i32;
+            let (p_ov, params) = native_at(overview, px, py);
+            let (p_det, _) = native_at(detail, px, py);
+            assert!(
+                (p_ov.x - p_ov.x.round()).abs() < 1e-3 && (p_ov.y - p_ov.y.round()).abs() < 1e-3,
+                "DPR {pixels_per_point}: loupe 100% must snap to texel centers, got ({:.6}, {:.6})",
+                p_ov.x,
+                p_ov.y,
+            );
+            let det_native = p_det + egui::vec2(detail[0] as f32, detail[1] as f32);
+            assert!((p_ov - det_native).length() < 1e-3);
+            let raster = egui::PaintCallbackInfo {
+                viewport: lens,
+                clip_rect: lens,
+                pixels_per_point,
+                screen_size_px,
+            }
+            .viewport_in_pixels();
+            let center_uv = egui::vec2(
+                (lens.center().x * pixels_per_point - raster.left_px as f32)
+                    / raster.width_px as f32,
+                (lens.center().y * pixels_per_point - raster.top_px as f32)
+                    / raster.height_px as f32,
+            );
+            assert!((center_uv - egui::vec2(params.circle[0], params.circle[1])).length() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn raster_alignment_eliminates_viewport_rounding_stretch_for_fractional_fit_and_framing() {
+        let screen_size_px = [1920, 1080];
+        let pixels_per_point = 1.25;
+        let canvas = egui::Rect::from_min_max(egui::pos2(224.1, 116.7), egui::pos2(1228.3, 802.5));
+        let extent = [4704_u32, 3136];
+        let framing = crate::framing::Presentation {
+            rotation: foveonic::rotation::Rotation {
+                turns: 0,
+                degrees: 0.,
+            },
+            native_extent: extent,
+        };
+        let photographic = Mapping {
+            photographic: true,
+            ..Mapping::normal(-1)
+        };
+        for (scale, framing_opt) in [(None, None), (Some(1. / pixels_per_point), Some(framing))] {
+            let viewport = Viewport {
+                scale,
+                ..Default::default()
+            };
+            let image = viewport.image_rect(canvas, extent);
+            let view = Viewport::layer_view(canvas, image, [0, 0, extent[0], extent[1]]);
+            let (visible, mut params, raster_view) = build_raster_params(
+                view,
+                [0, 0, extent[0], extent[1]],
+                extent,
+                Space::ToneMappedRgb(ColorSpace::Srgb),
+                canvas,
+                framing_opt,
+                photographic,
+                true,
+            )
+            .unwrap();
+            raster_view.apply(&mut params, pixels_per_point, screen_size_px);
+
+            let p0 = sampled_texel(
+                visible,
+                &params,
+                extent,
+                pixels_per_point,
+                screen_size_px,
+                350,
+                300,
+            );
+            let p1 = sampled_texel(
+                visible,
+                &params,
+                extent,
+                pixels_per_point,
+                screen_size_px,
+                1350,
+                800,
+            );
+            let expected_step_x = extent[0] as f32 / (image.width() * pixels_per_point);
+            let expected_step_y = extent[1] as f32 / (image.height() * pixels_per_point);
+            assert!(((p1.x - p0.x) - 1000. * expected_step_x).abs() < 1e-3);
+            assert!(((p1.y - p0.y) - 500. * expected_step_y).abs() < 1e-3);
+            if framing_opt.is_some() {
+                // Framing disables pixel snapping and photographic filtering.
+                let expected_x0 = (350.5 - image.min.x * pixels_per_point) * expected_step_x - 0.5;
+                assert!((p0.x - expected_x0).abs() < 1e-3);
+                assert_eq!(params.sampling, [0.; 4]);
+            } else {
+                // Fractional Fit below 100% keeps photographic display filtering active.
+                assert_eq!(params.sampling[2], 1.);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn one_to_one_shader_preserves_single_pixel_checkerboard_under_fractional_dpi() {
+        use wgpu::util::DeviceExt;
+        let (device, queue) = crate::display::tests::device();
+        let extent = [64_u32, 64];
+        let mut pixels = Vec::with_capacity((extent[0] * extent[1]) as usize);
+        for y in 0..extent[1] {
+            for x in 0..extent[0] {
+                let v = if (x + y) % 2 == 0 { 1.0_f32 } else { 0.0_f32 };
+                pixels.push([v, v, v, 1.0_f32]);
+            }
+        }
+        let source = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("1px checkerboard"),
+            size: wgpu::Extent3d {
+                width: extent[0],
+                height: extent[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        queue.write_texture(
+            source.as_image_copy(),
+            bytemuck::cast_slice(&pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(extent[0] * 16),
+                rows_per_image: None,
+            },
+            source.size(),
+        );
+
+        // Odd 31x31 physical viewport from a fractional logical rect at 1.25 DPI
+        // (unrounded physical size 31.25x31.25 != rounded 31x31), with fractional pan.
+        let screen_size_px = [128_u32, 128];
+        let pixels_per_point = 1.25_f32;
+        let canvas = egui::Rect::from_min_max(egui::pos2(10.1, 10.3), egui::pos2(35.1, 35.3));
+        let viewport = Viewport {
+            scale: Some(1. / pixels_per_point),
+            pan: egui::vec2(2.3, -1.7),
+            ..Default::default()
+        };
+        let image = viewport.image_rect(canvas, extent);
+        let view = Viewport::layer_view(canvas, image, [0, 0, extent[0], extent[1]]);
+        let (visible, mut params, raster_view) = build_raster_params(
+            view,
+            [0, 0, extent[0], extent[1]],
+            extent,
+            Space::ToneMappedRgb(ColorSpace::Srgb),
+            canvas,
+            None,
+            Mapping {
+                photographic: true,
+                ..Mapping::normal(-1)
+            },
+            false,
+        )
+        .unwrap();
+        raster_view.apply(&mut params, pixels_per_point, screen_size_px);
+        let raster = egui::PaintCallbackInfo {
+            viewport: visible,
+            clip_rect: visible,
+            pixels_per_point,
+            screen_size_px,
+        }
+        .viewport_in_pixels();
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Checkerboard render target"),
+            size: wgpu::Extent3d {
+                width: screen_size_px[0],
+                height: screen_size_px[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Checkerboard presentation"),
+            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: None,
+                    bind_group_layouts: &[Some(&layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::bytes_of(&params),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let source_view = source.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&source_view),
+                },
+            ],
+        });
+        let target_view = target.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_viewport(
+                raster.left_px as f32,
+                raster.top_px as f32,
+                raster.width_px as f32,
+                raster.height_px as f32,
+                0.,
+                1.,
+            );
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        let bytes_per_row = screen_size_px[0] * 4;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(bytes_per_row * screen_size_px[1]),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: None,
+                },
+            },
+            target.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = foveonic::platform::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| sender.send(r).unwrap());
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU polling failed");
+        receiver.recv().unwrap().unwrap();
+        let data = readback.slice(..).get_mapped_range().expect("mapped");
+        for y in raster.top_px..(raster.top_px + raster.height_px) {
+            for x in raster.left_px..(raster.left_px + raster.width_px) {
+                let offset = (y as u32 * bytes_per_row + x as u32 * 4) as usize;
+                let r = data[offset];
+                assert!(
+                    r == 0 || r == 255,
+                    "bilinear blend at ({x}, {y}): got {r} instead of pure 0 or 255"
+                );
+                if x + 1 < raster.left_px + raster.width_px {
+                    let next = data[offset + 4];
+                    assert_ne!(r, next, "checkerboard must alternate cleanly at ({x}, {y})");
+                }
+            }
+        }
     }
 }
 
