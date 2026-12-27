@@ -2,7 +2,7 @@
 
 use super::{
     coordinator::Photos,
-    request::{RenderRequest, RequestId},
+    request::{PreviewRequest, RequestId},
     smart::patch_region,
     view_plan::{
         plan, ImageState, Motion, PhotoImages, Plan, Planned, Regions, Rendered, Use, ViewMode,
@@ -23,7 +23,7 @@ use web_time::Instant;
 pub(crate) struct PhotoView {
     /// The view's template request. Its id is unset: each image planned from it
     /// gets its own id, so compare images with `matches`, not by id.
-    pub request: RenderRequest,
+    pub request: PreviewRequest,
     pub mode: ViewMode,
     /// The native region still requested, which can cover several successive views.
     pending_patch: Option<[u32; 4]>,
@@ -59,7 +59,7 @@ pub(crate) enum Placement {
 pub(crate) struct PhotoInputs<'a, T> {
     pub path: PathBuf,
     /// The request its images are planned from; `None` until its settings load.
-    pub request: Option<RenderRequest>,
+    pub request: Option<PreviewRequest>,
     pub images: PhotoImages<'a, T>,
     /// Whether the photo's rendered image supports regional patches for its
     /// request; `None` while it has no image.
@@ -101,7 +101,7 @@ pub(crate) fn plan_photos<T: Rendered>(
     inputs: Vec<PhotoInputs<'_, T>>,
     mut previous_views: HashMap<PathBuf, PhotoView>,
     motion: &mut BTreeMap<PathBuf, Motion>,
-    failed: impl Fn(&RenderRequest) -> bool,
+    failed: impl Fn(&PreviewRequest) -> bool,
     planning: Planning<'_>,
 ) -> Publication {
     let (mut viewport, mut loading, mut keep_motion) = (Vec::new(), Vec::new(), Vec::new());
@@ -242,14 +242,14 @@ pub(crate) fn plan_photos<T: Rendered>(
 /// How a photo is shown, with its settled regions when zoomed or under the loupe.
 fn view_mode<T>(
     input: &PhotoInputs<'_, T>,
-    request: &mut RenderRequest,
+    request: &mut PreviewRequest,
     settle: &mut impl FnMut(Regions) -> Regions,
 ) -> ViewMode {
     if request.framing_preview {
         return ViewMode::Framing;
     }
     // Without regional support a magnified view needs the native whole image.
-    let native_fit = |request: &mut RenderRequest| {
+    let native_fit = |request: &mut PreviewRequest| {
         let native = input.regional == Some(false);
         if native {
             request.preview_scale = Scale::NATIVE;

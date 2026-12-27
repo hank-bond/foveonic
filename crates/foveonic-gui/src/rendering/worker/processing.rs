@@ -4,7 +4,7 @@ use foveonic::{
     disk_cache::Cache,
     profile::Profile,
     render::{
-        Engine, NativePhoto, PhotoKey, Purpose, ReducedPreparation, Resolution, Settings,
+        Engine, NativePhoto, PhotoKey, Purpose, ReducedPreparation, RenderRequest, Resolution,
         WorkingSet,
     },
     source::{Metadata, Result, Source, SourceOrigin},
@@ -310,7 +310,7 @@ impl Photos {
         working: &mut WorkingSet,
         engine: &Engine,
         mut loaded: Loaded,
-        settings: &Settings,
+        settings: &RenderRequest,
         purpose: Purpose,
         refresh: bool,
         cancel: &dyn Fn() -> bool,
@@ -490,7 +490,7 @@ mod tests {
             &mut self,
             engine: &Engine,
             loaded: Loaded,
-            settings: &Settings,
+            settings: &RenderRequest,
             purpose: Purpose,
             cancel: &dyn Fn() -> bool,
             profile: &mut Profile,
@@ -583,7 +583,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let cache = Cache::new();
         let mut photos = TestPhotos::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(8).unwrap();
         let original = Arc::new(Source::open(&path).unwrap());
         let source_lifetime = Arc::downgrade(&original);
@@ -676,16 +676,16 @@ mod tests {
             ..Default::default()
         });
         let mut photos = TestPhotos::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(8).unwrap();
-        settings.reconstruction = Some(Default::default());
+        settings.recipe.reconstruction = Some(Default::default());
         settings.parameters.dehaze_estimate = true;
-        settings.dehaze.shadow = None;
+        settings.recipe.dehaze.shadow = None;
         for (round, index) in [0, 1, 0, 1, 0].into_iter().enumerate() {
             let path = &paths[index];
-            settings.exposure = round as f32 * 0.1;
+            settings.recipe.exposure = round as f32 * 0.1;
             if round == 4 {
-                settings.reconstruction.as_mut().unwrap().chroma = 4;
+                settings.recipe.reconstruction.as_mut().unwrap().chroma = 4;
             }
             let loaded = photos
                 .load_reduced(path, 0, &cache, &engine, &mut |path, _| {
@@ -766,7 +766,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut active_haze = settings.clone();
-        active_haze.dehaze.amount = 10.;
+        active_haze.recipe.dehaze.amount = 10.;
         let loaded = photos
             .load_reduced(&paths[0], 0, &cache, &engine, &mut |path, _| {
                 cache.open(path, |_| {}).map(Some)
@@ -827,7 +827,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let cache = Cache::new();
         let mut photos = TestPhotos::default();
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         let mut acquired = 0;
         let mut saved = Vec::new();
         for path in [&a, &b] {

@@ -1,6 +1,6 @@
 //! Keeps bounded editing recipes in a visible source-folder subdirectory with atomic replacement.
 
-use crate::{render::Settings, source::Result};
+use crate::{render::Recipe, source::Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -13,10 +13,11 @@ const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
-struct Recipe {
+struct Sidecar {
     format: String,
     version: u32,
-    settings: Settings,
+    #[serde(rename = "settings")]
+    recipe: Recipe,
 }
 
 #[derive(Debug)]
@@ -47,12 +48,12 @@ pub fn path(input: &Path) -> PathBuf {
 }
 
 /// Validate unresolved camera choices too: empty WB/mode means recorded X3F defaults.
-pub fn encode(settings: &Settings) -> Result<Vec<u8>> {
-    settings.validate_values()?;
-    let mut bytes = serde_json::to_vec_pretty(&Recipe {
+pub fn encode(recipe: &Recipe) -> Result<Vec<u8>> {
+    recipe.validate_values()?;
+    let mut bytes = serde_json::to_vec_pretty(&Sidecar {
         format: FORMAT.into(),
         version: VERSION,
-        settings: settings.clone(),
+        recipe: recipe.clone(),
     })?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_BYTES {
@@ -61,7 +62,7 @@ pub fn encode(settings: &Settings) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn decode(bytes: &[u8]) -> Result<Settings> {
+pub fn decode(bytes: &[u8]) -> Result<Recipe> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("editing sidecar exceeds 64 KiB".into());
     }
@@ -76,19 +77,19 @@ pub fn decode(bytes: &[u8]) -> Result<Settings> {
     }
     // Parsing through Value loses duplicate fields. Read the original bytes
     // again so duplicated settings cannot slip through validation.
-    let recipe: Recipe = serde_json::from_slice(bytes)?;
-    recipe.settings.validate_values()?;
+    let sidecar: Sidecar = serde_json::from_slice(bytes)?;
+    sidecar.recipe.validate_values()?;
     if crate::diagnostics::enabled() {
-        schema_diagnostics(&header, &recipe);
+        schema_diagnostics(&header, &sidecar);
     }
-    Ok(recipe.settings)
+    Ok(sidecar.recipe)
 }
 
 /// Field differences are diagnostic metadata only. Ordinary loads need no model
 /// projection or field inventory, and the shared Serde models supply all defaults.
 /// The projection reports fields not retained on save, including empty optional labels.
-fn schema_diagnostics(input: &serde_json::Value, recipe: &Recipe) {
-    let Ok(model) = serde_json::to_value(recipe) else {
+fn schema_diagnostics(input: &serde_json::Value, sidecar: &Sidecar) {
+    let Ok(model) = serde_json::to_value(sidecar) else {
         return;
     };
     let mut defaulted = Vec::new();
@@ -148,16 +149,16 @@ fn schema_fields(
 #[derive(Debug)]
 pub enum Saved {
     Missing,
-    Recipe(Box<Settings>),
+    Recipe(Box<Recipe>),
     /// Malformed or from a newer version. The photo opens with defaults and
     /// the next save replaces it (owner, before 1.0).
     Malformed(Box<dyn std::error::Error + Send + Sync>),
 }
 impl Saved {
-    /// The recipe's settings. `None` means the photo starts from defaults.
-    pub fn settings(self) -> Option<Settings> {
+    /// The saved recipe. `None` means the photo starts from defaults.
+    pub fn recipe(self) -> Option<Recipe> {
         match self {
-            Self::Recipe(settings) => Some(*settings),
+            Self::Recipe(recipe) => Some(*recipe),
             Self::Missing | Self::Malformed(_) => None,
         }
     }
@@ -185,7 +186,7 @@ fn load_at(destination: &Path) -> Result<Saved> {
     Ok(match crate::json_file::read(destination, MAX_BYTES) {
         Ok(None) => Saved::Missing,
         Ok(Some(bytes)) => match decode(&bytes) {
-            Ok(settings) => Saved::Recipe(Box::new(settings)),
+            Ok(recipe) => Saved::Recipe(Box::new(recipe)),
             Err(error) => malformed(error),
         },
         // An oversized recipe is malformed, so `save` may replace it.
@@ -197,8 +198,8 @@ fn load_at(destination: &Path) -> Result<Saved> {
 /// Replace the photo's recipe, including a malformed one. A recipe file that
 /// cannot be read is kept. Replacement is atomic and keeps the old recipe on
 /// failure. The original X3F is never opened for writing.
-pub fn save(input: &Path, settings: &Settings) -> Result<()> {
-    let bytes = encode(settings)?;
+pub fn save(input: &Path, recipe: &Recipe) -> Result<()> {
+    let bytes = encode(recipe)?;
     let destination = path(input);
     load_at(&destination)?;
     // Create only our direct child. A missing source folder remains an error.

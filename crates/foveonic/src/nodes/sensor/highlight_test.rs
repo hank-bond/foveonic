@@ -110,9 +110,12 @@ fn threshold_offsets_scale_only_camera_threshold_and_preserve_reference_defaults
     }
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.01, 2.01] {
         assert!(prepare(&metadata, Some(invalid)).is_err());
-        let settings = crate::render::Settings {
-            highlight_restoration: false,
-            highlight_threshold_ev: Some(invalid),
+        let settings = crate::render::RenderRequest {
+            recipe: crate::render::Recipe {
+                highlight_restoration: false,
+                highlight_threshold_ev: Some(invalid),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(settings.validate_values().is_err());
@@ -546,7 +549,7 @@ fn camera_saturation_maps_preserve_original_positions_and_validate_coverage() {
 fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_provenance() {
     use crate::{
         inspection::Content,
-        render::{Engine, Settings},
+        render::{Engine, RenderRequest},
         source::Source,
     };
     let path = crate::test_originals().join("sunlit-red-flower.x3f");
@@ -554,7 +557,7 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
     metadata.calibration.lists.clear(); // No WB/color choices are needed to inspect original flags.
     metadata.calibration.matrices.remove("BadnessTable");
-    let settings = Settings::new("missing WB", "missing mode");
+    let settings = RenderRequest::new("missing WB", "missing mode");
     let engine = Engine::new().unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     let artifacts = engine
@@ -592,7 +595,7 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
     assert!(values.iter().all(|v| (0. ..=1.).contains(v)));
     assert!(values.contains(&1.));
     let mut changed = settings;
-    changed.highlight_threshold_ev = Some(1.);
+    changed.recipe.highlight_threshold_ev = Some(1.);
     engine
         .render_artifacts(
             &source,

@@ -159,13 +159,13 @@ pub use crate::nodes::finish::advanced_color::{
 pub use crate::nodes::finish::color_editor::Sample as ColorRangeSample;
 use execute::Input;
 pub(crate) use execute::Value;
-use recipes::Recipe;
+use recipes::RequestedOutputs;
 pub use settings::{
     AutoExposureCompensation, ColorEditorControls, ColorFieldApproach, ColorFieldControls,
     DehazeControls, HighlightMode, MerrillNoiseMethod, MonochromeControls, PerceptualControls,
-    PhotographicControls, PhotographicMethod, ProcessingSections, RenderParameters, Rendering,
-    RepairThreshold, Settings, TiffColorSpace, TonalRanges, ToneControls, UniversalSharpening,
-    WhiteBalanceBias, AS_SHOT,
+    PhotographicControls, PhotographicMethod, ProcessingSections, Recipe, RenderParameters,
+    RenderRequest, Rendering, RepairThreshold, TiffColorSpace, TonalRanges, ToneControls,
+    UniversalSharpening, WhiteBalanceBias, AS_SHOT,
 };
 
 /// A completed working-photo render or a request to recover missing reduced-photo inputs.
@@ -488,7 +488,7 @@ impl Engine {
                 .dehaze_basis
                 .ok_or("haze selection requires a camera-basis guide")?,
             image.description().linear_white as f32,
-            image.settings.is_monochrome(),
+            image.settings.recipe.is_monochrome(),
             pixel,
             view.pick_bounds(image.description().extent),
         );
@@ -539,7 +539,7 @@ impl Engine {
     pub fn render(
         &self,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         profile: &mut Profile,
     ) -> Result<RenderedImage> {
         settings.validate_for_camera(&source.metadata)?;
@@ -558,7 +558,7 @@ impl Engine {
     pub(crate) fn render_samples(
         &self,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         profile: &mut Profile,
     ) -> Result<RenderedImage> {
         settings.validate_for_camera(&source.metadata)?;
@@ -573,14 +573,14 @@ impl Engine {
     pub fn render_artifacts(
         &self,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         profile: &mut Profile,
     ) -> Result<Vec<crate::inspection::Artifact>> {
         self.run_recipe(
             recipes::RecipeInput::Original(source),
             settings,
-            Recipe::Photographic(names),
+            RequestedOutputs::Photographic(names),
             profile,
             &mut Execution::default(),
         )
@@ -593,7 +593,7 @@ impl Engine {
         &self,
         working: &mut WorkingSet,
         photo: u64,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         purpose: Purpose,
         cancel: impl Fn() -> bool,
@@ -622,7 +622,7 @@ impl Engine {
     pub fn render_native_photo(
         &self,
         session: &mut NativePhoto,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -636,7 +636,7 @@ impl Engine {
     fn render_native_photo_observed(
         &self,
         session: &mut NativePhoto,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -657,7 +657,7 @@ impl Engine {
         let result = self.run_recipe(
             recipes::RecipeInput::Original(&session.source),
             settings,
-            Recipe::Photographic(names),
+            RequestedOutputs::Photographic(names),
             profile,
             &mut execution,
         );
@@ -676,14 +676,14 @@ impl Engine {
     pub(crate) fn render_dng_base(
         &self,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         profile: &mut Profile,
     ) -> Result<RenderedImage> {
         let artifact = self
             .run_recipe(
                 recipes::RecipeInput::Original(source),
                 settings,
-                Recipe::DngBase,
+                RequestedOutputs::DngBase,
                 profile,
                 &mut Execution::default(),
             )?
@@ -782,7 +782,7 @@ impl Engine {
         // Neutral mono has the same white in every destination. Avoid adding
         // rounding differences between its otherwise equal channels.
         params.output[3] = u32::from(
-            destination != TiffColorSpace::from(space) && !image.settings.is_monochrome(),
+            destination != TiffColorSpace::from(space) && !image.settings.recipe.is_monochrome(),
         );
         let node = graph.connect(
             crate::nodes::finish::resize::Encode {
@@ -987,7 +987,7 @@ mod quattro_dng_tests;
 /// Resolve camera interpretation at the recipe boundary before shared DNG fitting.
 pub(crate) fn dng_appearance(
     metadata: &crate::source::Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
     statistics: WhiteBalanceStats,
 ) -> Result<crate::dng::appearance::Prepared> {
     recipes::prepare_dng_appearance(metadata, settings, statistics)
@@ -997,7 +997,7 @@ pub(crate) fn dng_appearance(
 pub(crate) fn estimated_white_balance(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> Result<WhiteBalanceStats> {
     recipes::estimated_white_balance(engine, source, settings, profile)

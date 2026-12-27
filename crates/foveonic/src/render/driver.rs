@@ -4,10 +4,10 @@ use super::{
     allocation::NodeCost,
     artifacts::ArtifactPlan,
     execute::{report_graph_failure, Input, SourceRequired, Traversal, Value},
-    recipes::{PreparedRecipe, Recipe, RecipeInput},
+    recipes::{PreparedRecipe, RecipeInput, RequestedOutputs},
     working_set::{Guard, WorkingPhoto},
     Engine, MemoryReservation, MemoryResources, NeedsOriginal, PhotoKey, PhotoRender, Purpose,
-    RenderProgress, Resolution, Settings, WorkingSet,
+    RenderProgress, RenderRequest, Resolution, WorkingSet,
 };
 use crate::{
     diagnostics::{self, Category, Context},
@@ -53,12 +53,12 @@ impl Engine {
     pub(super) fn run_recipe(
         &self,
         source: RecipeInput<'_>,
-        settings: &Settings,
-        recipe: Recipe<'_>,
+        settings: &RenderRequest,
+        outputs: RequestedOutputs<'_>,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<Vec<Artifact>> {
-        if matches!(recipe, Recipe::Photographic([])) {
+        if matches!(outputs, RequestedOutputs::Photographic([])) {
             execution.check()?;
             profile.mode.check_gpu_features(self.device().features())?;
             settings.validate_values()?;
@@ -68,7 +68,7 @@ impl Engine {
             self,
             source,
             settings,
-            recipe,
+            outputs,
             profile,
             execution,
             Checkpoints::Normal,
@@ -186,7 +186,7 @@ impl<'a> PhotoInput<'a> {
     fn prepare(
         session: &'a mut WorkingPhoto,
         engine: &Engine,
-        settings: &Settings,
+        settings: &RenderRequest,
         profile: &mut Profile,
     ) -> Result<Option<Self>> {
         match session {
@@ -271,8 +271,8 @@ impl RecipeExecution {
     fn begin(
         engine: &Engine,
         source: RecipeInput<'_>,
-        settings: &Settings,
-        recipe: Recipe<'_>,
+        settings: &RenderRequest,
+        outputs: RequestedOutputs<'_>,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
         checkpoints: Checkpoints,
@@ -283,7 +283,7 @@ impl RecipeExecution {
             (profile.mode.enabled() || diagnostics::enabled()).then(crate::profile::next_graph_id);
         let started = own_work.record(&engine.gpu, || {
             let (mut prepared, plan) =
-                engine.prepare_recipe(source, settings, recipe, profile, execution)?;
+                engine.prepare_recipe(source, settings, outputs, profile, execution)?;
             plan.plan_regions(
                 &prepared.settings,
                 source,
@@ -557,7 +557,7 @@ pub struct RenderExecution {
     recipe: Box<RecipeExecution>,
     guard: Guard,
     key: PhotoKey,
-    requested: Box<Settings>,
+    requested: Box<RenderRequest>,
     /// Stamps this render's restart inputs when its use counts as an edit.
     pub(super) edit_use: Option<u64>,
 }
@@ -575,7 +575,7 @@ impl Engine {
         &self,
         working: &mut WorkingSet,
         key: PhotoKey,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         cancel: &dyn Fn() -> bool,
         profile: &mut Profile,
@@ -585,7 +585,7 @@ impl Engine {
             working,
             key,
             settings,
-            Recipe::Photographic(names),
+            RequestedOutputs::Photographic(names),
             cancel,
             profile,
             progress,
@@ -598,8 +598,8 @@ impl Engine {
         &self,
         working: &mut WorkingSet,
         key: PhotoKey,
-        settings: &Settings,
-        recipe: Recipe<'_>,
+        settings: &RenderRequest,
+        outputs: RequestedOutputs<'_>,
         cancel: &dyn Fn() -> bool,
         profile: &mut Profile,
         progress: Option<&dyn Fn(RenderProgress)>,
@@ -623,7 +623,7 @@ impl Engine {
                 self,
                 source,
                 settings,
-                recipe,
+                outputs,
                 profile,
                 &mut execution,
                 checkpoints,
@@ -790,7 +790,7 @@ pub(super) fn render_working_photo(
     engine: &Engine,
     working: &mut WorkingSet,
     key: PhotoKey,
-    settings: &Settings,
+    settings: &RenderRequest,
     names: &[&str],
     purpose: Purpose,
     cancel: &dyn Fn() -> bool,

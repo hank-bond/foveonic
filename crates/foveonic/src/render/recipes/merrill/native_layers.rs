@@ -13,7 +13,7 @@ use crate::{
     nodes::sensor::{banding, calibrated_defects, calibration, despeckle, highlight},
     profile::Profile,
     recipe::Key,
-    render::{HighlightMode, Keep, MerrillNoiseMethod, ProcessingQuality, Settings},
+    render::{HighlightMode, Keep, MerrillNoiseMethod, ProcessingQuality, RenderRequest},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -26,7 +26,7 @@ pub(super) struct Policy {
     pub retain_calibrated: bool,
 }
 impl Policy {
-    pub fn new(settings: &Settings, retain_calibrated: bool) -> Self {
+    pub fn new(settings: &RenderRequest, retain_calibrated: bool) -> Self {
         Self {
             multiscale: settings.multiscale_noise_selected(),
             directional_banding: settings.directional_banding_selected(),
@@ -81,7 +81,7 @@ impl Speckles {
 pub(super) fn build(
     engine: &crate::render::Engine,
     metadata: &Arc<Metadata>,
-    settings: &Settings,
+    settings: &RenderRequest,
     native_params: calibration::EncodeParams,
     policy: &Policy,
     preview: Option<&preview::Grid>,
@@ -118,9 +118,9 @@ pub(super) fn build(
     }
     finish!();
     let mut highlight_params = None;
-    if settings.highlight_restoration && names.contains(&"highlight.density") {
+    if settings.recipe.highlight_restoration && names.contains(&"highlight.density") {
         let prepared = profile.measure("prepare original saturation", || {
-            highlight::deferred(metadata, settings.highlight_threshold_ev)
+            highlight::deferred(metadata, settings.recipe.highlight_threshold_ev)
         })?;
         let node = graph.connect(highlight::Density(Arc::new(prepared.clone())), "", |_| {
             Ok([])
@@ -137,7 +137,7 @@ pub(super) fn build(
     let defects = match engine
         .noise_calibration
         .as_ref()
-        .filter(|_| settings.parameters.processing_sections.noise && settings.despeckle)
+        .filter(|_| settings.parameters.processing_sections.noise && settings.recipe.despeckle)
     {
         Some(profile) => (*engine.prepared(
             metadata,
@@ -166,7 +166,7 @@ pub(super) fn build(
     } else {
         input
     };
-    let calibration_gains = layer_color::gains(metadata, &settings.white_balance)?;
+    let calibration_gains = layer_color::gains(metadata, &settings.recipe.white_balance)?;
     let prepare_rows = |profile: &mut Profile, model, working| {
         profile.measure("prepare guarded native rows", || {
             layer_noise::prepare_row_guard(metadata, model, working)
@@ -184,9 +184,10 @@ pub(super) fn build(
         let (shields, neutral) = profile.measure("prepare shield noise", || {
             layer_noise::prepare_shield(
                 metadata,
-                &settings.white_balance,
+                &settings.recipe.white_balance,
                 calibration_gains,
-                settings.merrill_noise_method == MerrillNoiseMethod::MultiscaleRowsAndColumns,
+                settings.recipe.merrill_noise_method
+                    == MerrillNoiseMethod::MultiscaleRowsAndColumns,
                 model,
             )
         })?;
@@ -245,11 +246,11 @@ pub(super) fn build(
     }
     let calibration = engine.prepared(
         metadata,
-        calibration::key(&settings.white_balance),
+        calibration::key(&settings.recipe.white_balance),
         Keep::Recent,
         || {
             profile.measure("prepare calibration", || {
-                calibration::prepare(metadata, &settings.white_balance, calibration_gains)
+                calibration::prepare(metadata, &settings.recipe.white_balance, calibration_gains)
             })
         },
     )?;
@@ -260,7 +261,7 @@ pub(super) fn build(
     let mut calibrated = correction.id(&correction.ports.output)?;
     finish!();
     let unrepaired = calibrated;
-    let repair_records = if let Some(threshold) = settings.repair {
+    let repair_records = if let Some(threshold) = settings.recipe.repair {
         execution.check()?;
         let key = repair::key(threshold);
         let prepared = engine.prepared(metadata, key, Keep::Recent, || {
@@ -310,26 +311,26 @@ pub(super) fn build(
             finish!(calibrated, working_params);
         }
     }
-    let color_field =
-        settings.highlight_restoration && settings.highlight_mode == HighlightMode::ColorField;
+    let color_field = settings.recipe.highlight_restoration
+        && settings.recipe.highlight_mode == HighlightMode::ColorField;
     if color_field {
         graph.retain_as_sensor_data(black.index());
     }
     if preview.is_some() && working_multiscale.is_none() {
         finish!(calibrated, working_params);
     }
-    if settings.highlight_restoration {
+    if settings.recipe.highlight_restoration {
         calibrated = if color_field {
             let prepared = profile.measure("prepare color-field highlights", || {
                 layer_color::prepare_color_field(
                     metadata,
-                    &settings.white_balance,
+                    &settings.recipe.white_balance,
                     calibration_gains,
                     grid,
                     repair_records
                         .as_ref()
                         .map(|repair| repair.recorded_pixels()),
-                    settings.color_field,
+                    settings.recipe.color_field,
                 )
             })?;
             let (original, unrepaired, repaired) = if let Some(preview) = preview {
@@ -355,7 +356,7 @@ pub(super) fn build(
             let prepared = match highlight_params {
                 Some(prepared) => prepared,
                 None => profile.measure("prepare highlight restoration", || {
-                    highlight::deferred(metadata, settings.highlight_threshold_ev)
+                    highlight::deferred(metadata, settings.recipe.highlight_threshold_ev)
                 })?,
             };
             let donor_limit = (settings.parameters.processing_quality == ProcessingQuality::Speed)
@@ -377,7 +378,7 @@ pub(super) fn build(
 /// Prepare later spatial corrections only after earlier requested outputs exist.
 pub(super) fn prepare_working(
     metadata: &Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
     calibration_gains: [f32; 3],
     sensor_codes: OutputId<SensorLayers>,
     reference_rows: bool,
@@ -388,18 +389,18 @@ pub(super) fn prepare_working(
     Option<Speckles>,
 )> {
     let mut couplings = None;
-    let speckles = if settings.despeckle {
+    let speckles = if settings.recipe.despeckle {
         let recipe = profile.measure("prepare noise couplings", || {
             crate::noise::couplings(
                 metadata,
-                &settings.white_balance,
-                settings.sensor_noise_controls(),
+                &settings.recipe.white_balance,
+                settings.recipe.sensor_noise_controls(),
             )
         })?;
         couplings = Some(recipe);
         let prepared = profile.measure("prepare despeckle", || {
             despeckle::prepare(metadata, calibration_gains, recipe.despeckle_scale)?
-                .with_controls(settings.merrill_speckles)
+                .with_controls(settings.recipe.merrill_speckles)
         })?;
         Some(Speckles {
             prepared,
@@ -423,20 +424,20 @@ mod tests {
     use super::*;
     use crate::{
         render::{
-            recipes::{merrill::technical, Recipe, RecipeInput},
+            recipes::{merrill::technical, RecipeInput, RequestedOutputs},
             Engine, MerrillBandingMethod, Scale,
         },
         source::Source,
     };
 
-    fn inspection_fixture() -> (Engine, Source, Settings) {
+    fn inspection_fixture() -> (Engine, Source, RenderRequest) {
         let source = Source::open(crate::test_originals().join("sunlit-red-flower.x3f")).unwrap();
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
-        settings.merrill_banding.enabled = true;
-        settings.merrill_banding.method = MerrillBandingMethod::Directional;
-        settings.merrill_noise_method = MerrillNoiseMethod::MultiscaleRowsAndColumns;
-        settings.highlight_mode = HighlightMode::ColorField;
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.merrill_banding.enabled = true;
+        settings.recipe.merrill_banding.method = MerrillBandingMethod::Directional;
+        settings.recipe.merrill_noise_method = MerrillNoiseMethod::MultiscaleRowsAndColumns;
+        settings.recipe.highlight_mode = HighlightMode::ColorField;
         (Engine::test_executor(), source, settings)
     }
 
@@ -452,7 +453,7 @@ mod tests {
     fn build_layers(
         engine: &Engine,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
     ) -> Result<Graph> {
         let technical::Prepared::Requested(recipe) = technical::build(
@@ -487,9 +488,9 @@ mod tests {
                 ),
                 (HighlightMode::Classic, 0., Some(3.), "highlight threshold"),
             ] {
-                settings.highlight_mode = mode;
-                settings.color_field.selectivity = selectivity;
-                settings.highlight_threshold_ev = threshold;
+                settings.recipe.highlight_mode = mode;
+                settings.recipe.color_field.selectivity = selectivity;
+                settings.recipe.highlight_threshold_ev = threshold;
                 let build = |names: &[&str]| build_layers(&engine, &source, &settings, names);
                 for name in ["row-guard.layers", "multiscale.layers", "repair.layers"] {
                     build(&[name]).unwrap_or_else(|e| panic!("{scale:?} {mode:?} {name}: {e}"));
@@ -512,13 +513,13 @@ mod tests {
     fn prepare_inspection(
         engine: &Engine,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
     ) -> Result<Graph> {
         let (recipe, _) = engine.prepare_recipe(
             RecipeInput::Original(source),
             settings,
-            Recipe::Photographic(names),
+            RequestedOutputs::Photographic(names),
             &mut Profile::default(),
             &mut Execution::default(),
         )?;
@@ -575,7 +576,7 @@ mod tests {
             .remove("WhiteBalanceGains")
             .unwrap();
         engine.set_noise_calibration(Some(Arc::new(calibration)));
-        settings.despeckle = true;
+        settings.recipe.despeckle = true;
         prepare_inspection(&engine, &source, &settings, &["sensor.calibrated-defects"]).unwrap();
         assert_rejected(
             prepare_inspection(&engine, &source, &settings, &["shield-noise.layers"]),
@@ -593,7 +594,7 @@ mod tests {
         main.dimensions[1] = 0;
         main.values.clear();
         for repair in [Some(crate::render::RepairThreshold::Camera), None] {
-            settings.repair = repair;
+            settings.recipe.repair = repair;
             let graph =
                 prepare_inspection(&engine, &source, &settings, &["highlight.layers"]).unwrap();
             let field = graph
@@ -645,8 +646,8 @@ mod tests {
             .matrices
             .remove("ColorNoiseModel")
             .unwrap();
-        settings.repair = None;
-        settings.merrill_banding.enabled = false;
+        settings.recipe.repair = None;
+        settings.recipe.merrill_banding.enabled = false;
         for scale in [Scale::NATIVE, Scale::new(4).unwrap()] {
             settings.parameters.working_scale = scale;
             let build = |name| prepare_inspection(&engine, &source, &settings, &[name]);
@@ -672,9 +673,9 @@ mod tests {
             (false, Reference, true, true),
             (false, Reference, false, false),
         ] {
-            settings.merrill_banding.enabled = rows;
-            settings.merrill_noise_method = method;
-            settings.highlight_restoration = recovery;
+            settings.recipe.merrill_banding.enabled = rows;
+            settings.recipe.merrill_noise_method = method;
+            settings.recipe.highlight_restoration = recovery;
             let graph =
                 prepare_inspection(&engine, &source, &settings, &["preview.layers"]).unwrap();
             assert!(!graph.nodes.iter().any(|n| matches!(
@@ -691,11 +692,11 @@ mod tests {
 
     #[test]
     fn row_correction_stays_selected_at_every_working_scale() {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.row_correction = true;
-        settings.merrill_banding.enabled = true;
-        settings.merrill_banding.method = MerrillBandingMethod::Reference;
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.row_correction = true;
+        settings.recipe.merrill_banding.enabled = true;
+        settings.recipe.merrill_banding.method = MerrillBandingMethod::Reference;
+        settings.recipe.reconstruction = Some(Default::default());
         for quality in [
             Scale::NATIVE,
             Scale::new(2).unwrap(),

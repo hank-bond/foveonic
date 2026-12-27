@@ -3,12 +3,12 @@
 use super::common;
 use crate::preferences::EditingSection;
 use eframe::egui;
-use foveonic::render::{PhotographicMethod, Settings};
+use foveonic::render::{PhotographicMethod, Recipe};
 
 /// Reference saturation's amount, which multiplies chroma.
 pub(crate) const REFERENCE_SATURATION_RANGE: std::ops::RangeInclusive<f32> = 0. ..=2.;
 
-pub(super) fn show(ui: &mut egui::Ui, settings: &Settings) -> bool {
+pub(super) fn show(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     let mut changed = common::section_switch(
         ui,
         EditingSection::Saturation,

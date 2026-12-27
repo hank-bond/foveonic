@@ -42,7 +42,7 @@ fn quattro_layer_popup_opens_without_requiring_hover_help() {
         ..Default::default()
     });
     let context = egui::Context::default();
-    let settings = Settings::default();
+    let settings = Recipe::default();
     let mut output = "sensor.rgb".to_owned();
     let mut channel = 0;
     let mut draw = |events| {
@@ -116,7 +116,7 @@ fn inspect_width_follows_available_labels_and_preserves_long_selected_components
                 ctx.global_style_mut(|style| {
                     style.override_font_id = Some(egui::FontId::proportional(em))
                 });
-                let mut settings = Settings::new("Sunlight", "Standard");
+                let mut settings = Recipe::new("Sunlight", "Standard");
                 settings.rendering = rendering;
                 let mut output = name.to_owned();
                 let mut channel = component;
@@ -127,7 +127,7 @@ fn inspect_width_follows_available_labels_and_preserves_long_selected_components
                             expected = menu_width(
                                 ui,
                                 &inspection::image_outputs(
-                                    &settings,
+                                    &settings.clone().into_request(),
                                     ProcessingFamily::Merrill,
                                     None,
                                 ),
@@ -186,7 +186,7 @@ fn scrolling_inspect_popup_keeps_disclosure_arrows_clear_of_long_labels() {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
         ctx.global_style_mut(|style| style.override_font_id = Some(egui::FontId::proportional(em)));
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         settings.sharpen_amount = Some(1.);
         let mut output = "final".to_owned();
@@ -282,7 +282,7 @@ fn popup_disclosure_stays_open_but_component_scalar_and_outside_clicks_close() {
             .unwrap_or_else(|| panic!("missing visible text: {label}"))
     }
     let ctx = egui::Context::default();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = Recipe::new("Sunlight", "Standard");
     let mut output = "final".to_owned();
     let mut channel = -1;
     let draw = |output: &mut String, channel: &mut i32, events: Vec<egui::Event>| {
@@ -470,7 +470,7 @@ fn disclosure_opens_and_closes_from_both_edges_of_the_row() {
 #[test]
 fn comparison_buttons_reuse_pairs_restore_the_side_and_support_rgb() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.saturation = 1.2;
     let metadata = merrill_metadata();
     let mut comparison = Comparison::default();
@@ -634,7 +634,7 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
         .into(),
         ..Default::default()
     });
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     let mut output = "noise.layers".into();
     let mut channel = 1;
@@ -680,8 +680,12 @@ fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_compo
         processing_version: Some([3, 1, 2, 0]),
         ..Default::default()
     });
-    let settings = Settings::new("Sunlight", "Standard");
-    let outputs = inspection::image_outputs(&settings, metadata.record.family, Some(&metadata));
+    let settings = Recipe::new("Sunlight", "Standard");
+    let outputs = inspection::image_outputs(
+        &settings.clone().into_request(),
+        metadata.record.family,
+        Some(&metadata),
+    );
     assert!(!outputs.iter().any(|o| o.name == "final"));
     for image in &outputs {
         assert!(help::inspection(image.name).is_some(), "{}", image.name);
@@ -728,7 +732,7 @@ fn quattro_unavailable_final_preserves_selection_and_plane_views_use_their_compo
 
 #[test]
 fn early_quattro_hint_keeps_final_unavailable_without_merrill_menu_choices() {
-    let settings = Settings::new("", "");
+    let settings = Recipe::new("", "");
     let mut output = "final".to_owned();
     let mut channel = -1;
     let ctx = egui::Context::default();
@@ -830,7 +834,7 @@ fn merrill_metadata() -> Metadata {
 
 #[test]
 fn a_photo_without_a_known_family_offers_nothing_and_keeps_the_selection_and_comparison() {
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = Recipe::new("Sunlight", "Standard");
     let mut output = "repair.layers".to_owned();
     let mut channel = 1;
     normalize(&settings, &mut output, &mut channel, None, None);

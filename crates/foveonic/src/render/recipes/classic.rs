@@ -23,7 +23,7 @@ use crate::{
     nodes::finish::signed_response,
     profile::Profile,
     recipe::Key,
-    render::{Engine, Keep, Settings, WhiteBalanceStats},
+    render::{Engine, Keep, RenderRequest, WhiteBalanceStats},
     source::{Metadata, Result, Source},
 };
 use std::sync::Arc;
@@ -48,7 +48,7 @@ impl FamilyRecipe for Classic {
         &self,
         engine: &Engine,
         source: RecipeInput<'_>,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         profile: &mut Profile,
         execution: &mut Execution<'_>,
@@ -68,7 +68,7 @@ impl FamilyRecipe for Classic {
         &self,
         engine: &Engine,
         source: &Source,
-        technical: &Settings,
+        technical: &RenderRequest,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
@@ -86,13 +86,13 @@ impl FamilyRecipe for Classic {
     fn dng_appearance(
         &self,
         metadata: &crate::source::Metadata,
-        settings: &Settings,
+        settings: &RenderRequest,
         statistics: crate::render::WhiteBalanceStats,
     ) -> Result<crate::dng::appearance::Prepared> {
         let mut prepared = crate::dng::appearance::Prepared::signed(
             prepare::prepare_dng_appearance(metadata, settings, statistics)?,
         )?;
-        prepared.baked_color_mode = settings.is_monochrome();
+        prepared.baked_color_mode = settings.recipe.is_monochrome();
         Ok(prepared)
     }
 
@@ -105,7 +105,7 @@ impl FamilyRecipe for Classic {
 
     fn default_sharpen_amount(
         &self,
-        _settings: &Settings,
+        _settings: &crate::render::Recipe,
         _metadata: &crate::source::Metadata,
     ) -> Result<f32> {
         Ok(1.)
@@ -115,16 +115,16 @@ impl FamilyRecipe for Classic {
         &self,
         engine: &Engine,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         profile: &mut Profile,
     ) -> Result<crate::render::WhiteBalanceStats> {
-        if settings.is_monochrome() {
+        if settings.recipe.is_monochrome() {
             return Ok(Default::default());
         }
         white_balance::estimate(
             engine,
             RecipeInput::Original(source),
-            &settings.white_balance,
+            &settings.recipe.white_balance,
             profile,
         )
     }
@@ -142,7 +142,7 @@ fn calibration_key(white_balance: &str, statistics: WhiteBalanceStats) -> Key {
 fn compose(
     engine: &Engine,
     source: RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     names: &[&str],
     profile: &mut Profile,
     execution: &mut Execution<'_>,
@@ -179,7 +179,7 @@ fn compose(
     finish!();
     prepare::validate_request(metadata, settings)?;
     if dng {
-        prepare::validate_color_mode(metadata, &settings.color_mode)?;
+        prepare::validate_color_mode(metadata, &settings.recipe.color_mode)?;
     }
     let route = route::Route::new(metadata, settings);
     let white_balance = route.white_balance(settings);
@@ -255,11 +255,11 @@ fn compose(
     let color_extent = prepared.color.extent.map(|v| v as u32);
     let mut dehaze_matrix = None;
     let codes = if let Some(controls) = range_controls {
-        if super::linear_edits::needs_dehaze(settings, names) && !settings.is_monochrome() {
+        if super::linear_edits::needs_dehaze(settings, names) && !settings.recipe.is_monochrome() {
             dehaze_matrix = Some(range::color_matrix(
                 metadata,
                 &prepared.color,
-                Some(&settings.color_mode),
+                Some(&settings.recipe.color_mode),
             )?);
         }
         let reconstruction =
@@ -290,10 +290,10 @@ fn compose(
             if route.defer_color_mode(dng) {
                 prepare::prepare_unselected_color(metadata, &prepared.color)
             } else {
-                prepare::prepare_color(metadata, &prepared.color, &settings.color_mode)
+                prepare::prepare_color(metadata, &prepared.color, &settings.recipe.color_mode)
             }
         })?;
-        if super::linear_edits::needs_dehaze(settings, names) && !settings.is_monochrome() {
+        if super::linear_edits::needs_dehaze(settings, names) && !settings.recipe.is_monochrome() {
             let p = &color.transform.params;
             dehaze_matrix = Some(std::array::from_fn(|i| {
                 f64::from(p.matrix[i / 3][i % 3]) / f64::from(1u32 << p.source[3])
@@ -371,7 +371,7 @@ fn compose(
     let detail = connected.id(&connected.ports.detail)?;
     final_id = rgb.index();
     finish!();
-    let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;
+    let detail_amount = f64::from(settings.recipe.effective_sharpen_amount(metadata)?) - 1.;
     let connect_detail = |graph: &mut Graph| -> Result<usize> {
         let linear = signed_response::prepare_linear_detail(detail_amount)?;
         let connected =
@@ -467,7 +467,7 @@ fn compose(
 struct SignedResponse<'a> {
     engine: &'a Engine,
     metadata: &'a Arc<Metadata>,
-    settings: &'a Settings,
+    settings: &'a RenderRequest,
     /// Prepared with the camera's color stage when Dehaze needs it.
     matrix: Option<[f64; 9]>,
 }

@@ -5,11 +5,11 @@ use crate::help;
 use crate::multi_edit_controls::field;
 use crate::preferences::EditingSection;
 use eframe::egui;
-use foveonic::{render::Settings, source::Metadata};
+use foveonic::{render::Recipe, source::Metadata};
 
 pub(super) fn show(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
     summary: &foveonic::source::MetadataSummary,
@@ -55,7 +55,7 @@ pub(super) fn show(
 
 fn corrections(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     family: &dyn foveonic::render::Family,
 ) -> bool {
     let mut changed = common::section_switch(

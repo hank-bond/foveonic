@@ -7,7 +7,7 @@ use super::common::{self, adjustment_row, automatic_adjustment};
 use crate::{help, multi_edit_controls::field, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
-    render::{ColorFieldApproach, HighlightMode, Settings},
+    render::{ColorFieldApproach, HighlightMode, Recipe},
     source::Metadata,
 };
 
@@ -26,7 +26,7 @@ pub(super) const HIGHLIGHT_METHODS: [((HighlightMode, ColorFieldApproach), &str)
     ),
 ];
 
-pub(super) fn highlight_choice(settings: &Settings) -> (HighlightMode, ColorFieldApproach) {
+pub(super) fn highlight_choice(settings: &Recipe) -> (HighlightMode, ColorFieldApproach) {
     (
         settings.highlight_mode,
         if settings.highlight_mode == HighlightMode::Classic {
@@ -118,7 +118,7 @@ fn detail(
 
 pub(super) fn show(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
     summary: &foveonic::source::MetadataSummary,
@@ -129,20 +129,16 @@ pub(super) fn show(
     let rotation = summary.extent.orientation;
     let mono = settings.is_monochrome();
     let mut changed = common::rendering_controls(ui, settings, metadata, !mono);
-    let available = if mono {
-        EditingSection::ALL.as_slice()
-    } else {
-        &[
-            EditingSection::WhiteBalance,
-            EditingSection::Tone,
-            EditingSection::Saturation,
-            EditingSection::ColorEditor,
-            EditingSection::Noise,
-            EditingSection::Detail,
-            EditingSection::Sharpening,
-            EditingSection::Corrections,
-        ]
-    };
+    let available = &[
+        EditingSection::WhiteBalance,
+        EditingSection::Tone,
+        EditingSection::Saturation,
+        EditingSection::ColorEditor,
+        EditingSection::Noise,
+        EditingSection::Detail,
+        EditingSection::Sharpening,
+        EditingSection::Corrections,
+    ];
     changed |= super::sections::show(ui, order, available, menus, |ui, section| match section {
         EditingSection::WhiteBalance => common::white_balance(
             ui,
@@ -150,10 +146,7 @@ pub(super) fn show(
             metadata,
             family.white_balance_active(settings),
         ),
-        EditingSection::Mix => {
-            let mut mix = settings.monochrome.mix;
-            crate::mixer::show(ui, &mut mix)
-        }
+        EditingSection::Mix => false,
         EditingSection::Tone => common::tone(ui, settings, family),
         EditingSection::Saturation => super::saturation::show(ui, settings),
         EditingSection::ColorEditor => super::color_editor::show(ui, settings, &mut *range_preview),
@@ -188,7 +181,7 @@ pub(super) fn show(
     changed
 }
 
-fn corrections(ui: &mut egui::Ui, settings: &Settings) -> bool {
+fn corrections(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     let mut changed = common::section_switch(
         ui,
         EditingSection::Corrections,
@@ -301,7 +294,7 @@ mod mixed_tests {
         for color_field in [false, true] {
             let ctx = egui::Context::default();
             crate::widgets::install_style(&ctx);
-            let mut a = Settings::new("Sunlight", "Standard");
+            let mut a = Recipe::new("Sunlight", "Standard");
             if color_field {
                 a.highlight_mode = HighlightMode::ColorField;
             }

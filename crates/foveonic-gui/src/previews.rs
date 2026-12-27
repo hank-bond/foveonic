@@ -5,7 +5,8 @@ use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::diagnostics as trace;
 use foveonic::platform::sync::{mpsc, Condvar, Mutex};
 use foveonic::{
-    disk_cache::Cache, image::ImageTexture, preview::Preview, render::Settings, source::Metadata,
+    disk_cache::Cache, image::ImageTexture, preview::Preview, render::RenderRequest,
+    source::Metadata,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ struct Job {
     revision: u64,
     source: Arc<ImageTexture>,
     metadata: Arc<Metadata>,
-    settings: Settings,
+    settings: RenderRequest,
     native_extent: [u32; 2],
 }
 
@@ -145,7 +146,7 @@ impl Previews {
                 let stopping = || worker.0.lock().unwrap().stop;
                 let result = cache
                     .background_unless(&stopping, || {
-                        if !cache.permits_preview_storage(&job.settings) {
+                        if !cache.permits_preview_storage(&job.settings.recipe) {
                             return None;
                         }
                         // A newer frame can replace this job while it waits for foreground work.
@@ -186,7 +187,7 @@ impl Previews {
                             trace::scope(trace::Category::Cache, "preview.persist_request");
                         let persisted = cache.save_preview(
                             &job.path,
-                            &job.settings,
+                            &job.settings.recipe,
                             &job.metadata,
                             Preview {
                                 native_extent: job.native_extent,
@@ -314,7 +315,10 @@ impl Previews {
     /// photographic thumbnails, even when they are displayed in the navigator.
     pub fn update(&mut self, frame: Option<&RenderResult>, busy: bool, context: &egui::Context) {
         let Some(frame) = frame.filter(|f| {
-            f.is_photographic() && self.cache.permits_preview_storage(&f.artifact.settings)
+            f.is_photographic()
+                && self
+                    .cache
+                    .permits_preview_storage(&f.artifact.settings.recipe)
         }) else {
             if self.wanted.is_some() {
                 self.resource_revision = self.resource_revision.wrapping_add(1);

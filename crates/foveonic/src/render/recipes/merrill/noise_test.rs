@@ -6,7 +6,7 @@ use crate::{
     image::RenderedImage,
     interactive::Execution,
     profile::Profile,
-    render::{Engine, MerrillNoiseMethod, NativePhoto, Rendering, Scale, Settings},
+    render::{Engine, MerrillNoiseMethod, NativePhoto, RenderRequest, Rendering, Scale},
     source::Source,
 };
 use std::sync::Arc;
@@ -21,24 +21,27 @@ fn fixture() -> Arc<Source> {
     Arc::new(Source::open(directory.join("blue-parking-sign.x3f")).unwrap())
 }
 
-fn settings() -> Settings {
-    Settings {
-        reconstruction: Some(crate::noise::Controls {
-            chroma: 3,
-            ..Default::default()
-        }),
-        ..Settings::new("Sunlight", "Standard")
+fn settings() -> RenderRequest {
+    RenderRequest {
+        recipe: crate::render::Recipe {
+            reconstruction: Some(crate::noise::Controls {
+                chroma: 3,
+                ..Default::default()
+            }),
+            ..crate::render::Recipe::new("Sunlight", "Standard")
+        },
+        ..Default::default()
     }
 }
 
-fn cached(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> RenderedImage {
+fn cached(engine: &Engine, session: &mut NativePhoto, settings: &RenderRequest) -> RenderedImage {
     cached_with_profile(engine, session, settings, &mut Profile::default())
 }
 
 fn cached_with_profile(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> RenderedImage {
     let mut artifacts = engine
@@ -49,7 +52,7 @@ fn cached_with_profile(
     *image
 }
 
-fn pixels(engine: &Engine, source: &Source, settings: &Settings) -> Vec<u8> {
+fn pixels(engine: &Engine, source: &Source, settings: &RenderRequest) -> Vec<u8> {
     let image = engine
         .render(source, settings, &mut Profile::default())
         .unwrap();
@@ -98,7 +101,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
         METHODS[0],
         MerrillNoiseMethod::Reference,
     ] {
-        settings.merrill_noise_method = method;
+        settings.recipe.merrill_noise_method = method;
         let image = cached(&engine, &mut session, &settings);
         assert_same(
             &format!("{method:?} cached/fresh"),
@@ -112,35 +115,40 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
         &retained_pixels,
     );
 
-    let controls = settings.reconstruction.as_mut().unwrap();
+    let controls = settings.recipe.reconstruction.as_mut().unwrap();
     controls.noise_enabled = false;
     controls.texture.fine = 1.2;
     let reference = pixels(&engine, &source, &settings);
     for method in METHODS {
-        settings.merrill_noise_method = method;
+        settings.recipe.merrill_noise_method = method;
         let image = cached(&engine, &mut session, &settings);
         assert_same(
             "Noise off retains independent Detail",
             &engine.readback_image(&image).unwrap(),
             &reference,
         );
-        assert_eq!(settings.merrill_noise_method, method);
+        assert_eq!(settings.recipe.merrill_noise_method, method);
     }
-    settings.rendering = Rendering::Monochrome;
-    settings.reconstruction.as_mut().unwrap().noise_enabled = true;
-    settings.merrill_noise_method = MerrillNoiseMethod::Reference;
+    settings.recipe.rendering = Rendering::Monochrome;
+    settings
+        .recipe
+        .reconstruction
+        .as_mut()
+        .unwrap()
+        .noise_enabled = true;
+    settings.recipe.merrill_noise_method = MerrillNoiseMethod::Reference;
     let reference = pixels(&engine, &source, &settings);
     for method in METHODS {
-        settings.merrill_noise_method = method;
+        settings.recipe.merrill_noise_method = method;
         let image = cached(&engine, &mut session, &settings);
         assert_same(
             "monochrome native method cached/fresh",
             &engine.readback_image(&image).unwrap(),
             &pixels(&engine, &source, &settings),
         );
-        assert_eq!(settings.merrill_noise_method, method);
+        assert_eq!(settings.recipe.merrill_noise_method, method);
     }
-    settings.merrill_noise_method = MerrillNoiseMethod::Reference;
+    settings.recipe.merrill_noise_method = MerrillNoiseMethod::Reference;
     assert_same(
         "monochrome Reference restored",
         &pixels(&engine, &source, &settings),
@@ -149,7 +157,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
     settings.parameters.processing_sections.noise = false;
     let bypass = pixels(&engine, &source, &settings);
     for method in METHODS {
-        settings.merrill_noise_method = method;
+        settings.recipe.merrill_noise_method = method;
         assert_same(
             "monochrome Noise section bypass",
             &pixels(&engine, &source, &settings),
@@ -166,16 +174,17 @@ fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
     let source = fixture();
     let engine = Engine::test_executor();
     let mut settings = settings();
-    settings.rendering = Rendering::Monochrome;
+    settings.recipe.rendering = Rendering::Monochrome;
     for method in [MerrillNoiseMethod::Reference, METHODS[0], METHODS[1]] {
-        settings.merrill_noise_method = method;
+        settings.recipe.merrill_noise_method = method;
         for banding in [
             None,
             Some(MerrillBandingMethod::Reference),
             Some(MerrillBandingMethod::Directional),
         ] {
-            settings.merrill_banding.enabled = banding.is_some();
-            settings.merrill_banding.method = banding.unwrap_or(MerrillBandingMethod::Reference);
+            settings.recipe.merrill_banding.enabled = banding.is_some();
+            settings.recipe.merrill_banding.method =
+                banding.unwrap_or(MerrillBandingMethod::Reference);
             let photo = photographic(&engine, &source, &settings);
             let dng = super::dng_base::build(
                 &engine,
@@ -293,9 +302,9 @@ fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
             }
 
             let mut lower = settings.clone();
-            lower.monochrome.banding = 0;
+            lower.recipe.monochrome.banding = 0;
             let mut upper = settings.clone();
-            upper.monochrome.banding = 4;
+            upper.recipe.monochrome.banding = 4;
             let lower = photographic(&engine, &source, &lower);
             let upper = photographic(&engine, &source, &upper);
             let guide = |recipe: &BuiltRecipe| {
@@ -346,7 +355,7 @@ fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
     }
 }
 
-fn photographic(engine: &Engine, source: &Source, settings: &Settings) -> BuiltRecipe {
+fn photographic(engine: &Engine, source: &Source, settings: &RenderRequest) -> BuiltRecipe {
     super::photographic::build(
         engine,
         super::super::RecipeInput::Original(source),
@@ -385,7 +394,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
     let engine = Engine::test_executor();
     let mut settings = settings();
     for method in METHODS {
-        settings.merrill_noise_method = method;
+        settings.recipe.merrill_noise_method = method;
         settings.parameters.working_scale = Scale::NATIVE;
         let full = photographic(&engine, &source, &settings);
         let shield = position(&full, |op| matches!(op, Operation::ShieldNoise(_)));
@@ -432,7 +441,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
             for divisor in [2, 4, 8, 64] {
                 let mut reduced = settings.clone();
                 reduced.parameters.working_scale = Scale::new(divisor).unwrap();
-                reduced.rendering = rendering;
+                reduced.recipe.rendering = rendering;
                 let recipe = photographic(&engine, &source, &reduced);
                 let filter = position(&recipe, |op| matches!(op, Operation::Multiscale(_)));
                 let reduction = position(&recipe, |op| matches!(op, Operation::ReduceLayers(_)));
@@ -455,9 +464,9 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
     let source = fixture();
     let engine = Engine::test_executor();
     let mut settings = settings();
-    settings.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
-    settings.merrill_banding.enabled = true;
-    settings.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
+    settings.recipe.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
+    settings.recipe.merrill_banding.enabled = true;
+    settings.recipe.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
     let full = photographic(&engine, &source, &settings);
     let shield = position(&full, |op| matches!(op, Operation::ShieldNoise(_)));
     let guard = position(&full, |op| matches!(op, Operation::RowGuard(_)));
@@ -487,7 +496,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
         );
     }
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        settings.rendering = rendering;
+        settings.recipe.rendering = rendering;
         for divisor in [2, 4, 8, 64] {
             settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let reduced = photographic(&engine, &source, &settings);
@@ -524,7 +533,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             }
         }
     }
-    settings.rendering = Rendering::Color;
+    settings.recipe.rendering = Rendering::Color;
     settings.parameters.working_scale = Scale::NATIVE;
     settings.parameters.output_size = Some([240, 160]);
     let mut session = NativePhoto::new(source.clone());
@@ -532,9 +541,9 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
     let retained_bytes = engine.readback_image(&retained).unwrap();
     for (axis, strength, size) in [(0, 1., 63), (1, 0.5, 79), (0, 0., 63)] {
         let bands = if axis == 0 {
-            &mut settings.merrill_banding.rows.bands
+            &mut settings.recipe.merrill_banding.rows.bands
         } else {
-            &mut settings.merrill_banding.columns.bands
+            &mut settings.recipe.merrill_banding.columns.bands
         };
         bands[1].strength = strength;
         bands[1].size = size;
@@ -552,9 +561,9 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             &retained_bytes,
         );
     }
-    settings.merrill_banding.rows.bands[1].strength = 0.8;
+    settings.recipe.merrill_banding.rows.bands[1].strength = 0.8;
     cached(&engine, &mut session, &settings);
-    settings.merrill_banding.rows.bands[1].strength = 0.7;
+    settings.recipe.merrill_banding.rows.bands[1].strength = 0.7;
     let mut profile = Profile::new(crate::profile::Mode::Wall);
     engine
         .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
@@ -578,9 +587,9 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
 
     // Once a strength edit establishes its frontier, further nonzero changes
     // must reuse measured offsets rather than rerun either bilateral filter.
-    settings.merrill_banding.rows.bands[0].strength = 0.8;
+    settings.recipe.merrill_banding.rows.bands[0].strength = 0.8;
     cached(&engine, &mut session, &settings);
-    settings.merrill_banding.rows.bands[0].strength = 0.7;
+    settings.recipe.merrill_banding.rows.bands[0].strength = 0.7;
     let mut profile = Profile::new(crate::profile::Mode::Wall);
     let edited = engine
         .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
@@ -604,7 +613,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
         &pixels(&engine, &source, &settings),
     );
 
-    settings.merrill_banding.rows.bands[0].size = 25;
+    settings.recipe.merrill_banding.rows.bands[0].size = 25;
     let mut profile = Profile::new(crate::profile::Mode::Wall);
     let edited = engine
         .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
@@ -626,7 +635,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
         &engine.readback_image(edited).unwrap(),
         &pixels(&engine, &source, &settings),
     );
-    settings.merrill_noise_method = MerrillNoiseMethod::Reference;
+    settings.recipe.merrill_noise_method = MerrillNoiseMethod::Reference;
     let banding_only = photographic(&engine, &source, &settings);
     let _ = position(&banding_only, final_directional_banding);
     let _ = position(&banding_only, |op| matches!(op, Operation::RowGuard(_)));
@@ -635,9 +644,9 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
         .nodes
         .iter()
         .all(|node| !matches!(node.operation, Operation::Multiscale(_))));
-    settings.merrill_banding.enabled = false;
+    settings.recipe.merrill_banding.enabled = false;
     let reference = pixels(&engine, &source, &settings);
-    settings.merrill_banding.rows.bands[1].strength = 2.;
+    settings.recipe.merrill_banding.rows.bands[1].strength = 2.;
     assert_same(
         "reference ignores inactive band controls",
         &reference,
@@ -657,16 +666,16 @@ fn multiscale_regional_views_match_whole_frame() {
         .map(|method| (method, false))
         .chain([(MerrillNoiseMethod::MultiscaleRows, true)])
     {
-        settings.merrill_noise_method = method;
-        settings.merrill_banding.enabled = true;
-        settings.merrill_banding.method = if banding {
+        settings.recipe.merrill_noise_method = method;
+        settings.recipe.merrill_banding.enabled = true;
+        settings.recipe.merrill_banding.method = if banding {
             crate::render::MerrillBandingMethod::Directional
         } else {
             crate::render::MerrillBandingMethod::Reference
         };
-        settings.merrill_banding.columns.bands[1].strength = if banding { 1. } else { 0. };
-        settings.merrill_banding.rows.bands[1].strength = if banding { 1. } else { 0. };
-        settings.neutralize_shadows.strength = if banding { 0.8 } else { 0. };
+        settings.recipe.merrill_banding.columns.bands[1].strength = if banding { 1. } else { 0. };
+        settings.recipe.merrill_banding.rows.bands[1].strength = if banding { 1. } else { 0. };
+        settings.recipe.neutralize_shadows.strength = if banding { 0.8 } else { 0. };
         settings.parameters.preview_region = None;
         let full = engine
             .render_samples(&source, &settings, &mut Profile::default())
@@ -711,14 +720,14 @@ fn monochrome_regional_views_match_whole_frame() {
         let source = Arc::new(source);
         for (noise, texture) in [(0, false), (2, true)] {
             let mut settings = settings();
-            settings.rendering = Rendering::Monochrome;
-            settings.monochrome.noise = noise;
-            settings.monochrome.mix = [0.2, 0.3, 0.5];
+            settings.recipe.rendering = Rendering::Monochrome;
+            settings.recipe.monochrome.noise = noise;
+            settings.recipe.monochrome.mix = [0.2, 0.3, 0.5];
             if texture {
-                settings.monochrome.texture.fine = 1.5;
-                settings.monochrome.texture.coarse = 0.5;
-                settings.monochrome.texture.fine_size = 2.;
-                settings.monochrome.texture.coarse_size = 2.;
+                settings.recipe.monochrome.texture.fine = 1.5;
+                settings.recipe.monochrome.texture.coarse = 0.5;
+                settings.recipe.monochrome.texture.fine_size = 2.;
+                settings.recipe.monochrome.texture.coarse_size = 2.;
             }
             let full = engine
                 .render(&source, &settings, &mut Profile::default())
@@ -797,7 +806,7 @@ fn speckle_method_threshold_and_size_cached_results_match_fresh() {
         (crate::render::MerrillSpeckleMethod::Compact, 0.4, 7),
         (crate::render::MerrillSpeckleMethod::Reference, 1., 3),
     ] {
-        selected.merrill_speckles = crate::render::MerrillSpeckleControls {
+        selected.recipe.merrill_speckles = crate::render::MerrillSpeckleControls {
             method,
             threshold,
             size,
@@ -825,7 +834,7 @@ fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
     let mut session = NativePhoto::new(source.clone());
     let mut selected = settings();
     let baseline = pixels(&engine, &source, &selected);
-    selected.neutralize_shadows.strength = 0.8;
+    selected.recipe.neutralize_shadows.strength = 0.8;
     let photo = photographic(&engine, &source, &selected);
     let dng = super::dng_base::build(
         &engine,
@@ -843,7 +852,7 @@ fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
     );
 
     for strength in [0.8, 0.4, 0.] {
-        selected.neutralize_shadows.strength = strength;
+        selected.recipe.neutralize_shadows.strength = strength;
         let image = cached(&engine, &mut session, &selected);
         assert_same(
             "shadow cached/fresh",
@@ -851,12 +860,12 @@ fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
             &pixels(&engine, &source, &selected),
         );
     }
-    selected.neutralize_shadows.strength = 0.8;
+    selected.recipe.neutralize_shadows.strength = 0.8;
     cached(&engine, &mut session, &selected);
     // The first tolerance edit keeps the prepared color it restarts from.
-    selected.neutralize_shadows.color_tolerance = 0.4;
+    selected.recipe.neutralize_shadows.color_tolerance = 0.4;
     cached(&engine, &mut session, &selected);
-    selected.neutralize_shadows.color_tolerance = 0.6;
+    selected.recipe.neutralize_shadows.color_tolerance = 0.6;
     let mut profile = Profile::new(crate::profile::Mode::Wall);
     engine
         .render_native_photo(&mut session, &selected, &["final"], || false, &mut profile)
@@ -870,15 +879,15 @@ fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
         .host
         .iter()
         .any(|t| t.stage == "prepare regional shadow color"));
-    selected.neutralize_shadows.strength = 0.;
+    selected.recipe.neutralize_shadows.strength = 0.;
     assert_same(
         "shadow zero bypass",
         &pixels(&engine, &source, &selected),
         &baseline,
     );
-    selected.rendering = Rendering::Monochrome;
+    selected.recipe.rendering = Rendering::Monochrome;
     let mono = pixels(&engine, &source, &selected);
-    selected.neutralize_shadows.strength = 1.;
+    selected.recipe.neutralize_shadows.strength = 1.;
     assert_same(
         "monochrome ignores shadow chroma",
         &pixels(&engine, &source, &selected),

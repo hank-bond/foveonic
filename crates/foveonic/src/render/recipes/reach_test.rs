@@ -336,31 +336,31 @@ fn every_operation_reads_only_within_its_support_regions() {
     let root = crate::test_originals();
     let engine = Engine::test_executor();
     let plain = || {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.sharpen_amount = Some(0.75);
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.sharpen_amount = Some(0.75);
         settings
     };
     let mut edited = plain();
-    edited.reconstruction = Some(Default::default());
-    edited.tone_enabled = true;
-    edited.photographic.tone_method = PhotographicMethod::Universal;
-    edited.photographic.base_response = BaseResponse::Natural;
-    edited.photographic.local_contrast = 0.4;
-    edited.color_editor_enabled = true;
-    edited.photographic.color_editor.bands[0].lightness = 0.5;
-    edited.neutralize_shadows.strength = 0.8;
-    edited.tonal_ranges.whites = -1.;
-    edited.dehaze.amount = 35.;
+    edited.recipe.reconstruction = Some(Default::default());
+    edited.recipe.tone_enabled = true;
+    edited.recipe.photographic.tone_method = PhotographicMethod::Universal;
+    edited.recipe.photographic.base_response = BaseResponse::Natural;
+    edited.recipe.photographic.local_contrast = 0.4;
+    edited.recipe.color_editor_enabled = true;
+    edited.recipe.photographic.color_editor.bands[0].lightness = 0.5;
+    edited.recipe.neutralize_shadows.strength = 0.8;
+    edited.recipe.tonal_ranges.whites = -1.;
+    edited.recipe.dehaze.amount = 35.;
     let mut universal = plain();
-    universal.sharpening_enabled = true;
-    universal.photographic.sharpening.method = PhotographicMethod::Universal;
-    universal.photographic.sharpening.amount = 1.;
+    universal.recipe.sharpening_enabled = true;
+    universal.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
+    universal.recipe.photographic.sharpening.amount = 1.;
     let mut multiscale = plain();
-    multiscale.reconstruction = Some(Default::default());
-    multiscale.merrill_noise_method = crate::render::MerrillNoiseMethod::MultiscaleRows;
+    multiscale.recipe.reconstruction = Some(Default::default());
+    multiscale.recipe.merrill_noise_method = crate::render::MerrillNoiseMethod::MultiscaleRows;
     let mut monochrome = plain();
-    monochrome.rendering = Rendering::Monochrome;
-    monochrome.monochrome.texture.fine = 1.5;
+    monochrome.recipe.rendering = Rendering::Monochrome;
+    monochrome.recipe.monochrome.texture.fine = 1.5;
     let mut checked: Vec<(&'static str, crate::recipe::Key)> = Vec::new();
     let (mut passed, mut failed, mut skipped, mut unread, mut unbuilt) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -378,11 +378,11 @@ fn every_operation_reads_only_within_its_support_regions() {
             let mut settings = settings.clone();
             crate::render::family_of(&source.metadata)
                 .unwrap()
-                .normalize(&mut settings);
+                .normalize(&mut settings.recipe);
             let prepared = engine.prepare_recipe(
                 RecipeInput::Original(&source),
                 &settings,
-                Recipe::Photographic(&["final"]),
+                RequestedOutputs::Photographic(&["final"]),
                 &mut Profile::default(),
                 &mut Execution::default(),
             );

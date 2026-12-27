@@ -193,9 +193,6 @@ pub fn editing(label: &str) -> Option<&'static str> {
         "Rendering" => {
             "Color reconstructs a color photograph. Monochrome uses the camera family’s dedicated mixing, filtering and detail processing. Merrill captures recorded as Monochrome open here automatically. Switching to Color keeps a normal color look and retains your saved saturation and color choices. Switching does not discard source color."
         }
-        "RGB Mix" => {
-            "Mixes reconstructed red, green and blue channels before monochrome contrast and detail. Drag inside the dashed triangle or select a channel corner. The fixed CIE xy illustration is a guide to channel proportions. Reset restores the file's initial proportions."
-        }
         "Neutralize shadows" => {
             "Reduces green and magenta contamination in dark, nearly gray regions. Brightness texture is retained. This is an appearance adjustment, not an estimate of the original scene color. 0 bypasses it."
         }
@@ -218,7 +215,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Maximum neighborhood diameter in native sensor pixels. 3 checks isolated points. 5 and 7 also check wider rings for compact clusters. Wider settings can affect tiny real features."
         }
         "Color Mix" => {
-            "Mixes overlapping color-sensitive sensor layers before monochrome reconstruction. Drag within the dashed triangle or select a pure R, G, or B corner. The fixed anchors on the CIE xy illustration represent layer proportions, not measured sensor primaries. Display gamut settings do not affect this control. Blue-only can give cleaner high-ISO monochrome. Reset restores equal proportions. DNG bakes this selection. Retain the X3F and sidecar to change it."
+            "Mixes Merrill sensor layers or Quattro reconstructed RGB for monochrome. The CIE xy triangle illustrates proportions, independent of display gamut. Drag a dot to change its photos or drag empty space to move all. Double-click to restore each photo’s default mix. Option/Alt-double-click restores the camera mix."
         }
         "Mono noise" => {
             "Reduces monochrome grain. Choose 0 for the least smoothing and 4 for the strongest. Strong smoothing can soften fine texture."
@@ -323,7 +320,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Classic uses the existing highlight correction and its camera-relative threshold. Color Field: Local uses 64 local brightness sweeps. Color Field: Global solves the full brightness system for smoother gradients at higher cost. Both share the same color reconstruction and tuning. Both use full-sensor recovery and the supported 8px color grid. Your Classic threshold and shared color-field selectivity strength are retained. The Highlights row below edits the selected method's parameter."
         }
         "Color-field highlights" => {
-            "Controls which mixed color evidence can steer highlight reconstruction. The default, 0, keeps the original behavior. Increase the strength toward 1 to reject more inconsistent evidence and reduce color bleeding. Strong settings can also discard real color variation in flowers, fabric or skin. This does not add a neutral tint or change brightness reconstruction. Local and Global share the strength. Double-click resets to 0."
+            "Controls which mixed color evidence can steer highlight reconstruction. The default, 0, keeps the original behavior. Increase the strength toward 1 to reject more inconsistent evidence and reduce color bleeding. Strong settings can also discard real color variation in flowers, fabric or skin. This does not add a neutral tint or change brightness reconstruction. Local and Global share the strength. Double-click restores this photo’s default strength."
         }
         "Advanced corrections" => {
             "Bad pixels uses camera-recorded defects and defaults on. Merrill Speckles is in Noise. Other camera families retain their Speckles toggle here. Collapsing preserves your settings."
@@ -814,10 +811,12 @@ mod tests {
     #[test]
     fn quattro_inspection_catalogues_have_help_before_and_after_metadata_loads() {
         use foveonic::source::{Matrix, MatrixEncoding, Metadata, ProcessingFamily};
-        let settings = foveonic::render::Settings::default();
-        for output in
-            foveonic::inspection::image_outputs(&settings, ProcessingFamily::Quattro, None)
-        {
+        let settings = foveonic::render::Recipe::default();
+        for output in foveonic::inspection::image_outputs(
+            &settings.clone().into_request(),
+            ProcessingFamily::Quattro,
+            None,
+        ) {
             assert!(inspection(output.name).is_some(), "{}", output.name);
         }
         let mut seen = std::collections::HashSet::new();
@@ -864,7 +863,7 @@ mod tests {
                 lists: [("ColorShadingGainRatio".into(), Default::default())].into(),
             });
             for output in foveonic::inspection::image_outputs(
-                &settings,
+                &settings.clone().into_request(),
                 metadata.record.family,
                 Some(&metadata),
             ) {
@@ -939,14 +938,14 @@ mod tests {
 
     #[test]
     fn every_available_inspection_stage_has_help() {
-        let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
         settings.highlight_restoration = true;
         settings.color_dq_gain = Some(1.);
         settings.saturation = 1.2;
         settings.sharpen_amount = Some(1.);
         settings.reconstruction = Some(Default::default());
         for output in foveonic::inspection::image_outputs(
-            &settings,
+            &settings.clone().into_request(),
             foveonic::source::ProcessingFamily::Merrill,
             None,
         ) {
@@ -1011,13 +1010,15 @@ fn classic_inspection_stages_have_help_and_layer_components() {
         .into(),
         ..Default::default()
     });
-    let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+    let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     for iso in ["100", "400"] {
         metadata.record.properties.insert("ISO".into(), iso.into());
-        for output in
-            foveonic::inspection::image_outputs(&settings, metadata.record.family, Some(&metadata))
-        {
+        for output in foveonic::inspection::image_outputs(
+            &settings.clone().into_request(),
+            metadata.record.family,
+            Some(&metadata),
+        ) {
             assert!(inspection(output.name).is_some(), "{}", output.name);
             if output.name.ends_with("layers") {
                 assert_eq!(output.channels, foveonic::inspection::Channels::Layers);

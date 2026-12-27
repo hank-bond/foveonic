@@ -19,10 +19,10 @@ pub struct Before {
 impl Before {
     pub fn settings(
         &self,
-        current: &foveonic::render::Settings,
+        current: &foveonic::render::Recipe,
         metadata: Option<&foveonic::source::Metadata>,
         defaults: &foveonic::render::RecipeDefaults,
-    ) -> foveonic::source::Result<foveonic::render::Settings> {
+    ) -> foveonic::source::Result<foveonic::render::Recipe> {
         if self.active == Rendition::Current {
             return Ok(current.clone());
         }
@@ -31,8 +31,6 @@ impl Before {
             Rendition::Defaults => defaults.open(None, &metadata.record)?.0,
             _ => foveonic::render::camera_settings(&metadata.record, None)?,
         };
-        baseline.parameters.working_scale = current.parameters.working_scale;
-        baseline.parameters.output_size = current.parameters.output_size;
         baseline.crop = current.crop;
         baseline.rotation = current.rotation;
         Ok(baseline)
@@ -50,7 +48,7 @@ impl App {
     pub(crate) fn photo_view_settings(
         &self,
         path: &std::path::Path,
-    ) -> Option<foveonic::render::Settings> {
+    ) -> Option<foveonic::render::RenderRequest> {
         self.photo_looks(path).shown().1.cloned()
     }
     /// A look's settings with workspace settings applied, once they resolve.
@@ -58,25 +56,25 @@ impl App {
         &self,
         path: &std::path::Path,
         look: Rendition,
-    ) -> Option<foveonic::render::Settings> {
+    ) -> Option<foveonic::render::RenderRequest> {
         let current = self.multi_edit.settings(path)?;
-        let settings = if look == Rendition::Current {
-            let mut settings = current.clone();
-            if self.selected.as_deref() == Some(path) {
-                settings.parameters.color_range_preview = self.range_preview;
-            }
-            settings
+        let mut request = if look == Rendition::Current {
+            self.preferences.value.with_workspace_settings(current)
         } else {
             let metadata = self.multi_edit.metadata(path);
-            Before { active: look }
+            let recipe = Before { active: look }
                 .settings(
                     current,
                     metadata.as_deref(),
                     &self.preferences.value.shared.editor.defaults,
                 )
-                .ok()?
+                .ok()?;
+            self.preferences.value.with_workspace_settings(&recipe)
         };
-        Some(self.preferences.value.with_workspace_settings(&settings))
+        if look == Rendition::Current && self.selected.as_deref() == Some(path) {
+            request.parameters.color_range_preview = self.range_preview;
+        }
+        Some(request)
     }
     /// Show the editing selection with `target`, or return to Current when it is already shown.
     pub(crate) fn toggle_before(&mut self, target: Rendition) {
@@ -104,7 +102,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use foveonic::render::{PhotographicMethod, RecipeDefaults, Settings};
+    use foveonic::render::{PhotographicMethod, Recipe, RecipeDefaults};
 
     /// Defaults that make Merrill's tone universal.
     fn universal_tone() -> RecipeDefaults {
@@ -124,16 +122,14 @@ mod tests {
         let metadata = crate::metadata::test_metadata(
             [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         );
-        let mut current = Settings {
+        let mut current = Recipe {
             exposure: 1.2,
             ..Default::default()
         };
         current.white_balance_bias.warmth = 0.3;
-        current.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
         current.crop.bounds = [0.1, 0.2, 0.9, 0.8];
         current.rotation.turns = 1;
         current.rotation.degrees = 3.;
-        current.parameters.output_size = Some([1200, 800]);
         let defaults = universal_tone();
         let mut before = Before {
             active: Rendition::Camera,
@@ -141,23 +137,24 @@ mod tests {
         let baseline = before
             .settings(&current, Some(&metadata), &defaults)
             .unwrap();
-        assert!(crate::rendering::matching::same_image_geometry(
-            &current, &baseline
-        ));
+        assert_eq!(
+            (baseline.crop, baseline.rotation),
+            (current.crop, current.rotation)
+        );
+
         assert_eq!(baseline.exposure, 0.);
         assert_eq!(baseline.white_balance, "");
         assert_eq!(baseline.white_balance_bias.warmth, 0.);
-        assert_eq!(
-            baseline.parameters.working_scale,
-            current.parameters.working_scale
-        );
+
         before.active = Rendition::Defaults;
         let baseline = before
             .settings(&current, Some(&metadata), &defaults)
             .unwrap();
-        assert!(crate::rendering::matching::same_image_geometry(
-            &current, &baseline
-        ));
+        assert_eq!(
+            (baseline.crop, baseline.rotation),
+            (current.crop, current.rotation)
+        );
+
         assert_eq!(
             baseline.photographic.tone_method,
             PhotographicMethod::Universal
@@ -174,16 +171,14 @@ mod tests {
         });
         let defaults = universal_tone();
         let mut currents = [
-            Settings::new("Sunlight", "Standard"),
-            Settings::new("Cloudy", "Standard"),
+            Recipe::new("Sunlight", "Standard"),
+            Recipe::new("Cloudy", "Standard"),
         ];
         currents[0].crop.bounds = [0.1, 0.2, 0.8, 0.9];
         currents[0].rotation.turns = 1;
-        currents[0].parameters.output_size = Some([1200, 800]);
         currents[0].exposure = 1.2;
         currents[1].crop.bounds = [0.2, 0.1, 0.9, 0.7];
         currents[1].rotation.turns = 3;
-        currents[1].parameters.output_size = Some([900, 600]);
         currents[1].exposure = -0.5;
         let authored = currents.clone();
         for rendition in [Rendition::Camera, Rendition::Defaults] {
@@ -196,9 +191,11 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             for (baseline, current) in baselines.iter().zip(&currents) {
-                assert!(crate::rendering::matching::same_image_geometry(
-                    baseline, current
-                ));
+                assert_eq!(
+                    (baseline.crop, baseline.rotation),
+                    (current.crop, current.rotation)
+                );
+
                 assert_eq!(baseline.exposure, 0.);
             }
             assert_ne!(baselines[0].crop, baselines[1].crop);

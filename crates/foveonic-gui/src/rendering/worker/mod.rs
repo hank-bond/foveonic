@@ -9,7 +9,7 @@ mod processing;
 
 use super::{
     matching::{presentation_changed, same_pixel_settings, same_request_context},
-    request::RenderRequest,
+    request::PreviewRequest,
 };
 use crate::rendering::request::RequestId;
 use eframe::egui;
@@ -22,7 +22,7 @@ use foveonic::{
     inspection::{Artifact, Content},
     profile::Profile,
     render::{
-        Engine, Interruption, NativePhoto, ProcessingQuality, Scale, Scheduler, Settings,
+        Engine, Interruption, NativePhoto, ProcessingQuality, RenderRequest, Scale, Scheduler,
         WorkingSet,
     },
     source::Metadata,
@@ -93,7 +93,7 @@ impl RenderOutcome {
 /// A delivered render ready to draw. What it shows (photo, look, output,
 /// framing) and its request id come from the request it answers.
 pub struct RenderResult {
-    pub request: Arc<RenderRequest>,
+    pub request: Arc<PreviewRequest>,
     pub diagnostic_task: crate::timing::DeliveredTask,
     pub origin: foveonic::source::SourceOrigin,
     native_extent: [u32; 2],
@@ -173,16 +173,21 @@ impl RenderResult {
     pub fn native_display_extent(&self) -> [u32; 2] {
         crate::rendering::quality::shown_extent(
             self.native_extent,
-            &self.request.settings,
+            &self.request.settings.recipe,
             self.request.framing_preview,
         )
     }
     pub fn uncropped_extent(&self) -> [u32; 2] {
-        self.request.settings.rotation.extent(self.native_extent)
+        self.request
+            .settings
+            .recipe
+            .rotation
+            .extent(self.native_extent)
     }
     pub fn editing_extent(&self) -> [u32; 2] {
         self.request
             .settings
+            .recipe
             .rotation
             .oriented_extent(self.native_extent)
     }
@@ -198,7 +203,7 @@ impl RenderResult {
             && self.artifact.settings.parameters.preview_region.is_none()
         {
             let extent = self.uncropped_extent();
-            return self.artifact.settings.crop.pixels(extent);
+            return self.artifact.settings.recipe.crop.pixels(extent);
         }
         let extent = self.view(input).description().extent;
         if self.artifact.settings.parameters.working_scale.is_reduced()
@@ -235,7 +240,7 @@ pub struct Reply {
     pub handling: Option<super::coordinator::ResultUpdate>,
     pub stamp: crate::rendering::coordinator::Stamp,
     /// The request the result answers, which a failure is recorded against.
-    pub request: Arc<RenderRequest>,
+    pub request: Arc<PreviewRequest>,
     pub result: RenderOutcome,
 }
 
@@ -288,9 +293,17 @@ pub struct ColorPickRequest {
     pub tool: ColorPickTool,
     pub token: u64,
     pub path: PathBuf,
-    pub settings: Settings,
+    pub recipe: foveonic::render::Recipe,
     pub uv: [f32; 2],
 }
+
+impl ColorPickRequest {
+    fn render_request(&self) -> RenderRequest {
+        // Sampling native coordinates gives Full, Fast and Smart the same subject selection.
+        self.recipe.clone().into_request()
+    }
+}
+
 pub struct ColorPickReply {
     pub tool: ColorPickTool,
     pub token: u64,
@@ -477,13 +490,11 @@ impl Drop for RenderThread {
 }
 /// Resolve sampling once, preserving a reused photographic plane's grid.
 fn resolve_settings(
-    request: &RenderRequest,
+    request: &PreviewRequest,
     metadata: &Metadata,
     existing_scale: Option<Scale>,
-) -> foveonic::source::Result<Settings> {
+) -> foveonic::source::Result<RenderRequest> {
     let mut settings = request.settings.clone();
-    // The request's quality is the authority; `quality::for_view` decides it.
-    settings.parameters.processing_quality = request.processing_quality;
     if let Some(scale) = existing_scale {
         settings.parameters.working_scale = scale;
         settings.parameters.preview_region = None;
@@ -501,7 +512,7 @@ fn resolve_settings(
 fn interruption(
     state: &Pending,
     task: &crate::rendering::coordinator::Task,
-    settings: &Settings,
+    settings: &RenderRequest,
     metadata: &Metadata,
     edit: &[&str],
 ) -> Interruption {
@@ -912,11 +923,7 @@ fn pick_color(
     if cancel() {
         return Err("color selection canceled".into());
     }
-    let mut settings = request.settings.clone();
-    settings.parameters.preview_region = None;
-    settings.parameters.output_size = None;
-    // Sampling native coordinates gives Full, Fast and Smart the same subject selection.
-    settings.parameters.working_scale = Scale::NATIVE;
+    let settings = request.render_request();
     let artifacts = engine
         .render_native_photo(
             session,
@@ -1048,7 +1055,7 @@ pub(crate) mod tests {
     pub(crate) struct TestWorker {
         worker: super::Worker,
         /// `(request, speculative)` for each wanted image, in priority order.
-        wanted: std::cell::RefCell<Vec<(super::RenderRequest, bool)>>,
+        wanted: std::cell::RefCell<Vec<(super::PreviewRequest, bool)>>,
         history: std::cell::RefCell<Vec<std::path::PathBuf>>,
         /// Dropped after `worker`, so it sees whether the worker's device went too.
         _released: DevicesReleasedCheck,
@@ -1089,12 +1096,12 @@ pub(crate) mod tests {
             self.worker.render.pending.0.lock().unwrap().width_cap = Some(cap);
         }
         /// Want this image too, replacing the image wanted for the same target.
-        pub fn submit(&self, request: super::RenderRequest) {
+        pub fn submit(&self, request: super::PreviewRequest) {
             self.plan_images(vec![(request, false)]);
         }
         /// Want these images, each `(request, speculative)`, replacing those
         /// wanted for the same targets.
-        pub fn plan_images(&self, images: Vec<(super::RenderRequest, bool)>) {
+        pub fn plan_images(&self, images: Vec<(super::PreviewRequest, bool)>) {
             let mut wanted = self.wanted.borrow_mut();
             for (request, speculative) in images {
                 let target = crate::rendering::coordinator::Target::of(&request);
@@ -1106,7 +1113,7 @@ pub(crate) mod tests {
         }
         /// Want only these images, as the app does when it shows them, keeping
         /// `retained` photos' finished images as history.
-        pub fn show(&self, requests: Vec<super::RenderRequest>, retained: &[std::path::PathBuf]) {
+        pub fn show(&self, requests: Vec<super::PreviewRequest>, retained: &[std::path::PathBuf]) {
             *self.wanted.borrow_mut() = requests
                 .into_iter()
                 .map(|request| (request, false))
@@ -1224,17 +1231,16 @@ pub(crate) mod tests {
             foveonic::platform::thread::yield_now();
         }
     }
-    fn whole_image(path: &std::path::Path, revision: u64) -> super::RenderRequest {
-        super::RenderRequest {
+    fn whole_image(path: &std::path::Path, revision: u64) -> super::PreviewRequest {
+        super::PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
             rendition: Default::default(),
             preview_scale: Scale::NATIVE,
-            processing_quality: ProcessingQuality::Quality,
             id: RequestId(revision),
             path: path.to_owned(),
-            settings: foveonic::render::Settings::new("", ""),
+            settings: foveonic::render::RenderRequest::new("", ""),
             output: "final".into(),
             comparison: false,
         }
@@ -1258,7 +1264,7 @@ pub(crate) mod tests {
         other
             .render(
                 &source,
-                &foveonic::render::Settings::new("Sunlight", "Standard"),
+                &foveonic::render::RenderRequest::new("Sunlight", "Standard"),
                 &mut Default::default(),
             )
             .unwrap();
@@ -1280,15 +1286,14 @@ pub(crate) mod tests {
                 rating: Default::default(),
                 identity: foveonic::importing::Identity::read(path).unwrap(),
                 path: path.to_owned(),
-                settings: foveonic::render::Settings::new("Sunlight", "Standard"),
+                recipe: foveonic::render::Recipe::new("Sunlight", "Standard"),
             }],
             operation: crate::batch::Operation::Browse,
             output: crate::batch::Output {
+                parameters: Default::default(),
                 formats: vec![foveonic::output::Format::Jpeg],
                 options: foveonic::export::OutputOptions {
-                    tiff_color_space: None,
                     encoding: Default::default(),
-                    sections: Default::default(),
                     conflict: foveonic::importing::ConflictPolicy::Rename,
                 },
             },
@@ -1315,14 +1320,13 @@ pub(crate) mod tests {
             format: foveonic::output::Format::Jpeg,
             options: foveonic::export::OutputOptions {
                 encoding: Default::default(),
-                tiff_color_space: None,
                 conflict: foveonic::importing::ConflictPolicy::Rename,
-                sections: Default::default(),
             },
         };
         let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
         let export = foveonic::export::Export::plan(
-            &foveonic::render::Settings::new("Sunlight", "Standard"),
+            &foveonic::render::Recipe::new("Sunlight", "Standard"),
+            &Default::default(),
             &source.metadata,
             &path,
             &output,
@@ -1368,7 +1372,8 @@ pub(crate) mod tests {
         };
         let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
         let export = foveonic::export::Export::plan(
-            &foveonic::render::Settings::new("Sunlight", "Standard"),
+            &foveonic::render::Recipe::new("Sunlight", "Standard"),
+            &Default::default(),
             &source.metadata,
             &path,
             &output,
@@ -1426,17 +1431,17 @@ pub(crate) mod tests {
         let record = foveonic::render::read_metadata(&path).unwrap().record;
         let (opened, _) = foveonic::render::RecipeDefaults::default()
             .open(
-                Some(&foveonic::render::Settings::new("Sunlight", "Standard")),
+                Some(&foveonic::render::Recipe::new("Sunlight", "Standard")),
                 &record,
             )
             .unwrap();
         let mut view = whole_image(&path, 1);
-        view.settings = opened.clone();
+        view.settings = opened.clone().into_request();
         worker.submit(view);
         receive(&worker).result.unwrap_rendered();
         let mut edited = whole_image(&path, 2);
-        edited.settings = opened;
-        edited.settings.exposure = 0.5;
+        edited.settings = opened.into_request();
+        edited.settings.recipe.exposure = 0.5;
         worker.submit(edited);
         receive(&worker).result.unwrap_rendered();
         let held = device.counted_gpu_bytes();
@@ -1468,8 +1473,8 @@ pub(crate) mod tests {
             eframe::egui::Context::default(),
         );
         let mut view = whole_image(&path, 1);
-        view.processing_quality = ProcessingQuality::Speed;
-        view.settings.reconstruction = Some(Default::default());
+        view.settings.parameters.processing_quality = ProcessingQuality::Speed;
+        view.settings.recipe.reconstruction = Some(Default::default());
         worker.submit(view);
         let preview = receive(&worker).result.unwrap_rendered();
         // Leave the preview displayed. The full-quality graph fits once
@@ -1624,7 +1629,7 @@ pub(crate) mod tests {
         );
         worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         let mut whole = whole_image(&path, 2);
-        whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        whole.settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
         let mut region = whole.clone();
         region.id = RequestId(1);
         region.detail = true;
@@ -1654,7 +1659,7 @@ pub(crate) mod tests {
         );
         worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         let mut whole = whole_image(&path, 2);
-        whole.settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        whole.settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
         let mut region = whole.clone();
         region.id = RequestId(1);
         region.detail = true;
@@ -1696,16 +1701,15 @@ pub(crate) mod tests {
         let engine = foveonic::render::Engine::new().unwrap();
         let gate = engine.priority();
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
-        let request = |revision| super::RenderRequest {
+        let request = |revision| super::PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
             rendition: Default::default(),
             preview_scale: Scale::NATIVE,
-            processing_quality: ProcessingQuality::Quality,
             id: RequestId(revision),
             path: path.clone(),
-            settings: foveonic::render::Settings::new("", ""),
+            settings: foveonic::render::RenderRequest::new("", ""),
             output: "sensor.layers".into(),
             comparison: false,
         };
@@ -1735,16 +1739,15 @@ pub(crate) mod tests {
             eframe::egui::Context::default(),
         );
         for revision in 1..=20 {
-            worker.submit(super::RenderRequest {
+            worker.submit(super::PreviewRequest {
                 detail: false,
                 framing_preview: false,
                 calibration: None,
                 rendition: Default::default(),
                 preview_scale: Scale::NATIVE,
-                processing_quality: ProcessingQuality::Quality,
                 id: RequestId(revision),
                 path: path.clone(),
-                settings: foveonic::render::Settings::new("", ""),
+                settings: foveonic::render::RenderRequest::new("", ""),
                 output: "sensor.layers".into(),
                 comparison: false,
             });
@@ -1761,12 +1764,15 @@ pub(crate) mod tests {
             );
             // The photograph's recorded choices render, and every reply keeps As Shot.
             assert_eq!(
-                reply.request.settings.white_balance,
+                reply.request.settings.recipe.white_balance,
                 foveonic::render::AS_SHOT
             );
-            assert_eq!(reply.request.settings.color_mode, foveonic::render::AS_SHOT);
             assert_eq!(
-                frame.artifact.settings.white_balance,
+                reply.request.settings.recipe.color_mode,
+                foveonic::render::AS_SHOT
+            );
+            assert_eq!(
+                frame.artifact.settings.recipe.white_balance,
                 foveonic::render::AS_SHOT
             );
             assert!(frame
@@ -1776,16 +1782,15 @@ pub(crate) mod tests {
                 .properties
                 .contains_key("CAMMODEL"));
         }
-        worker.submit(super::RenderRequest {
+        worker.submit(super::PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
             rendition: Default::default(),
             preview_scale: Scale::NATIVE,
-            processing_quality: ProcessingQuality::Quality,
             id: RequestId(21),
             path: path.clone(),
-            settings: foveonic::render::Settings::new("", ""),
+            settings: foveonic::render::RenderRequest::new("", ""),
             output: "final".into(),
             comparison: false,
         });
@@ -1798,33 +1803,35 @@ pub(crate) mod tests {
             foveonic::image::Space::ToneMappedRgb(_)
         ));
         assert_eq!(
-            frame.artifact.settings.white_balance,
+            frame.artifact.settings.recipe.white_balance,
             foveonic::render::AS_SHOT
         );
         assert_eq!(
-            frame.artifact.settings.color_mode,
+            frame.artifact.settings.recipe.color_mode,
             foveonic::render::AS_SHOT
         );
-        worker.submit(super::RenderRequest {
+        worker.submit(super::PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
             rendition: Default::default(),
             preview_scale: Scale::NATIVE,
-            processing_quality: ProcessingQuality::Quality,
             id: RequestId(22),
             path,
-            settings: foveonic::render::Settings::new("", ""),
+            settings: foveonic::render::RenderRequest::new("", ""),
             output: "black.histogram".into(),
             comparison: false,
         });
         let (reply, metadata) = receive_with_metadata(&worker);
         assert_eq!(reply.request.id, RequestId(22));
         assert_eq!(
-            reply.request.settings.white_balance,
+            reply.request.settings.recipe.white_balance,
             foveonic::render::AS_SHOT
         );
-        assert_eq!(reply.request.settings.color_mode, foveonic::render::AS_SHOT);
+        assert_eq!(
+            reply.request.settings.recipe.color_mode,
+            foveonic::render::AS_SHOT
+        );
         assert_eq!(
             reply.request.settings.parameters.working_scale,
             Scale::NATIVE
@@ -1842,16 +1849,16 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn comparison_frames_pair_operation_inputs_with_the_same_configuration() {
-        use foveonic::{image::Space, render::Settings};
+        use foveonic::{image::Space, render::RenderRequest};
         let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
         );
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
-        settings.sharpen_amount = Some(0.75);
-        settings.saturation = 1.2;
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.sharpen_amount = Some(0.75);
+        settings.recipe.saturation = 1.2;
         for (index, (output, input)) in [
             ("repair.layers", "calibration.layers"),
             ("noise.layers", "banding.layers"),
@@ -1865,13 +1872,12 @@ pub(crate) mod tests {
         {
             let revision = index as u64 + 1;
             worker.show(
-                vec![super::RenderRequest {
+                vec![super::PreviewRequest {
                     detail: false,
                     framing_preview: false,
                     calibration: None,
                     rendition: Default::default(),
                     preview_scale: Scale::NATIVE,
-                    processing_quality: ProcessingQuality::Quality,
                     id: RequestId(revision),
                     path: path.clone(),
                     settings: settings.clone(),
@@ -1910,38 +1916,39 @@ pub(crate) mod tests {
                 );
             }
         }
-        worker.show(
-            vec![super::RenderRequest {
-                detail: false,
-                framing_preview: false,
-                calibration: None,
-                rendition: Default::default(),
-                preview_scale: Scale::NATIVE,
-                processing_quality: ProcessingQuality::Quality,
-                id: RequestId(9),
-                path: path.clone(),
-                settings: settings.clone(),
-                output: "repair.layers".into(),
-                comparison: true,
-            }],
-            &[],
-        );
-        let frame = receive(&worker).result.unwrap_rendered();
-        assert_eq!(
-            frame.comparison.as_ref().unwrap().input,
-            "calibration.layers"
-        );
-        assert_eq!(frame.texture.description().space, Space::CalibratedLayers);
-        drop(frame);
-        for (revision, output) in [(10, "reconstruction.rgb"), (11, "final")] {
+        for (revision, turns) in [(9, 0), (10, 1)] {
+            settings.recipe.rotation.turns = turns;
             worker.show(
-                vec![super::RenderRequest {
+                vec![super::PreviewRequest {
                     detail: false,
                     framing_preview: false,
                     calibration: None,
                     rendition: Default::default(),
                     preview_scale: Scale::NATIVE,
-                    processing_quality: ProcessingQuality::Quality,
+                    id: RequestId(revision),
+                    path: path.clone(),
+                    settings: settings.clone(),
+                    output: "repair.layers".into(),
+                    comparison: true,
+                }],
+                &[],
+            );
+            let frame = receive(&worker).result.unwrap_rendered();
+            assert_eq!(
+                frame.comparison.as_ref().unwrap().input,
+                "calibration.layers"
+            );
+            assert_eq!(frame.texture.description().space, Space::CalibratedLayers);
+            assert_eq!(frame.artifact.name, "repair.layers");
+        }
+        for (revision, output) in [(11, "reconstruction.rgb"), (12, "final")] {
+            worker.show(
+                vec![super::PreviewRequest {
+                    detail: false,
+                    framing_preview: false,
+                    calibration: None,
+                    rendition: Default::default(),
+                    preview_scale: Scale::NATIVE,
                     id: RequestId(revision),
                     path: path.clone(),
                     settings: settings.clone(),
@@ -1968,28 +1975,46 @@ pub(crate) mod tests {
             None
         };
         let selected_control = std::env::var("FOVEONIC_SLIDER_CONTROL").ok();
-        fn edit(settings: &mut foveonic::render::Settings, control: &str, revision: u64) {
+        fn edit(settings: &mut foveonic::render::RenderRequest, control: &str, revision: u64) {
             match control {
                 "detail" => {
-                    settings.reconstruction.as_mut().unwrap().texture.fine = revision as f32 / 20.
+                    settings
+                        .recipe
+                        .reconstruction
+                        .as_mut()
+                        .unwrap()
+                        .texture
+                        .fine = revision as f32 / 20.
                 }
-                "exposure" => settings.exposure = revision as f32 / 40.,
+                "exposure" => settings.recipe.exposure = revision as f32 / 40.,
                 "chroma" => {
-                    settings.reconstruction.as_mut().unwrap().chroma = (revision % 5) as u32
+                    settings.recipe.reconstruction.as_mut().unwrap().chroma = (revision % 5) as u32
                 }
                 "luma" => {
-                    settings.reconstruction.as_mut().unwrap().luminance = (revision % 5) as u32
+                    settings.recipe.reconstruction.as_mut().unwrap().luminance =
+                        (revision % 5) as u32
                 }
                 "coarse" => {
-                    settings.reconstruction.as_mut().unwrap().texture.coarse =
-                        (revision % 40) as f32 / 20.
+                    settings
+                        .recipe
+                        .reconstruction
+                        .as_mut()
+                        .unwrap()
+                        .texture
+                        .coarse = (revision % 40) as f32 / 20.
                 }
                 "fine-size" => {
-                    settings.reconstruction.as_mut().unwrap().texture.fine_size =
-                        0.5 + (revision % 40) as f32 / 40.
+                    settings
+                        .recipe
+                        .reconstruction
+                        .as_mut()
+                        .unwrap()
+                        .texture
+                        .fine_size = 0.5 + (revision % 40) as f32 / 40.
                 }
                 "coarse-size" => {
                     settings
+                        .recipe
                         .reconstruction
                         .as_mut()
                         .unwrap()
@@ -2024,17 +2049,16 @@ pub(crate) mod tests {
                 foveonic::render::Engine::new().unwrap(),
                 eframe::egui::Context::default(),
             );
-            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-            settings.reconstruction = Some(Default::default());
-            settings.sharpen_amount = Some(0.75);
-            let submit = |revision, settings: foveonic::render::Settings| {
-                worker.submit(super::RenderRequest {
+            let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+            settings.recipe.reconstruction = Some(Default::default());
+            settings.recipe.sharpen_amount = Some(0.75);
+            let submit = |revision, settings: foveonic::render::RenderRequest| {
+                worker.submit(super::PreviewRequest {
                     detail: false,
                     framing_preview: false,
                     calibration: None,
                     rendition: Default::default(),
                     preview_scale: Scale::NATIVE,
-                    processing_quality: ProcessingQuality::Quality,
                     id: RequestId(revision),
                     path: path.clone(),
                     settings,
@@ -2071,9 +2095,9 @@ pub(crate) mod tests {
                         handling(&reply);
                         if let super::RenderOutcome::Rendered(frame) = reply.result {
                             let mut expected =
-                                foveonic::render::Settings::new("Sunlight", "Standard");
-                            expected.reconstruction = Some(Default::default());
-                            expected.sharpen_amount = Some(0.75);
+                                foveonic::render::RenderRequest::new("Sunlight", "Standard");
+                            expected.recipe.reconstruction = Some(Default::default());
+                            expected.recipe.sharpen_amount = Some(0.75);
                             edit(&mut expected, control, reply.request.id.0);
                             assert_eq!(frame.artifact.settings, expected);
                             progress.push(reply.request.id);
@@ -2108,10 +2132,13 @@ pub(crate) mod tests {
                         handling(&reply);
                         assert!(!settled, "unexpected extra final image");
                         let frame = reply.result.unwrap_rendered();
-                        assert_eq!(frame.artifact.settings.exposure, settings.exposure);
                         assert_eq!(
-                            frame.artifact.settings.reconstruction,
-                            settings.reconstruction
+                            frame.artifact.settings.recipe.exposure,
+                            settings.recipe.exposure
+                        );
+                        assert_eq!(
+                            frame.artifact.settings.recipe.reconstruction,
+                            settings.recipe.reconstruction
                         );
                         settled = true;
                         request_scopes(&worker, &frame, None);
@@ -2157,16 +2184,15 @@ pub(crate) mod tests {
         let engine = foveonic::render::Engine::new().unwrap();
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         let path = foveonic::test_originals().join("blue-parking-sign.x3f");
-        worker.submit(super::RenderRequest {
+        worker.submit(super::PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
             rendition: Default::default(),
             preview_scale: Scale::NATIVE,
-            processing_quality: ProcessingQuality::Quality,
             id: RequestId(1),
             path,
-            settings: foveonic::render::Settings::new("Sunlight", "Standard"),
+            settings: foveonic::render::RenderRequest::new("Sunlight", "Standard"),
             output: "final".into(),
             comparison: false,
         });
@@ -2251,7 +2277,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn mixed_native_and_reduced_edits_preserve_warm_native_work() {
-        use foveonic::{inspection::Content, render::Settings};
+        use foveonic::{inspection::Content, render::RenderRequest};
         use std::sync::atomic::Ordering;
         let root = foveonic::test_originals();
         let paths = [
@@ -2262,11 +2288,11 @@ pub(crate) mod tests {
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
-        let mut full = Settings::new("Sunlight", "Standard");
+        let mut full = RenderRequest::new("Sunlight", "Standard");
         let mut thumb = full.clone();
-        thumb.reconstruction = Some(Default::default());
-        let render = |revision, index: usize, quality: Scale, settings: &Settings| {
-            worker.submit(super::RenderRequest {
+        thumb.recipe.reconstruction = Some(Default::default());
+        let render = |revision, index: usize, quality: Scale, settings: &RenderRequest| {
+            worker.submit(super::PreviewRequest {
                 detail: false,
                 path: paths[index].clone(),
                 id: RequestId(revision),
@@ -2275,7 +2301,6 @@ pub(crate) mod tests {
                 calibration: None,
                 rendition: Default::default(),
                 preview_scale: quality,
-                processing_quality: ProcessingQuality::Quality,
                 output: "final".into(),
                 comparison: false,
             });
@@ -2290,14 +2315,14 @@ pub(crate) mod tests {
             frame
         };
         render(1, 0, Scale::NATIVE, &full);
-        full.exposure = 0.125;
+        full.recipe.exposure = 0.125;
         render(2, 0, Scale::NATIVE, &full);
         let warm_dispatches = worker.checks.recipes.lock().unwrap().last().unwrap().1;
         assert!(warm_dispatches > 0);
         render(3, 1, Scale::new(8).unwrap(), &thumb); // Cold reduced acquisition.
         assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), 2);
         for round in 0..3 {
-            full.exposure += 0.125;
+            full.recipe.exposure += 0.125;
             render(4 + round * 2, 0, Scale::NATIVE, &full);
             assert_eq!(
                 worker.checks.source_loads.load(Ordering::Relaxed),
@@ -2309,14 +2334,14 @@ pub(crate) mod tests {
                 warm_dispatches,
                 "mixed edits must retain the native photograph's warm graph checkpoints"
             );
-            thumb.exposure += 0.125;
+            thumb.recipe.exposure += 0.125;
             render(5 + round * 2, 1, Scale::new(8).unwrap(), &thumb); // Cached reduced edits.
             assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), 2);
         }
         // A finer reduced grid recovers its own original, retaining the other photo.
         let reduced_frame = render(10, 1, Scale::new(4).unwrap(), &thumb);
         assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), 3);
-        full.exposure += 0.125;
+        full.recipe.exposure += 0.125;
         let native_frame = render(11, 0, Scale::NATIVE, &full);
         assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), 3);
         assert_eq!(
@@ -2367,9 +2392,9 @@ pub(crate) mod tests {
                 eframe::egui::Context::default(),
             );
             worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
-            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-            settings.reconstruction = Some(Default::default());
-            let request = |revision: u64, index: usize| super::RenderRequest {
+            let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+            settings.recipe.reconstruction = Some(Default::default());
+            let request = |revision: u64, index: usize| super::PreviewRequest {
                 detail: false,
                 framing_preview: false,
                 calibration: None,
@@ -2378,7 +2403,6 @@ pub(crate) mod tests {
                 path: paths[index].clone(),
                 settings: settings.clone(),
                 preview_scale: quality,
-                processing_quality: ProcessingQuality::Quality,
                 output: "final".into(),
                 comparison: false,
             };
@@ -2420,9 +2444,9 @@ pub(crate) mod tests {
             eframe::egui::Context::default(),
         );
         let patch = |name: &str| {
-            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+            let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
             settings.parameters.preview_region = Some([600, 600, 800, 800]);
-            super::RenderRequest {
+            super::PreviewRequest {
                 detail: true,
                 framing_preview: false,
                 calibration: None,
@@ -2431,7 +2455,6 @@ pub(crate) mod tests {
                 path: root.join(name),
                 settings,
                 preview_scale: Scale::NATIVE,
-                processing_quality: ProcessingQuality::Quality,
                 output: "final".into(),
                 comparison: false,
             }
@@ -2467,8 +2490,8 @@ pub(crate) mod tests {
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
         );
-        let settings = foveonic::render::Settings::new("Sunlight", "Standard");
-        let request = |revision, rendition, quality| super::RenderRequest {
+        let settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+        let request = |revision, rendition, quality| super::PreviewRequest {
             detail: false,
             path: path.clone(),
             id: RequestId(revision),
@@ -2477,7 +2500,6 @@ pub(crate) mod tests {
             framing_preview: false,
             calibration: None,
             preview_scale: quality,
-            processing_quality: ProcessingQuality::Quality,
             output: "final".into(),
             comparison: false,
         };
@@ -2508,7 +2530,7 @@ pub(crate) mod tests {
                 tool: super::ColorPickTool::Basic,
                 token: 1,
                 path: path.clone(),
-                settings,
+                recipe: settings.recipe,
                 uv: [0.5, 0.5],
             },
             RequestId(3),
@@ -2564,9 +2586,9 @@ pub(crate) mod tests {
         let (reached, waiting) = crate::channels::bounded(1);
         let (release, resume) = crate::channels::bounded(1);
         *worker.checks.speculative_hold.lock().unwrap() = Some((reached, resume));
-        let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
         settings.parameters.preview_region = Some([100, 100, 512, 512]);
-        let first = super::RenderRequest {
+        let first = super::PreviewRequest {
             detail: true,
             framing_preview: false,
             calibration: None,
@@ -2575,7 +2597,6 @@ pub(crate) mod tests {
             path: paths[0].clone(),
             settings,
             preview_scale: Scale::NATIVE,
-            processing_quality: ProcessingQuality::Quality,
             output: "final".into(),
             comparison: false,
         };
@@ -2662,9 +2683,9 @@ pub(crate) mod tests {
             .cache
             .configure(foveonic::disk_cache::Settings::default());
         let request = |revision: u64, path: &std::path::Path, exposure: f32| {
-            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-            settings.exposure = exposure;
-            super::RenderRequest {
+            let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+            settings.recipe.exposure = exposure;
+            super::PreviewRequest {
                 detail: false,
                 framing_preview: false,
                 calibration: None,
@@ -2673,7 +2694,6 @@ pub(crate) mod tests {
                 path: path.to_owned(),
                 settings,
                 preview_scale: Scale::new(8).unwrap(),
-                processing_quality: ProcessingQuality::Quality,
                 output: "final".into(),
                 comparison: false,
             }
@@ -2740,13 +2760,13 @@ pub(crate) mod tests {
                 .iter()
                 .enumerate()
                 .map(|(index, path)| {
-                    let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-                    settings.exposure = revision as f32 * 0.03 + index as f32 * 0.2;
+                    let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+                    settings.recipe.exposure = revision as f32 * 0.03 + index as f32 * 0.2;
                     if index == 0 {
-                        settings.dehaze.shadow = None;
-                        settings.dehaze.amount = 0.;
+                        settings.recipe.dehaze.shadow = None;
+                        settings.recipe.dehaze.amount = 0.;
                     }
-                    super::RenderRequest {
+                    super::PreviewRequest {
                         detail: false,
                         framing_preview: false,
                         calibration: None,
@@ -2755,7 +2775,6 @@ pub(crate) mod tests {
                         path: path.clone(),
                         settings,
                         preview_scale: Scale::new(8).unwrap(),
-                        processing_quality: ProcessingQuality::Quality,
                         output: "final".into(),
                         comparison: false,
                     }
@@ -2783,7 +2802,7 @@ pub(crate) mod tests {
             let frame = reply.result.unwrap_rendered();
             assert!(worker.is_settled_and_admitted(&frame));
             assert!(
-                foveonic::render::editing_defaults(settings, &frame.artifact.metadata)
+                foveonic::render::editing_defaults(&settings.recipe, &frame.artifact.metadata)
                     .unwrap()
                     .sharpen_amount
                     .is_some()
@@ -2796,7 +2815,8 @@ pub(crate) mod tests {
                 8
             );
             assert!(
-                (frame.request.settings.exposure - (12. * 0.03 + index as f32 * 0.2)).abs() < 1e-6
+                (frame.request.settings.recipe.exposure - (12. * 0.03 + index as f32 * 0.2)).abs()
+                    < 1e-6
             );
             assert!(delivered.insert(reply.request.path.clone()));
         }
@@ -2817,12 +2837,13 @@ pub(crate) mod tests {
         for (revision, preview_scale) in [(1, Scale::NATIVE), (2, Scale::new(4).unwrap())] {
             let mut request = whole_image(&path, revision);
             request.preview_scale = preview_scale;
-            request.settings.color_mode = "Unavailable".into();
+            request.settings.recipe.color_mode = "Unavailable".into();
             worker.submit(request);
             let (reply, metadata) = receive_with_metadata(&worker);
             assert!(reply.result.failed(), "{preview_scale:?}");
             assert!(
-                foveonic::render::editing_defaults(&reply.request.settings, &metadata).is_ok(),
+                foveonic::render::editing_defaults(&reply.request.settings.recipe, &metadata)
+                    .is_ok(),
                 "{preview_scale:?}"
             );
         }
@@ -2851,13 +2872,17 @@ pub(crate) mod tests {
                 revision += 1;
                 let mut request = whole_image(&path, revision);
                 request.preview_scale = preview_scale;
-                request.settings = foveonic::render::camera_settings(&record, None).unwrap();
-                request.settings.rendering = rendering;
+                request.settings = foveonic::render::camera_settings(&record, None)
+                    .unwrap()
+                    .into_request();
+                request.settings.recipe.rendering = rendering;
                 worker.submit(request);
                 let (reply, metadata) = receive_with_metadata(&worker);
-                assert!(
-                    foveonic::render::editing_defaults(&reply.request.settings, &metadata).is_ok()
-                );
+                assert!(foveonic::render::editing_defaults(
+                    &reply.request.settings.recipe,
+                    &metadata
+                )
+                .is_ok());
                 if let super::RenderOutcome::Failed(error) = reply.result {
                     panic!("{rendering:?} at {preview_scale:?}: {error}");
                 }
@@ -2900,12 +2925,13 @@ pub(crate) mod tests {
         worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         worker.set_width_cap(width);
         let request = |name: &str, revision: u64, detail: bool| {
-            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-            settings.exposure = revision as f32 * 0.1;
+            let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+            settings.parameters.processing_quality = quality;
+            settings.recipe.exposure = revision as f32 * 0.1;
             if detail {
                 settings.parameters.preview_region = Some([256, 256, 768, 768]);
             }
-            super::RenderRequest {
+            super::PreviewRequest {
                 detail,
                 framing_preview: false,
                 calibration: None,
@@ -2918,7 +2944,6 @@ pub(crate) mod tests {
                 } else {
                     Scale::new(8).unwrap()
                 },
-                processing_quality: quality,
                 output: "final".into(),
                 comparison: false,
             }
@@ -2970,16 +2995,17 @@ pub(crate) mod tests {
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         worker.set_width_cap(width);
-        let requests = |revision: u64| -> Vec<super::RenderRequest> {
+        let requests = |revision: u64| -> Vec<super::PreviewRequest> {
             FAMILY_FIXTURES
                 .iter()
                 .map(|name| {
-                    let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-                    settings.exposure = revision as f32 * 0.05;
+                    let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+                    settings.parameters.processing_quality = ProcessingQuality::Speed;
+                    settings.recipe.exposure = revision as f32 * 0.05;
                     if detail {
                         settings.parameters.preview_region = Some([256, 256, 768, 768]);
                     }
-                    super::RenderRequest {
+                    super::PreviewRequest {
                         detail,
                         framing_preview: false,
                         calibration: None,
@@ -2992,7 +3018,6 @@ pub(crate) mod tests {
                         } else {
                             Scale::new(8).unwrap()
                         },
-                        processing_quality: ProcessingQuality::Speed,
                         output: "final".into(),
                         comparison: false,
                     }
@@ -3071,10 +3096,10 @@ pub(crate) mod tests {
 
     fn merrill_request(
         revision: u64,
-        settings: foveonic::render::Settings,
-    ) -> super::RenderRequest {
+        settings: foveonic::render::RenderRequest,
+    ) -> super::PreviewRequest {
         let root = foveonic::test_originals();
-        super::RenderRequest {
+        super::PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
@@ -3083,7 +3108,6 @@ pub(crate) mod tests {
             path: root.join("blue-parking-sign.x3f"),
             settings,
             preview_scale: Scale::new(8).unwrap(),
-            processing_quality: ProcessingQuality::Quality,
             output: "final".into(),
             comparison: false,
         }
@@ -3105,9 +3129,9 @@ pub(crate) mod tests {
         use std::sync::atomic::Ordering;
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
-        let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
         settings.parameters.preview_region = Some([100, 100, 612, 612]);
-        let refine = |revision: u64, settings: &foveonic::render::Settings| {
+        let refine = |revision: u64, settings: &foveonic::render::RenderRequest| {
             let mut first = merrill_request(revision, settings.clone());
             first.detail = true;
             first.preview_scale = Scale::NATIVE;
@@ -3118,14 +3142,14 @@ pub(crate) mod tests {
             reply.result.unwrap_rendered();
         };
         refine(1, &settings);
-        settings.exposure = 0.25;
+        settings.recipe.exposure = 0.25;
         refine(3, &settings);
         let warm = last_recipe_dispatches(&worker);
         let loads = worker.checks.source_loads.load(Ordering::Relaxed);
 
         // The whole image needs more than the free memory, so it must not run.
         tighten_target(&worker);
-        settings.exposure = 0.5;
+        settings.recipe.exposure = 0.5;
         let mut first = merrill_request(5, settings.clone());
         first.detail = true;
         first.preview_scale = Scale::NATIVE;
@@ -3159,10 +3183,10 @@ pub(crate) mod tests {
         use std::sync::atomic::Ordering;
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
-        let camera = foveonic::render::Settings::new("Sunlight", "Standard");
+        let camera = foveonic::render::RenderRequest::new("Sunlight", "Standard");
         let mut current = camera.clone();
-        current.reconstruction = Some(Default::default());
-        let render = |request: super::RenderRequest| {
+        current.recipe.reconstruction = Some(Default::default());
+        let render = |request: super::PreviewRequest| {
             let revision = request.id;
             worker.submit(request);
             let reply = receive(&worker);
@@ -3170,7 +3194,7 @@ pub(crate) mod tests {
             reply.result.unwrap_rendered();
         };
         render(merrill_request(1, current.clone()));
-        current.exposure = 0.25;
+        current.recipe.exposure = 0.25;
         render(merrill_request(2, current.clone()));
         let warm = last_recipe_dispatches(&worker);
         let loads = worker.checks.source_loads.load(Ordering::Relaxed);
@@ -3180,7 +3204,7 @@ pub(crate) mod tests {
         before.rendition = crate::editor::Rendition::Camera;
         render(before);
 
-        current.exposure = 0.5;
+        current.recipe.exposure = 0.5;
         render(merrill_request(4, current));
         assert_eq!(worker.checks.source_loads.load(Ordering::Relaxed), loads);
         assert_eq!(
@@ -3202,59 +3226,42 @@ mod color_pick_tests {
         let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let source = foveonic::source::Source::open(&path).unwrap();
         let family = foveonic::render::family_of(&source.metadata).unwrap();
-        let mut settings = family
+        let mut recipe = family
             .editing_defaults(&source.metadata.record, foveonic::render::Rendering::Color)
             .unwrap();
         let worker = TestWorker::new(Engine::new().unwrap(), egui::Context::default());
-        worker.submit(RenderRequest {
-            detail: false,
-            framing_preview: false,
-            calibration: None,
-            rendition: Default::default(),
-            id: RequestId(1),
-            path: path.clone(),
-            settings: settings.clone(),
-            preview_scale: Scale::NATIVE,
-            processing_quality: ProcessingQuality::Quality,
-            output: "final".into(),
-            comparison: false,
-        });
-        loop {
-            if let Update::Image(reply) = worker
-                .replies
-                .recv_timeout(std::time::Duration::from_secs(30))
-                .unwrap()
-            {
-                assert!(reply.result.rendered().is_some());
-                break;
-            }
-        }
-        let mut expected = None;
-        for token in 1..=5 {
-            if token == 2 {
-                settings.photographic.color_editor.master.hue = 0.8;
-                settings.photographic.color_editor.master.lightness = 0.7;
-            }
-            if token == 3 {
-                settings.parameters.working_scale = Scale::new(2).unwrap();
-            }
-            if token == 4 {
-                settings.white_balance.clear();
-                settings.color_mode.clear();
-            }
-            if token == 5 {
-                settings.rendering = foveonic::render::Rendering::Monochrome;
-            }
+        let preview = |id, preview_scale| {
+            worker.submit(PreviewRequest {
+                detail: false,
+                framing_preview: false,
+                calibration: None,
+                rendition: Default::default(),
+                id,
+                path: path.clone(),
+                settings: recipe.clone().into_request(),
+                preview_scale,
+                output: "final".into(),
+                comparison: false,
+            });
+            let reply = super::tests::receive(&worker);
+            assert_eq!(reply.request.id, id);
+            let frame = reply.result.unwrap_rendered();
+            assert_eq!(
+                frame.artifact.settings.parameters.working_scale,
+                preview_scale
+            );
+        };
+        let pick = |id, token, recipe: &foveonic::render::Recipe| {
             let began = web_time::Instant::now();
             worker.pick_color(
                 ColorPickRequest {
                     tool: ColorPickTool::Basic,
                     token,
                     path: path.clone(),
-                    settings: settings.clone(),
+                    recipe: recipe.clone(),
                     uv: [0.5, 0.5],
                 },
-                RequestId(1),
+                id,
                 None,
             );
             let reply = loop {
@@ -3280,11 +3287,21 @@ mod color_pick_tests {
                 (weights.iter().sum::<f32>() - 1.).abs() < 1e-5,
                 "{weights:?}"
             );
-            if token == 2 {
-                assert_eq!(expected.unwrap(), weights);
-            } else if token == 1 {
-                expected = Some(weights);
-            }
-        }
+            weights
+        };
+
+        preview(RequestId(1), Scale::new(2).unwrap());
+        let expected = pick(RequestId(1), 1, &recipe);
+        preview(RequestId(2), Scale::NATIVE);
+        assert_eq!(pick(RequestId(2), 2, &recipe), expected);
+
+        recipe.photographic.color_editor.master.hue = 0.8;
+        recipe.photographic.color_editor.master.lightness = 0.7;
+        assert_eq!(pick(RequestId(2), 3, &recipe), expected);
+        recipe.white_balance.clear();
+        recipe.color_mode.clear();
+        pick(RequestId(2), 4, &recipe);
+        recipe.rendering = foveonic::render::Rendering::Monochrome;
+        pick(RequestId(2), 5, &recipe);
     }
 }

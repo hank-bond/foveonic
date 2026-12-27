@@ -22,7 +22,7 @@ fn original_tiger_modes_masks_and_retained_results() {
     let source_hash = fingerprint(bytemuck::cast_slice(source.samples().as_ref()));
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([600, 400]);
     let results = engine
         .render_native_photo(
@@ -51,7 +51,7 @@ fn original_tiger_modes_masks_and_retained_results() {
     assert_eq!(texture.description().space, crate::image::Space::SensorMask);
     assert_eq!(texture.description().extent, [208, 140]);
     for mode in &modes {
-        settings.color_mode = mode.to_string();
+        settings.recipe.color_mode = mode.to_string();
         let image = engine
             .render_native_photo(
                 &mut session,
@@ -84,7 +84,7 @@ fn original_tiger_modes_masks_and_retained_results() {
 fn session_image(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> RenderedImage {
     let artifact = engine
@@ -109,7 +109,7 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
             .orientation = rotation;
         let source_hash = fingerprint(bytemuck::cast_slice(source.samples().as_ref()));
         let mut session = NativePhoto::new(source);
-        let mut settings = Settings::new(
+        let mut settings = RenderRequest::new(
             "Sunlight",
             if rotation == 0 {
                 "Standard"
@@ -117,7 +117,7 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
                 "Portrait"
             },
         );
-        settings.highlight_amount = Some(0.4);
+        settings.recipe.highlight_amount = Some(0.4);
         let full = engine
             .render(session.source(), &settings, &mut Profile::default())
             .unwrap();
@@ -148,11 +148,11 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
         let fast_hash = fingerprint(&fast_bytes);
         drop(fast_bytes);
         let mut edited = settings.clone();
-        edited.exposure = 0.3;
-        edited.reconstruction = Some(crate::noise::Controls {
+        edited.recipe.exposure = 0.3;
+        edited.recipe.reconstruction = Some(crate::noise::Controls {
             chroma: 1,
             luminance: 4,
-            detail: 0.25,
+            color_smooth_crisp: 0.25,
             ..crate::render::family(crate::source::ProcessingFamily::Quattro)
                 .default_noise_controls()
         });

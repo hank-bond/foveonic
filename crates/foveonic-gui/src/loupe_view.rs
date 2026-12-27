@@ -3,7 +3,7 @@
 use crate::{
     editor::Rendition,
     loupe_tool::{self, Geometry},
-    rendering::{matching, request::RenderRequest, smart, worker::RenderResult},
+    rendering::{matching, request::PreviewRequest, smart, worker::RenderResult},
     viewport, App,
 };
 use eframe::egui;
@@ -35,8 +35,8 @@ impl Loupe {
 
 /// Whether the lens can place this image over the view: same geometry, quality
 /// and calibration as the view's request.
-fn placeable(image: &RenderResult, request: &RenderRequest) -> bool {
-    image.processing_quality() == request.processing_quality
+fn placeable(image: &RenderResult, request: &PreviewRequest) -> bool {
+    image.processing_quality() == request.settings.parameters.processing_quality
         && matching::same_image_geometry(&image.request.settings, &request.settings)
         && image.calibration_signature()
             == request
@@ -51,7 +51,14 @@ fn coverage(frame: &RenderResult) -> [u32; 4] {
         .settings
         .parameters
         .preview_region
-        .unwrap_or_else(|| frame.request.settings.crop.pixels(frame.uncropped_extent()))
+        .unwrap_or_else(|| {
+            frame
+                .request
+                .settings
+                .recipe
+                .crop
+                .pixels(frame.uncropped_extent())
+        })
 }
 
 impl App {
@@ -83,7 +90,7 @@ impl App {
             .max_by_key(|frame| {
                 (
                     smart::contains(coverage(frame), visible),
-                    matching::same_authored_edits(&frame.request.settings, settings),
+                    matching::same_preview_content(&frame.request.settings, settings),
                     !frame
                         .artifact
                         .settings
@@ -180,7 +187,10 @@ impl App {
         else {
             return;
         };
-        let window = settings.crop.pixels(settings.rotation.extent(extent));
+        let window = settings
+            .recipe
+            .crop
+            .pixels(settings.recipe.rotation.extent(extent));
         let focus = [
             window[0] as f32 + gesture.focus_uv[0] * (window[2] - window[0]) as f32,
             window[1] as f32 + gesture.focus_uv[1] * (window[3] - window[1]) as f32,

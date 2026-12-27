@@ -2,7 +2,7 @@
 
 use foveonic::{
     profile::{self, Mode, Profile, RenderSettingsSnapshot},
-    render::{Engine, Settings},
+    render::{Engine, RenderRequest},
     source::Source,
 };
 use serde::Deserialize;
@@ -44,7 +44,7 @@ fn simple_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn validate(manifest: &Manifest) -> Result<Vec<Settings>> {
+fn validate(manifest: &Manifest) -> Result<Vec<RenderRequest>> {
     if manifest.schema_version != 1 || !simple_id(&manifest.id) || manifest.requests.is_empty() {
         return Err(
             "verification batch needs schema 1, a simple identity and a finite nonempty queue"
@@ -117,7 +117,7 @@ fn terminal(
     write_new(&request.terminal, &serde_json::to_vec_pretty(&value)?)
 }
 
-fn render(engine: &Engine, request: &Request, settings: &Settings) -> Result<()> {
+fn render(engine: &Engine, request: &Request, settings: &RenderRequest) -> Result<()> {
     write_new(
         &request.events,
         format!(
@@ -147,11 +147,11 @@ fn render(engine: &Engine, request: &Request, settings: &Settings) -> Result<()>
         (
             "session",
             json!({"frontend":"independent_verification","source":request.source,
-            "adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.parameters.processing_quality}),
+            "adapter":engine.adapter_name(),"settings":settings.recipe,"processing_quality":settings.parameters.processing_quality}),
         ),
         (
             "processing",
-            json!({"source":request.source,"settings":settings,"execution":"fresh",
+            json!({"source":request.source,"settings":settings.recipe,"execution":"fresh",
             "effective_scale_divisor":image.settings().parameters.working_scale.divisor()}),
         ),
         (
@@ -240,9 +240,12 @@ mod tests {
         assert!(validate(&empty).is_err());
     }
     fn fixture(root: &Path, id: &str, exposure: f32) -> Request {
-        let settings = Settings {
-            exposure,
-            ..Settings::default()
+        let settings = RenderRequest {
+            recipe: foveonic::render::Recipe {
+                exposure,
+                ..Default::default()
+            },
+            ..RenderRequest::default()
         };
         let snapshot = root.join(format!("{id}-settings.json"));
         std::fs::write(
@@ -274,7 +277,10 @@ mod tests {
         };
         let settings = validate(&manifest).unwrap();
         assert_eq!(
-            settings.iter().map(|s| s.exposure).collect::<Vec<_>>(),
+            settings
+                .iter()
+                .map(|s| s.recipe.exposure)
+                .collect::<Vec<_>>(),
             [0.25, -0.5, 0.25]
         );
         manifest.requests[2].id = "a".into();

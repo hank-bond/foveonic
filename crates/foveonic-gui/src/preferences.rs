@@ -244,11 +244,16 @@ impl Preferences {
     /// The authored recipe with the workspace settings every render uses.
     pub fn with_workspace_settings(
         &self,
-        authored: &foveonic::render::Settings,
-    ) -> foveonic::render::Settings {
-        let mut settings = authored.clone();
-        settings.parameters.adaptive_tone_tuning = self.adaptive_tone_tuning;
-        settings
+        authored: &foveonic::render::Recipe,
+    ) -> foveonic::render::RenderRequest {
+        foveonic::render::RenderRequest {
+            recipe: authored.clone(),
+            parameters: foveonic::render::RenderParameters {
+                adaptive_tone_tuning: self.adaptive_tone_tuning,
+                processing_quality: self.processing_quality,
+                ..Default::default()
+            },
+        }
     }
 
     /// Whether an image rendered with `rendered` shows the `authored` edits under
@@ -256,10 +261,10 @@ impl Preferences {
     /// geometry the authored recipe does not, so they are compared as edits.
     pub fn renders_edits(
         &self,
-        rendered: &foveonic::render::Settings,
-        authored: &foveonic::render::Settings,
+        rendered: &foveonic::render::RenderRequest,
+        authored: &foveonic::render::Recipe,
     ) -> bool {
-        crate::rendering::matching::same_authored_edits(
+        crate::rendering::matching::same_preview_content(
             rendered,
             &self.with_workspace_settings(authored),
         )
@@ -507,16 +512,21 @@ impl Drop for Writer {
 mod tests {
     #[test]
     fn an_image_rendered_under_speed_or_custom_tuning_still_shows_the_edits() {
-        let authored = foveonic::render::Settings::new("", "");
+        let authored = foveonic::render::Recipe::new("", "");
         let mut preferences = super::Preferences {
             processing_quality: foveonic::render::ProcessingQuality::Speed,
             ..Default::default()
         };
         preferences.adaptive_tone_tuning.strong.shadows = 0.3;
         let rendered = preferences.with_workspace_settings(&authored);
-        assert_ne!(
-            rendered, authored,
-            "rendered settings carry workspace values"
+        assert_eq!(rendered.recipe, authored);
+        assert_eq!(
+            rendered.parameters.processing_quality,
+            foveonic::render::ProcessingQuality::Speed
+        );
+        assert_eq!(
+            rendered.parameters.adaptive_tone_tuning,
+            preferences.adaptive_tone_tuning
         );
         assert!(preferences.renders_edits(&rendered, &authored));
         let mut edited = authored.clone();
@@ -1007,7 +1017,7 @@ mod tests {
     #[test]
     fn named_section_presets_and_family_defaults_survive_application_storage() {
         let mut prefs = Preferences::default();
-        let recipe = foveonic::render::Settings {
+        let recipe = foveonic::render::Recipe {
             exposure: 0.4,
             ..Default::default()
         };
@@ -1037,7 +1047,7 @@ mod tests {
             organizer: Organizer::List,
             ..Default::default()
         };
-        let recipe = foveonic::render::Settings::default();
+        let recipe = foveonic::render::Recipe::default();
         let entries = crate::editor::Scope::All.entries(&recipe, Merrill);
         let editor = &mut prefs.shared.editor;
         editor.save("Portrait", |_| true, entries.clone()).unwrap();
@@ -1182,7 +1192,7 @@ mod preview_tests {
             serde_json::from_slice::<Preferences>(&encoded).unwrap(),
             prefs
         );
-        let settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let settings = foveonic::render::Recipe::new("Sunlight", "Standard");
         assert!(
             !String::from_utf8(foveonic::sidecar::encode(&settings).unwrap())
                 .unwrap()

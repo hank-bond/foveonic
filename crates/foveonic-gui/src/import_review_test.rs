@@ -112,7 +112,7 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
             let path = source.path().join(name);
             // Hiding needs filesystem metadata only; the saved recipe avoids decoding.
             fs::write(&path, b"camera bytes").unwrap();
-            foveonic::sidecar::save(&path, &foveonic::render::Settings::new("Shade", "Vivid"))
+            foveonic::sidecar::save(&path, &foveonic::render::Recipe::new("Shade", "Vivid"))
                 .unwrap();
             path
         })
@@ -161,7 +161,7 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
     let source = tempfile::tempdir().unwrap();
     let path = source.path().join("photo.x3f");
     fs::write(&path, b"camera bytes").unwrap();
-    foveonic::sidecar::save(&path, &foveonic::render::Settings::new("Shade", "Vivid")).unwrap();
+    foveonic::sidecar::save(&path, &foveonic::render::Recipe::new("Shade", "Vivid")).unwrap();
     let handled = tempfile::tempdir().unwrap();
     let mut history = History::default();
     history.set(Record {
@@ -195,14 +195,64 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
 }
 
 #[test]
+#[ignore = "originals"]
+fn process_waits_only_for_edits_to_batch_photos() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let a = directory.path().join("a.x3f");
+    let b = directory.path().join("b.x3f");
+    let fixture = foveonic::test_originals().join("blue-parking-sign.x3f");
+    link_or_copy(&fixture, &a);
+    link_or_copy(&fixture, &b);
+    for import in [false, true] {
+        let context = egui::Context::default();
+        let cache = Arc::new(Cache::new());
+        let exports = crate::rendering::worker::Exports::disconnected();
+        let mut review = Review::new(exports, cache.clone(), context.clone());
+        let mut sidecars = sidecars::Session::new(context.clone(), false, cache);
+        let mut browser = Browser::new(context);
+        browser.import_mode = import;
+        browser.files = vec![a.clone(), b.clone()];
+        browser.reindex_files();
+        review.rescan(&mut browser, Some(destination.path()));
+        sidecars.apply_unloaded(
+            a.clone(),
+            [("/exposure".into(), serde_json::json!(0.5))].into(),
+        );
+        // Do not receive the paste reply until we have checked both selections.
+        for target in [&a, &b] {
+            if import {
+                browser.marks.clear();
+                browser.marks.insert(target.clone(), Mark::Pick);
+                browser.refresh_filter();
+            } else {
+                review.prepare_browse(&browser, Some(target));
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while review.scanning {
+                review.update(&mut browser);
+                assert!(Instant::now() < deadline, "batch scan timed out");
+                foveonic::platform::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                review.ready(&browser, &sidecars),
+                target == &b,
+                "import={import} target={target:?}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "gpu originals"]
 fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_policy() {
     use crate::preferences::Organizer;
     use foveonic::{
-        export::{self, Output},
+        export,
         importing::{ConflictPolicy, Identity},
         output::Format,
-        render::{Engine, Settings},
+        render::{Engine, ProcessingSections, Recipe, RenderParameters, TiffColorSpace},
+        shared_settings::{Library, RecipeSource},
     };
     let directory = tempfile::tempdir().unwrap();
     let fixture = foveonic::test_originals().join("blue-parking-sign.x3f");
@@ -219,8 +269,9 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     let mut recipes: Vec<_> = [0.1, 0.6]
         .into_iter()
         .map(|exposure| {
-            let mut settings = Settings::new("Sunlight", "Standard");
+            let mut settings = Recipe::new("Sunlight", "Standard");
             settings.exposure = exposure;
+            settings.saturation = 0.;
             settings
         })
         .collect();
@@ -289,15 +340,43 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     let mut sidecars = sidecars::Session::new(context.clone(), true, cache.clone());
     recipes[0].exposure = 1.2;
     sidecars.apply(paths[0].clone(), recipes[0].clone());
-    let priority = cache.priority().demand(Priority::Viewport);
-    let mut options = processing::Settings {
-        format: Format::Tiff,
+    let sections = ProcessingSections {
+        saturation: false,
         ..Default::default()
     };
+    let mut options = processing::Settings {
+        tiff_sections: sections,
+        format: Format::Tiff,
+        tiff_color_space: Some(TiffColorSpace::AdobeRgb),
+        ..Default::default()
+    };
+    // The second photo has a scanned recipe, but two later pastes are still pending.
+    recipes[1].exposure = 1.7;
+    for exposure in [0.8, recipes[1].exposure] {
+        sidecars.apply_unloaded(
+            paths[1].clone(),
+            [("/exposure".into(), serde_json::json!(exposure))].into(),
+        );
+    }
+    assert!(!review.ready(&browser, &sidecars));
+    review.submit(Default::default(), &browser, &sidecars, &options);
+    assert_eq!(review.worker.progress().total, 0);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !review.ready(&browser, &sidecars) {
+        sidecars.receive();
+        assert!(Instant::now() < deadline, "paste did not finish");
+        foveonic::platform::thread::sleep(Duration::from_millis(5));
+    }
+    let priority = cache.priority().demand(Priority::Viewport);
     review.submit(Default::default(), &browser, &sidecars, &options);
     assert_eq!(review.worker.progress().total, 2);
-    assert!(!review.ready(&browser), "a second batch must wait");
+    assert!(
+        !review.ready(&browser, &sidecars),
+        "a second batch must wait"
+    );
     options.format = Format::Dng;
+    options.tiff_color_space = None;
+    options.tiff_sections.saturation = true;
     options.conflict = ConflictPolicy::Rename;
     assert_eq!(options.formats(), [Format::Dng]);
     assert_eq!(options.conflict, ConflictPolicy::Rename);
@@ -306,32 +385,38 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     sidecars.apply(paths[0].clone(), later);
     browser.files.clear();
     review.prepare_browse(&browser, None);
-    let source = Arc::new(foveonic::source::Source::open(&fixture).unwrap());
-    let exports: Vec<_> = recipes
+    // Give the CLI conversion the same recipes the GUI held at submission.
+    let inputs: Vec<_> = recipes
         .iter()
         .enumerate()
         .map(|(index, recipe)| {
-            let output = Output {
-                path: directory.path().join(format!("expected-{index}.tiff")),
-                format: Format::Tiff,
-                options: foveonic::export::OutputOptions {
-                    tiff_color_space: None,
-                    encoding: Default::default(),
-                    sections: Default::default(),
-                    conflict: ConflictPolicy::Overwrite,
-                },
-            };
-            // The batch exports each recipe as the editor opens it.
-            let (opened, _) = foveonic::render::RecipeDefaults::default()
-                .open(Some(recipe), &source.metadata.record)
-                .unwrap();
-            export::Export::plan(&opened, &source.metadata, &fixture, &output).unwrap()
+            let path = directory.path().join(format!("expected-{index}.x3f"));
+            link_or_copy(&fixture, &path);
+            foveonic::sidecar::save(&path, recipe).unwrap();
+            path
         })
+        .collect();
+    let conversion = export::Conversion {
+        recipe: RecipeSource::Sidecar,
+        entries: Default::default(),
+        parameters: RenderParameters {
+            processing_sections: sections,
+            tiff_color_space: Some(TiffColorSpace::AdobeRgb),
+            ..Default::default()
+        },
+        destination: export::Destination::BesideOriginals,
+        format: Format::Tiff,
+        options: export::OutputOptions::default(),
+    };
+    let exports: Vec<_> = export::plan_conversion(&inputs, &conversion, &Library::default())
+        .unwrap()
+        .into_iter()
+        .map(|plan| plan.unwrap().0)
         .collect();
     export::Exporter::new(engine.executor(foveonic::priority::Priority::Viewport)).run(
         &exports,
         Default::default(),
-        |_| Ok(source.clone()),
+        |export| foveonic::source::Source::open(export.photo()).map(Arc::new),
         |_, result, _| result.unwrap(),
     );
     assert_eq!(review.worker.progress().completed, 0, "foreground must win");
@@ -363,9 +448,10 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         );
     }
     for (index, name) in ["photo.tiff", "photo-1.tiff"].into_iter().enumerate() {
-        assert_eq!(
-            fs::read(destination.join(name)).unwrap(),
-            fs::read(directory.path().join(format!("expected-{index}.tiff"))).unwrap()
+        let expected = directory.path().join(format!("expected-{index}.tiff"));
+        assert!(
+            fs::read(destination.join(name)).unwrap() == fs::read(expected).unwrap(),
+            "{name} differs from its CLI conversion"
         );
     }
     assert_eq!(

@@ -4,7 +4,7 @@ use crate::{
     image::Space,
     inspection::Content,
     profile::{Mode, Profile},
-    render::{Engine, NativePhoto, PhotographicMethod, Rendering, Scale, Settings},
+    render::{Engine, NativePhoto, PhotographicMethod, RenderRequest, Rendering, Scale},
     source::Source,
 };
 use std::sync::Arc;
@@ -23,10 +23,11 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             let mut settings = family
                 .editing_defaults(&source.metadata.record, rendering)
-                .unwrap();
+                .unwrap()
+                .into_request();
             settings.parameters.processing_quality = policy;
-            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = family.default_color_mode(&source.metadata);
+            settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.recipe.color_mode = family.default_color_mode(&source.metadata);
             let neutral = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
@@ -36,8 +37,8 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
             let mut automatic_pixels = None;
             let mut color = None;
             for (amount, manual) in [(0., false), (35., false), (35., true), (0., false)] {
-                settings.dehaze.amount = amount;
-                settings.dehaze.shadow = if manual { color } else { None };
+                settings.recipe.dehaze.amount = amount;
+                settings.recipe.dehaze.shadow = if manual { color } else { None };
                 let mut artifacts = engine
                     .render_native_photo(
                         &mut session,
@@ -97,11 +98,12 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata);
-    settings.dehaze.amount = 35.;
-    settings.dehaze.shadow = None;
+        .unwrap()
+        .into_request();
+    settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+    settings.recipe.dehaze.amount = 35.;
+    settings.recipe.dehaze.shadow = None;
     assert!(settings.regional_preview_available(&source.metadata));
     for policy in [
         crate::render::ProcessingQuality::Quality,
@@ -205,7 +207,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
         settings.parameters.working_scale = Scale::new(2).unwrap();
         settings.parameters.preview_region = None;
         for amount in [35., 45., 35.] {
-            settings.dehaze.amount = amount;
+            settings.recipe.dehaze.amount = amount;
             let mut profile = Profile::new(Mode::Wall);
             let mut artifacts = engine
                 .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
@@ -241,10 +243,11 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
             .editing_defaults(&source.metadata.record, rendering)
-            .unwrap();
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata);
-        settings.dehaze.amount = 35.;
+            .unwrap()
+            .into_request();
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+        settings.recipe.dehaze.amount = 35.;
         let started = web_time::Instant::now();
         let mut session = NativePhoto::new(source.clone());
         let mut artifacts = engine
@@ -301,7 +304,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
         .unwrap();
         let appearance =
             super::super::prepare_dng_appearance(&source.metadata, &settings, stats).unwrap();
-        let inverse = if settings.is_monochrome() {
+        let inverse = if settings.recipe.is_monochrome() {
             appearance.technical_from_monochrome().unwrap()
         } else {
             appearance.technical_from_native().unwrap()
@@ -325,7 +328,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
                     target[i]
                 );
             }
-            if settings.is_monochrome() {
+            if settings.recipe.is_monochrome() {
                 assert_eq!(target[i][0], target[i][1]);
                 assert_eq!(target[i][1], target[i][2]);
             }
@@ -357,7 +360,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
             .any(|t| t.stage == "estimate haze color"));
         let mut warm_ms = 0.;
         for amount in [45., 35.] {
-            settings.dehaze.amount = amount;
+            settings.recipe.dehaze.amount = amount;
             let start = web_time::Instant::now();
             let mut profile = Profile::new(Mode::Wall);
             let mut artifacts = engine
@@ -405,22 +408,21 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
             .editing_defaults(&source.metadata.record, rendering)
-            .unwrap();
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata);
-        settings
-            .photographic
-            .color_editor
-            .advanced
-            .push(crate::render::AdvancedColorRange {
+            .unwrap()
+            .into_request();
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+        settings.recipe.photographic.color_editor.advanced.push(
+            crate::render::AdvancedColorRange {
                 width: 360.,
                 adjustment: crate::nodes::finish::color_editor::Adjustment {
                     lightness: -0.3,
                     ..Default::default()
                 },
                 ..Default::default()
-            });
-        settings.exposure = -0.5;
+            },
+        );
+        settings.recipe.exposure = -0.5;
         let mut artifacts = engine
             .render_artifacts(
                 &source,
@@ -448,7 +450,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
         .unwrap();
         let appearance =
             super::super::prepare_dng_appearance(&source.metadata, &settings, statistics).unwrap();
-        let reverse = if settings.is_monochrome() {
+        let reverse = if settings.recipe.is_monochrome() {
             appearance.technical_from_monochrome().unwrap()
         } else {
             appearance.technical_from_native().unwrap()
@@ -467,7 +469,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
                     expected_values[i]
                 );
             }
-            if settings.is_monochrome() {
+            if settings.recipe.is_monochrome() {
                 assert_eq!(expected_values[i][0], expected_values[i][1]);
                 assert_eq!(expected_values[i][1], expected_values[i][2]);
                 assert_eq!(actual_values[i][0], actual_values[i][1]);
@@ -476,7 +478,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
         }
         let mut session = NativePhoto::new(source.clone());
         for enabled in [true, false, true] {
-            settings.photographic.color_editor.advanced.ranges[0].enabled = enabled;
+            settings.recipe.photographic.color_editor.advanced.ranges[0].enabled = enabled;
             let mut result = engine
                 .render_native_photo(
                     &mut session,
@@ -508,20 +510,24 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
     let saved = std::env::var_os("FOVEONIC_EDIT_RECIPE")
         .map(|p| crate::sidecar::decode(&std::fs::read(p).unwrap()).unwrap());
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut s = saved.clone().unwrap_or_else(|| {
-            family
-                .editing_defaults(&source.metadata.record, rendering)
-                .unwrap()
-        });
-        s.rendering = rendering;
-        if s.white_balance.is_empty() {
-            s.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        let mut s = saved
+            .clone()
+            .map(crate::render::Recipe::into_request)
+            .unwrap_or_else(|| {
+                family
+                    .editing_defaults(&source.metadata.record, rendering)
+                    .unwrap()
+                    .into_request()
+            });
+        s.recipe.rendering = rendering;
+        if s.recipe.white_balance.is_empty() {
+            s.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
         }
-        if s.color_mode.is_empty() {
-            s.color_mode = family.default_color_mode(&source.metadata);
+        if s.recipe.color_mode.is_empty() {
+            s.recipe.color_mode = family.default_color_mode(&source.metadata);
         }
-        s.photographic.tone_method = PhotographicMethod::Universal;
-        s.photographic.color_editor = crate::render::ColorEditorControls::from_lightness([
+        s.recipe.photographic.tone_method = PhotographicMethod::Universal;
+        s.recipe.photographic.color_editor = crate::render::ColorEditorControls::from_lightness([
             0.06,
             (0.06 + 0.87) * 0.5,
             0.87,
@@ -531,20 +537,20 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
             (0. + 0.) * 0.5,
             0.,
         ]);
-        s.tonal_ranges = crate::render::TonalRanges {
+        s.recipe.tonal_ranges = crate::render::TonalRanges {
             blacks: 0.22,
             shadows: -0.5,
             highlights: -1.,
             whites: -0.63,
         };
-        s.photographic.sharpening.method = PhotographicMethod::Universal;
-        s.photographic.sharpening.amount = 0.;
-        s.photographic.brightness = 0.25;
+        s.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
+        s.recipe.photographic.sharpening.amount = 0.;
+        s.recipe.photographic.brightness = 0.25;
         let mut neutral = s.clone();
-        neutral.photographic.brightness = 0.;
-        neutral.tonal_ranges = Default::default();
-        neutral.photographic.local_contrast = 0.;
-        neutral.photographic.color_editor = Default::default();
+        neutral.recipe.photographic.brightness = 0.;
+        neutral.recipe.tonal_ranges = Default::default();
+        neutral.recipe.photographic.local_contrast = 0.;
+        neutral.recipe.photographic.color_editor = Default::default();
         let plain = engine
             .render_dng_base(&source, &neutral, &mut Profile::default())
             .unwrap();
@@ -552,8 +558,8 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
         let plain_bytes = engine.readback_image(&plain).unwrap();
         drop(plain);
         for amount in [0.21, 1., -1.] {
-            s.photographic.local_contrast = amount;
-            s.photographic.sharpening.amount = 0.8;
+            s.recipe.photographic.local_contrast = amount;
+            s.recipe.photographic.sharpening.amount = 0.8;
             let mut a = engine
                 .render_artifacts(
                     &source,
@@ -608,9 +614,9 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
             }
         }
         let mut hidden = s.clone();
-        hidden.tone_enabled = false;
-        hidden.color_editor_enabled = false;
-        hidden.sharpening_enabled = false;
+        hidden.recipe.tone_enabled = false;
+        hidden.recipe.color_editor_enabled = false;
+        hidden.recipe.sharpening_enabled = false;
         let bypass = engine
             .render_dng_base(&source, &hidden, &mut Profile::default())
             .unwrap();
@@ -631,7 +637,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
         s.parameters.working_scale = Scale::NATIVE;
         s.parameters.preview_region = None;
         let mut session = NativePhoto::new(source.clone());
-        let render = |session: &mut NativePhoto, s: &Settings, p: &mut Profile| {
+        let render = |session: &mut NativePhoto, s: &RenderRequest, p: &mut Profile| {
             let mut a = engine
                 .render_native_photo(session, s, &["final"], || false, p)
                 .unwrap()
@@ -639,7 +645,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
             Box::new(a.remove(0).content.into_image().expect("image"))
         };
         let _ = render(&mut session, &s, &mut Profile::default());
-        s.photographic.local_contrast = 0.31;
+        s.recipe.photographic.local_contrast = 0.31;
         let mut p = Profile::new(Mode::Wall);
         let cached = render(&mut session, &s, &mut p);
         assert!(
@@ -671,23 +677,25 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
             .editing_defaults(&source.metadata.record, rendering)
-            .unwrap();
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata);
-        settings.photographic.tone_method = PhotographicMethod::Universal;
-        settings.photographic.saturation_method = crate::render::PhotographicMethod::Universal;
-        settings.photographic.brightness = 0.4;
-        settings.photographic.perceptual.saturation = 0.2;
-        settings.photographic.color_editor.bands[0].lightness = 0.4;
-        settings.tonal_ranges.shadows = 0.3;
-        settings.photographic.local_contrast = 0.2;
-        settings.photographic.sharpening.method = PhotographicMethod::Universal;
-        settings.photographic.sharpening.amount = 0.6;
-        let authored = serde_json::to_vec(&settings).unwrap();
+            .unwrap()
+            .into_request();
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+        settings.recipe.photographic.tone_method = PhotographicMethod::Universal;
+        settings.recipe.photographic.saturation_method =
+            crate::render::PhotographicMethod::Universal;
+        settings.recipe.photographic.brightness = 0.4;
+        settings.recipe.photographic.perceptual.saturation = 0.2;
+        settings.recipe.photographic.color_editor.bands[0].lightness = 0.4;
+        settings.recipe.tonal_ranges.shadows = 0.3;
+        settings.recipe.photographic.local_contrast = 0.2;
+        settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
+        settings.recipe.photographic.sharpening.amount = 0.6;
+        let authored = serde_json::to_vec(&settings.recipe).unwrap();
         let mut explicit = settings.clone();
-        explicit.tone_enabled = false;
-        explicit.saturation_enabled = false;
-        explicit.sharpening_enabled = false;
+        explicit.recipe.tone_enabled = false;
+        explicit.recipe.saturation_enabled = false;
+        explicit.recipe.sharpening_enabled = false;
         let expected_image = engine
             .render_dng_base(&source, &explicit, &mut Profile::default())
             .unwrap();
@@ -735,7 +743,7 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
                 .iter()
                 .all(|v| v.is_finite()));
         }
-        assert_eq!(serde_json::to_vec(&settings).unwrap(), authored);
+        assert_eq!(serde_json::to_vec(&settings.recipe).unwrap(), authored);
     }
 }
 
@@ -748,23 +756,24 @@ fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() 
     let engine = Engine::test_executor();
     let mut s = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    s.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    s.color_mode = family.default_color_mode(&source.metadata);
-    s.photographic.tone_method = PhotographicMethod::Reference;
+        .unwrap()
+        .into_request();
+    s.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    s.recipe.color_mode = family.default_color_mode(&source.metadata);
+    s.recipe.photographic.tone_method = PhotographicMethod::Reference;
     let baseline = engine.render(&source, &s, &mut Profile::default()).unwrap();
     let expected = engine.readback_image(&baseline).unwrap();
     drop(baseline);
-    s.photographic.saturation_method = crate::render::PhotographicMethod::Universal;
+    s.recipe.photographic.saturation_method = crate::render::PhotographicMethod::Universal;
     let neutral = engine.render(&source, &s, &mut Profile::default()).unwrap();
     assert_eq!(engine.readback_image(&neutral).unwrap(), expected);
     drop(neutral);
     drop(expected);
-    s.tonal_ranges.shadows = 0.3;
-    s.tonal_ranges.highlights = -0.4;
-    s.photographic.brightness = 0.3;
-    s.photographic.perceptual.saturation = 0.15;
-    s.photographic.perceptual.contrast = -0.3;
+    s.recipe.tonal_ranges.shadows = 0.3;
+    s.recipe.tonal_ranges.highlights = -0.4;
+    s.recipe.photographic.brightness = 0.3;
+    s.recipe.photographic.perceptual.saturation = 0.15;
+    s.recipe.photographic.perceptual.contrast = -0.3;
     let mut session = NativePhoto::new(source.clone());
     let _ = engine
         .render_native_photo(
@@ -775,16 +784,16 @@ fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() 
             &mut Profile::default(),
         )
         .unwrap();
-    s.photographic.perceptual.contrast = 0.4;
-    s.prevent_color_clipping = false;
-    s.photographic.perceptual.saturation = 2.;
-    s.photographic.color_editor.master.saturation = 2.;
+    s.recipe.photographic.perceptual.contrast = 0.4;
+    s.recipe.prevent_color_clipping = false;
+    s.recipe.photographic.perceptual.saturation = 2.;
+    s.recipe.photographic.color_editor.master.saturation = 2.;
     let mut range = crate::render::AdvancedColorRange {
         width: 360.,
         ..Default::default()
     };
     range.adjustment.saturation = 2.;
-    s.photographic.color_editor.advanced.push(range);
+    s.recipe.photographic.color_editor.advanced.push(range);
     let mut profile = Profile::new(Mode::Wall);
     let mut cached = engine
         .render_native_photo(&mut session, &s, &["final"], || false, &mut profile)
@@ -835,7 +844,7 @@ fn scope_normalization_follows_declared_linear_white() {
                 [4, 1],
                 Default::default(),
             )),
-            settings: Settings::default(),
+            settings: RenderRequest::default(),
             dehaze_basis: None,
             owner: engine.owner.clone(),
             regional: None,
@@ -865,19 +874,20 @@ fn original_reference_sharpening_bypass_matches_neutral_universal() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
             .editing_defaults(&source.metadata.record, rendering)
-            .unwrap();
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata);
-        settings.sharpen_amount = Some(1.3);
-        settings.sharpening_enabled = false;
+            .unwrap()
+            .into_request();
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+        settings.recipe.sharpen_amount = Some(1.3);
+        settings.recipe.sharpening_enabled = false;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let baseline = engine.readback_image(&image).unwrap();
         drop(image);
-        settings.sharpening_enabled = true;
-        settings.photographic.sharpening.method = PhotographicMethod::Universal;
-        settings.photographic.sharpening.amount = 0.;
+        settings.recipe.sharpening_enabled = true;
+        settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
+        settings.recipe.photographic.sharpening.amount = 0.;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -910,49 +920,56 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    if settings.white_balance.is_empty() {
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        .unwrap()
+        .into_request();
+    if settings.recipe.white_balance.is_empty() {
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
-    if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata);
+    if settings.recipe.color_mode.is_empty() {
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
     }
-    settings.photographic.color_editor.master.hue = 0.3;
-    settings.white_balance_bias = crate::render::WhiteBalanceBias {
+    settings.recipe.photographic.color_editor.master.hue = 0.3;
+    settings.recipe.white_balance_bias = crate::render::WhiteBalanceBias {
         neutral: None,
         warmth: 0.35,
         tint: -0.2,
     };
-    settings.photographic.color_editor.master.saturation = -0.2;
-    settings.prevent_color_clipping = prevent;
+    settings.recipe.photographic.color_editor.master.saturation = -0.2;
+    settings.recipe.prevent_color_clipping = prevent;
     if !prevent {
-        settings.photographic.color_editor.master.saturation = 2.;
+        settings.recipe.photographic.color_editor.master.saturation = 2.;
         let mut range = crate::render::AdvancedColorRange {
             width: 360.,
             ..Default::default()
         };
         range.adjustment.saturation = 2.;
-        settings.photographic.color_editor.advanced.push(range);
+        settings
+            .recipe
+            .photographic
+            .color_editor
+            .advanced
+            .push(range);
     }
-    settings.photographic.color_editor.bands[0].lightness = 0.1;
+    settings.recipe.photographic.color_editor.bands[0].lightness = 0.1;
     // Exercise Universal saturation independently of the Tone method.
-    settings.photographic.tone_method = if perceptual {
+    settings.recipe.photographic.tone_method = if perceptual {
         PhotographicMethod::Reference
     } else {
         PhotographicMethod::Universal
     };
     if perceptual {
-        settings.photographic.saturation_method = crate::render::PhotographicMethod::Universal;
-        settings.photographic.brightness = 0.2;
-        settings.photographic.perceptual.saturation = if prevent { 0.3 } else { 2. };
-        settings.photographic.perceptual.contrast = -0.4;
-        settings.tonal_ranges.highlights = -0.5;
-        settings.photographic.perceptual.bands[0].saturation = -0.2;
+        settings.recipe.photographic.saturation_method =
+            crate::render::PhotographicMethod::Universal;
+        settings.recipe.photographic.brightness = 0.2;
+        settings.recipe.photographic.perceptual.saturation = if prevent { 0.3 } else { 2. };
+        settings.recipe.photographic.perceptual.contrast = -0.4;
+        settings.recipe.tonal_ranges.highlights = -0.5;
+        settings.recipe.photographic.perceptual.bands[0].saturation = -0.2;
     }
-    settings.tonal_ranges.shadows = 0.2;
-    settings.photographic.local_contrast = 0.2;
-    settings.photographic.sharpening.method = PhotographicMethod::Universal;
-    settings.photographic.sharpening.amount = 0.3;
+    settings.recipe.tonal_ranges.shadows = 0.2;
+    settings.recipe.photographic.local_contrast = 0.2;
+    settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
+    settings.recipe.photographic.sharpening.amount = 0.3;
     let mut artifacts = engine
         .render_artifacts(
             &source,
@@ -1017,20 +1034,21 @@ fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    if settings.white_balance.is_empty() {
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        .unwrap()
+        .into_request();
+    if settings.recipe.white_balance.is_empty() {
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
-    if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata);
+    if settings.recipe.color_mode.is_empty() {
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
     }
-    settings.tone_enabled = false;
-    settings.photographic.color_editor.master.hue = 0.4;
-    settings.photographic.color_editor.master.saturation = -0.2;
-    settings.photographic.color_editor.bands[0].lightness = 0.2;
-    let authored = settings.photographic.color_editor;
+    settings.recipe.tone_enabled = false;
+    settings.recipe.photographic.color_editor.master.hue = 0.4;
+    settings.recipe.photographic.color_editor.master.saturation = -0.2;
+    settings.recipe.photographic.color_editor.bands[0].lightness = 0.2;
+    let authored = settings.recipe.photographic.color_editor;
     for dng in [false, true] {
-        let render = |s: &Settings| {
+        let render = |s: &RenderRequest| {
             let mut profile = Profile::new(Mode::Wall);
             let image = if dng {
                 engine.render_dng_base(&source, s, &mut profile)
@@ -1041,10 +1059,10 @@ fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
             (engine.readback_image(&image).unwrap(), profile)
         };
         let mut neutral = settings.clone();
-        neutral.photographic.color_editor = Default::default();
+        neutral.recipe.photographic.color_editor = Default::default();
         let expected = render(&neutral).0;
         let mut disabled = settings.clone();
-        disabled.color_editor_enabled = false;
+        disabled.recipe.color_editor_enabled = false;
         let (off, profile) = render(&disabled);
         assert_eq!(off, expected);
         assert!(!profile
@@ -1059,8 +1077,8 @@ fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
         let mut excluded = settings.clone();
         excluded.parameters.processing_sections.color_editor = false;
         assert_eq!(render(&excluded).0, expected);
-        assert_eq!(disabled.photographic.color_editor, authored);
-        assert_eq!(excluded.photographic.color_editor, authored);
+        assert_eq!(disabled.recipe.photographic.color_editor, authored);
+        assert_eq!(excluded.recipe.photographic.color_editor, authored);
     }
 }
 
@@ -1078,9 +1096,10 @@ fn check_white_balance_dng(custom: bool) {
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata);
+        .unwrap()
+        .into_request();
+    settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.recipe.color_mode = family.default_color_mode(&source.metadata);
     let original = engine
         .render_dng_base(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -1107,7 +1126,7 @@ fn check_white_balance_dng(custom: bool) {
     };
     let baseline_pixels = engine.readback_image(&baseline).unwrap();
     drop(baseline);
-    settings.white_balance_bias = crate::render::WhiteBalanceBias {
+    settings.recipe.white_balance_bias = crate::render::WhiteBalanceBias {
         neutral: custom.then_some([1.1, 1., 0.7]),
         warmth: 0.35,
         tint: -0.2,
@@ -1144,7 +1163,8 @@ fn check_white_balance_dng(custom: bool) {
     let technical: &[[f32; 3]] = bytemuck::cast_slice(&samples);
     let expected: &[[f32; 3]] = bytemuck::cast_slice(&expected);
     let baseline_pixels: &[[f32; 3]] = bytemuck::cast_slice(&baseline_pixels);
-    let bias = crate::dng::appearance::Matrix(settings.white_balance_bias.matrix(baseline_space));
+    let bias =
+        crate::dng::appearance::Matrix(settings.recipe.white_balance_bias.matrix(baseline_space));
     let original_project = original.technical_from_native().unwrap().inverse().unwrap();
     assert_eq!(technical.len(), expected.len());
     for i in (0..technical.len()).step_by(97) {
@@ -1170,10 +1190,12 @@ fn original_advanced_color_builds_full_fast_and_regional_previews() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata);
+        .unwrap()
+        .into_request();
+    settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.recipe.color_mode = family.default_color_mode(&source.metadata);
     settings
+        .recipe
         .photographic
         .color_editor
         .advanced
@@ -1228,23 +1250,24 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
     ] {
         let mut manual = family
             .editing_defaults(&source.metadata.record, rendering)
-            .unwrap();
-        manual.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        manual.color_mode = family.default_color_mode(&source.metadata);
-        manual.photographic.tone_method = method;
+            .unwrap()
+            .into_request();
+        manual.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        manual.recipe.color_mode = family.default_color_mode(&source.metadata);
+        manual.recipe.photographic.tone_method = method;
         if method == PhotographicMethod::Universal {
-            manual.photographic.base_response = crate::render::BaseResponse::Natural;
+            manual.recipe.photographic.base_response = crate::render::BaseResponse::Natural;
         }
-        manual.exposure = choice.inverse(compensation).unwrap();
+        manual.recipe.exposure = choice.inverse(compensation).unwrap();
         manual.parameters.output_size = Some([320, 213]);
         let baseline = engine
             .render(&source, &manual, &mut Profile::default())
             .unwrap();
         let baseline = engine.readback_image(&baseline).unwrap();
         let mut auto = manual.clone();
-        auto.exposure = 2.75;
-        auto.exposure_auto = true;
-        auto.exposure_auto_compensation = choice;
+        auto.recipe.exposure = 2.75;
+        auto.recipe.exposure_auto = true;
+        auto.recipe.exposure_auto_compensation = choice;
         let mut session = NativePhoto::new(source.clone());
         for _ in 0..2 {
             let mut images = engine
@@ -1263,8 +1286,8 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
                 engine.readback_image(&image).unwrap(),
                 "Auto/manual preview mismatch {rendering:?} {method:?} {choice:?}"
             );
-            assert!(image.settings.exposure_auto);
-            assert_eq!(image.settings.exposure, 2.75);
+            assert!(image.settings.recipe.exposure_auto);
+            assert_eq!(image.settings.recipe.exposure, 2.75);
         }
         let expected = engine
             .render_dng_base(&source, &manual, &mut Profile::default())
@@ -1313,8 +1336,8 @@ fn adaptive_analysis_policy_caps_profile_targets_at_the_working_grid() {
             (BaseResponse::Strong, strong),
         ] {
             for divisor in [1, 2, 4, 8, 16, 64, 1 << 31] {
-                let mut settings = Settings::new("Sunlight", "Standard");
-                settings.photographic.base_response = profile;
+                let mut settings = RenderRequest::new("Sunlight", "Standard");
+                settings.recipe.photographic.base_response = profile;
                 settings.parameters.working_scale = Scale::new(divisor).unwrap();
                 for processing_quality in [
                     crate::render::ProcessingQuality::Quality,
@@ -1358,13 +1381,14 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             let mut settings = family
                 .editing_defaults(&source.metadata.record, rendering)
-                .unwrap();
+                .unwrap()
+                .into_request();
             settings.parameters.processing_quality = policy;
-            settings.photographic.tone_method = PhotographicMethod::Universal;
-            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = family.default_color_mode(&source.metadata);
+            settings.recipe.photographic.tone_method = PhotographicMethod::Universal;
+            settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.recipe.color_mode = family.default_color_mode(&source.metadata);
             for response in [BaseResponse::Natural, BaseResponse::Strong] {
-                settings.photographic.base_response = response;
+                settings.recipe.photographic.base_response = response;
                 let mut qualities: Vec<_> = [1, 2, 4, 8, 16, 64]
                     .into_iter()
                     .map(|divisor| (Scale::new(divisor).unwrap(), None))
@@ -1578,16 +1602,17 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
         let family = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = family
             .editing_defaults(&source.metadata.record, Rendering::Color)
-            .unwrap();
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata);
-        settings.photographic.saturation_method = PhotographicMethod::Reference;
-        settings.saturation = 2.;
+            .unwrap()
+            .into_request();
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+        settings.recipe.photographic.saturation_method = PhotographicMethod::Reference;
+        settings.recipe.saturation = 2.;
         settings.parameters.output_size = Some([400, 400]);
         let mut session = NativePhoto::new(source.clone());
         let mut outputs = Vec::new();
         for protect in [false, true, false] {
-            settings.prevent_color_clipping = protect;
+            settings.recipe.prevent_color_clipping = protect;
             let mut artifacts = engine
                 .render_native_photo(
                     &mut session,
@@ -1616,7 +1641,7 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
             outputs[0], outputs[2],
             "{name}: disabling protection must restore native saturation"
         );
-        settings.prevent_color_clipping = true;
+        settings.recipe.prevent_color_clipping = true;
         let fresh = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -1630,7 +1655,7 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
                 .unwrap()
                 .finish(1.)
                 .unwrap();
-        settings.prevent_color_clipping = false;
+        settings.recipe.prevent_color_clipping = false;
         let unprotected_profile =
             crate::render::dng_appearance(&source.metadata, &settings, Default::default())
                 .unwrap()
@@ -1703,16 +1728,17 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         family
             .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap()
+            .into_request()
     };
-    if settings.white_balance.is_empty() {
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    if settings.recipe.white_balance.is_empty() {
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
-    if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata);
+    if settings.recipe.color_mode.is_empty() {
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
     }
-    settings.photographic.tone_method = PhotographicMethod::Universal;
-    settings.tonal_ranges.shadows = 0.5;
-    settings.tonal_ranges.highlights = -0.5;
+    settings.recipe.photographic.tone_method = PhotographicMethod::Universal;
+    settings.recipe.tonal_ranges.shadows = 0.5;
+    settings.recipe.tonal_ranges.highlights = -0.5;
     settings.parameters.working_scale = Scale::NATIVE;
     settings.parameters.output_size = None;
     assert!(settings.regional_preview_available(&source.metadata));
@@ -1788,12 +1814,13 @@ fn classic_dng_bakes_a_spatial_edit_into_the_photograph_alone() {
         assert_eq!(family.id(), crate::source::ProcessingFamily::Classic);
         let mut plain = family
             .editing_defaults(&source.metadata.record, Rendering::Color)
-            .unwrap();
-        plain.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        plain.color_mode = family.default_color_mode(&source.metadata);
-        plain.photographic.tone_method = PhotographicMethod::Universal;
+            .unwrap()
+            .into_request();
+        plain.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        plain.recipe.color_mode = family.default_color_mode(&source.metadata);
+        plain.recipe.photographic.tone_method = PhotographicMethod::Universal;
         let mut edited = plain.clone();
-        edited.tonal_ranges.shadows = 0.5;
+        edited.recipe.tonal_ranges.shadows = 0.5;
         let photograph = source.metadata.record.extent.shown();
         let [plain, edited] = [&plain, &edited].map(|settings| {
             let base = engine
@@ -1865,9 +1892,9 @@ fn a_colour_guide_window_places_each_sample_on_a_turned_lattice() {
 fn white_balance_inspection_requires_an_active_bias() {
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(4).unwrap();
-    let inspect = |settings: &Settings| {
+    let inspect = |settings: &RenderRequest| {
         engine.render_artifacts(
             &source,
             settings,
@@ -1875,7 +1902,7 @@ fn white_balance_inspection_requires_an_active_bias() {
             &mut Profile::default(),
         )
     };
-    settings.white_balance_bias.warmth = 0.4;
+    settings.recipe.white_balance_bias.warmth = 0.4;
     let pixels = inspect(&settings)
         .unwrap()
         .into_iter()
@@ -1885,6 +1912,6 @@ fn white_balance_inspection_requires_an_active_bias() {
         })
         .collect::<Vec<_>>();
     assert!(pixels[0] == pixels[1]);
-    settings.white_balance_bias.warmth = 0.;
+    settings.recipe.white_balance_bias.warmth = 0.;
     assert!(inspect(&settings).is_err());
 }

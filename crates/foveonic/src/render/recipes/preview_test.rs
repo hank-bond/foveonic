@@ -2,7 +2,7 @@
 
 use crate::{
     profile::Profile,
-    render::{Engine, NativePhoto, Rendering, Scale, Settings},
+    render::{Engine, NativePhoto, RenderRequest, Rendering, Scale},
     source::Source,
 };
 
@@ -15,14 +15,14 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
     let mut retained = crate::recipe::RetainedBytes::default();
     graph.account(&mut retained).unwrap();
     let graph_bytes = retained.bytes();
-    let mut settings = Settings::new("Daylight", "Standard");
-    let mut requested = Settings::new("Auto", "Neutral");
-    settings.white_balance.reserve(41);
-    requested.color_mode.reserve(67);
-    let strings = settings.white_balance.capacity()
-        + settings.color_mode.capacity()
-        + requested.white_balance.capacity()
-        + requested.color_mode.capacity();
+    let mut settings = RenderRequest::new("Daylight", "Standard");
+    let mut requested = RenderRequest::new("Auto", "Neutral");
+    settings.recipe.white_balance.reserve(41);
+    requested.recipe.color_mode.reserve(67);
+    let strings = settings.recipe.white_balance.capacity()
+        + settings.recipe.color_mode.capacity()
+        + requested.recipe.white_balance.capacity()
+        + requested.recipe.color_mode.capacity();
     let prepared = super::PreparedRecipe {
         built: super::BuiltRecipe {
             sampling: None,
@@ -48,12 +48,12 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let metadata = source.metadata.clone();
     let cap = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = Settings::new(
+    let mut settings = RenderRequest::new(
         cap.default_white_balance(&source.metadata).unwrap(),
         cap.default_color_mode(&source.metadata),
     );
-    settings.reconstruction = Some(crate::noise::Controls::default());
-    settings.rendering = Rendering::Color;
+    settings.recipe.reconstruction = Some(crate::noise::Controls::default());
+    settings.recipe.rendering = Rendering::Color;
     let mut session = NativePhoto::new(source);
     let engine = Engine::test_executor();
     let output = std::env::var_os("SMALL_PREVIEW_OUT").map(std::path::PathBuf::from);
@@ -68,8 +68,8 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
     ] {
         settings.parameters.working_scale = quality;
         for (exposure, chroma) in [(0., 0), (0.75, 0), (0.75, 2)] {
-            settings.exposure = exposure;
-            settings.reconstruction.as_mut().unwrap().chroma = chroma;
+            settings.recipe.exposure = exposure;
+            settings.recipe.reconstruction.as_mut().unwrap().chroma = chroma;
             let artifact = engine
                 .render_native_photo(
                     &mut session,
@@ -110,14 +110,14 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
 
 const DELIVERY_ORIGINALS: [&str; 3] = ["dp2-quattro.x3f", "blue-parking-sign.x3f", "sd15.x3f"];
 
-fn delivery_recipe(name: &str) -> (Source, Settings) {
+fn delivery_recipe(name: &str) -> (Source, RenderRequest) {
     let source = Source::open(crate::test_originals().join(name)).unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = Settings::new(
+    let mut settings = RenderRequest::new(
         family.default_white_balance(&source.metadata).unwrap(),
         family.default_color_mode(&source.metadata),
     );
-    family.normalize(&mut settings);
+    family.normalize(&mut settings.recipe);
     settings.parameters.working_scale = Scale::new(4).unwrap();
     (source, settings)
 }
@@ -128,8 +128,8 @@ fn delivery_size_preserves_the_edited_grid_and_resizes_only_at_encoding() {
     let engine = Engine::test_executor();
     for name in DELIVERY_ORIGINALS {
         let (source, mut settings) = delivery_recipe(name);
-        settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-        settings.photographic.local_contrast = 0.35;
+        settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        settings.recipe.photographic.local_contrast = 0.35;
 
         let mut profile = Profile::default();
         let mut whole = engine.render(&source, &settings, &mut profile).unwrap();
@@ -161,7 +161,7 @@ fn whole_photo_delivery_preserves_photographic_cache_versions() {
         let (source, mut settings) = delivery_recipe(name);
         let mut session = NativePhoto::new(source);
         let mut cache_id = None;
-        let mut versions = |settings: &Settings| {
+        let mut versions = |settings: &RenderRequest| {
             let artifacts = engine
                 .render_native_photo(
                     &mut session,
@@ -173,9 +173,9 @@ fn whole_photo_delivery_preserves_photographic_cache_versions() {
                 .unwrap()
                 .unwrap();
             let image = artifacts[0].content.image().unwrap();
-            let expected = settings.rotation.view(
+            let expected = settings.recipe.rotation.view(
                 image.uncropped_view(),
-                settings.crop,
+                settings.recipe.crop,
                 settings.parameters.output_size,
             );
             assert_eq!(image.view(), expected, "{name} framing");
@@ -199,12 +199,12 @@ fn whole_photo_delivery_preserves_photographic_cache_versions() {
 
         let original = versions(&settings);
         let mut cropped = settings.clone();
-        cropped.crop.bounds = [0.1, 0.2, 0.8, 0.9];
+        cropped.recipe.crop.bounds = [0.1, 0.2, 0.8, 0.9];
         assert_eq!(versions(&cropped), original, "{name} crop");
         let mut rotated = settings.clone();
-        rotated.rotation.turns = 1;
+        rotated.recipe.rotation.turns = 1;
         assert_eq!(versions(&rotated), original, "{name} rotation");
-        rotated.rotation.degrees = 2.;
+        rotated.recipe.rotation.degrees = 2.;
         assert_eq!(versions(&rotated), original, "{name} straightening");
         let mut sized = settings.clone();
         sized.parameters.output_size = Some([511, 337]);
@@ -213,7 +213,7 @@ fn whole_photo_delivery_preserves_photographic_cache_versions() {
         converted.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
         assert_eq!(versions(&converted), original, "{name} destination");
 
-        settings.exposure += 0.5;
+        settings.recipe.exposure += 0.5;
         assert_ne!(versions(&settings), original, "{name} exposure");
     }
 }
@@ -223,11 +223,11 @@ fn whole_photo_delivery_preserves_photographic_cache_versions() {
 fn explicit_delivery_size_uses_the_whole_photo_even_with_a_detail_request() {
     let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
-    let mut settings = Settings::new(
+    let mut settings = RenderRequest::new(
         family.default_white_balance(&source.metadata).unwrap(),
         family.default_color_mode(&source.metadata),
     );
-    family.normalize(&mut settings);
+    family.normalize(&mut settings.recipe);
     settings.parameters.preview_region = Some([100, 100, 420, 340]);
     let size = [678, 452];
     settings.parameters.output_size = Some(size);
@@ -243,7 +243,7 @@ fn explicit_delivery_size_uses_the_whole_photo_even_with_a_detail_request() {
 fn working_scale_survives_output_views_monochrome_and_inspection() {
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let cap = crate::render::family_of(&source.metadata).unwrap();
-    let base = Settings::new(
+    let base = RenderRequest::new(
         cap.default_white_balance(&source.metadata).unwrap(),
         cap.default_color_mode(&source.metadata),
     );
@@ -262,7 +262,7 @@ fn working_scale_survives_output_views_monochrome_and_inspection() {
                 &["final"][..]
             }
             2 => {
-                settings.rendering = Rendering::Monochrome;
+                settings.recipe.rendering = Rendering::Monochrome;
                 &["final"][..]
             }
             _ => &["linear.base"][..],
@@ -306,9 +306,10 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
         let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut base = cap
             .editing_defaults(&source.metadata.record, Rendering::Color)
-            .unwrap();
-        base.white_balance = cap.default_white_balance(&source.metadata).unwrap();
-        base.color_mode = cap.default_color_mode(&source.metadata);
+            .unwrap()
+            .into_request();
+        base.recipe.white_balance = cap.default_white_balance(&source.metadata).unwrap();
+        base.recipe.color_mode = cap.default_color_mode(&source.metadata);
         let mut session = NativePhoto::new(source.clone());
         for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
             base.parameters.working_scale = quality;
@@ -330,20 +331,18 @@ fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit(
                 for saturation in [-0.3, 0.4] {
                     let mut settings = base.clone();
                     if advanced {
-                        settings
-                            .photographic
-                            .color_editor
-                            .advanced
-                            .push(advanced_color::Range {
+                        settings.recipe.photographic.color_editor.advanced.push(
+                            advanced_color::Range {
                                 width: 360.,
                                 adjustment: crate::nodes::finish::color_editor::Adjustment {
                                     saturation,
                                     ..Default::default()
                                 },
                                 ..Default::default()
-                            });
+                            },
+                        );
                     } else {
-                        settings.photographic.color_editor.master.saturation = saturation;
+                        settings.recipe.photographic.color_editor.master.saturation = saturation;
                     }
                     let artifact = engine
                         .render_native_photo(

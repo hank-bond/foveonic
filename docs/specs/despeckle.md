@@ -2,15 +2,15 @@
 summary: "Full-image GPU despeckling detects channel extrema and corrects them in deterministic reference order, independently of camera-record repair."
 kind: reference
 status: accepted
-implementation: conforming
+implementation: incomplete
 ---
 
 # Dynamic despeckling
 
 ## Requirements
 
-- Camera-record repair and dynamic despeckling **must** have separate controls and both **must** be enabled by default in the shared engine, GUI, and CLI.
-- Despeckling **must** run after calibration and any enabled camera-record repair, before noise/detail reconstruction and camera color.
+- Where supported, the camera pipeline **must** apply camera-record repair automatically. Dynamic despeckling **must** have a separate [Noise control](./family-controls.md#requirements) enabled by default.
+- Despeckling **must** run after calibration and camera-record repair where supported, before noise/detail reconstruction and camera color.
 - The stage **must** use reference-style metadata-derived channel thresholds, immutable-input extrema detection, and correction equivalent to deterministic bank/row order. Image arithmetic **must** run in shaders.
 - Threshold WB factors **must** match the actual factors applied by calibration, including its 2× scale and selected metadata adjustments. The camera adjustment **must** use the agreed native noise-derived scale without recomputing WB factors.
 - Peak detection **must** preserve the reference's 4095 headroom clamp. Native processing **must** retain valley detection and signed signal values. Reduced working grids **must** detect bright extrema only, as specified by [Merrill speckles](./merrill-speckles.md). Camera-derived scan margins **must** be distinct from the photographic crop.
@@ -20,7 +20,7 @@ implementation: conforming
 
 ## Implementation
 
-`Settings::despeckle` is independent of `Settings::repair`. CLI `--no-despeckle` / `--despeckle` and `--no-repair` / `--repair` control the two stages; both start enabled. Noise reduction follows the camera defaults in the command line and the app alike, which turn it on for Classic and Merrill photographs. Settings remain session-only in the GUI.
+The current CLI exposes separate repair and despeckle switches. The [control migration](../../plans/refactor.md#recipe-layout-trials) retires the camera repair options and keeps despeckling under Noise.
 
 Host preparation derives three 4096-bin float32 threshold tables from calibration's actual float32 WB factors and float32 `DespAdjust`, defaulting to `[15,15,5]`. It receives the already prepared factors rather than reconstructing a separate WB recipe. Integer adjustment vectors do not replace the default. The stage uses the shared native ISO-table despeckle scale, defaulting to neutral noise controls when reconstruction is disabled. Native recipe metadata preparation is separate from tile geometry; it does not require executing reconstruction. The six current originals select scale 1. The independent enabling switch is unchanged. The [WB-scale fix](../../plans/archived/despeckle-wb-scale.md) replaces the earlier mismatched diagnostic WB factors.
 

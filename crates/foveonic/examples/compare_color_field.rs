@@ -1,23 +1,23 @@
 //! Renders saved-sidecar highlight comparisons and measures completed fresh recipes without changing edits.
 use foveonic::{
     profile::{Mode, Profile},
-    render::{ColorFieldApproach, Engine, HighlightMode, Settings},
+    render::{ColorFieldApproach, Engine, HighlightMode, RenderRequest},
     sidecar,
     source::{Result, Source},
 };
 use std::{io::Write, path::PathBuf};
 use web_time::Instant;
 
-fn variants(base: &Settings) -> Vec<(&'static str, Settings)> {
+fn variants(base: &RenderRequest) -> Vec<(&'static str, RenderRequest)> {
     let mut stock = base.clone();
-    stock.highlight_mode = HighlightMode::Classic;
+    stock.recipe.highlight_mode = HighlightMode::Classic;
     let mut auto = stock.clone();
-    auto.highlight_threshold_ev = None;
+    auto.recipe.highlight_threshold_ev = None;
     let mut field = base.clone();
-    field.highlight_mode = HighlightMode::ColorField;
-    field.color_field.approach = ColorFieldApproach::Faithful;
+    field.recipe.highlight_mode = HighlightMode::ColorField;
+    field.recipe.color_field.approach = ColorFieldApproach::Faithful;
     let mut local = field.clone();
-    local.color_field.approach = ColorFieldApproach::LocalGradient;
+    local.recipe.color_field.approach = ColorFieldApproach::LocalGradient;
     vec![
         ("stock-saved", stock),
         ("stock-auto", auto),
@@ -70,7 +70,7 @@ fn main() -> Result<()> {
         }
     }
     if let Some(selected) = &selected {
-        let supported = variants(&Settings::new("Sunlight", "Standard"));
+        let supported = variants(&RenderRequest::new("Sunlight", "Standard"));
         for name in selected {
             if !supported.iter().any(|(value, _)| value == name) {
                 return Err(format!("unsupported comparison variant {name}").into());
@@ -103,18 +103,20 @@ fn main() -> Result<()> {
             continue;
         }
         let source = Source::open(&input)?;
-        let saved = sidecar::load(&input)?.settings();
+        let saved = sidecar::load(&input)?.recipe();
         let sidecar_used = saved.is_some();
-        let base = saved.unwrap_or_else(|| {
-            let mut s = Settings::new("Sunlight", "Standard");
-            s.exposure = -1.5;
-            s
-        });
+        let base = saved
+            .map(foveonic::render::Recipe::into_request)
+            .unwrap_or_else(|| {
+                let mut s = RenderRequest::new("Sunlight", "Standard");
+                s.recipe.exposure = -1.5;
+                s
+            });
         let directory = output.join(&stem);
         std::fs::create_dir(&directory)?;
         std::fs::write(
             directory.join("base-settings.json"),
-            serde_json::to_vec_pretty(&base)?,
+            serde_json::to_vec_pretty(&base.recipe)?,
         )?;
         for (name, settings) in variants(&base) {
             if selected
@@ -133,7 +135,7 @@ fn main() -> Result<()> {
                 let image = match engine.render(&source, &settings, &mut profile) {
                     Ok(v) => v,
                     Err(error) => {
-                        let record = serde_json::json!({"event":"error","scene":stem,"variant":name,"iteration":iteration,"settings":settings,"error":error.to_string()});
+                        let record = serde_json::json!({"event":"error","scene":stem,"variant":name,"iteration":iteration,"settings":settings.recipe,"error":error.to_string()});
                         writeln!(log, "{record}")?;
                         log.flush()?;
                         eprintln!("FAILED {record}");
@@ -147,7 +149,7 @@ fn main() -> Result<()> {
                     .poll(wgpu::PollType::wait_indefinitely())
                     .expect("GPU polling failed");
                 let completed_ms = start.elapsed().as_secs_f64() * 1000.;
-                let record = serde_json::json!({"event":"render","scene":stem,"variant":name,"sidecar_used":sidecar_used,"iteration":iteration,"first":iteration==0,"mode":if gpu{"gpu"}else{"wall"},"submitted_ms":submitted_ms,"completed_ms":completed_ms,"settings":settings,"profile":profile,"activity":engine.gpu_activity().since(before)});
+                let record = serde_json::json!({"event":"render","scene":stem,"variant":name,"sidecar_used":sidecar_used,"iteration":iteration,"first":iteration==0,"mode":if gpu{"gpu"}else{"wall"},"submitted_ms":submitted_ms,"completed_ms":completed_ms,"settings":settings.recipe,"profile":profile,"activity":engine.gpu_activity().since(before)});
                 writeln!(log, "{record}")?;
                 log.flush()?;
                 if iteration == 0 && !no_export {

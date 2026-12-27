@@ -10,8 +10,8 @@ use foveonic::{
     inspection::Content,
     profile::{report, Mode, Profile},
     render::{
-        Engine, NativePhoto, PhotoKey, PhotoRender, Purpose, ReducedPreparation, Resolution, Scale,
-        Settings, WorkingSet,
+        Engine, NativePhoto, PhotoKey, PhotoRender, Purpose, ReducedPreparation, RenderRequest,
+        Resolution, Scale, WorkingSet,
     },
     source::{Result, Source},
 };
@@ -174,7 +174,7 @@ struct Photo {
     source: PathBuf,
     engine: Arc<Engine>,
     session: Session,
-    base: Settings,
+    base: RenderRequest,
     texture: Option<ImageTexture>,
     image: Option<RenderedImage>,
 }
@@ -269,7 +269,7 @@ fn group_event(run: &Run, round: usize, phase: &str) {
 }
 fn render(
     photo: &mut Photo,
-    settings: &Settings,
+    settings: &RenderRequest,
     mode: Mode,
     group: Instant,
 ) -> Result<serde_json::Value> {
@@ -410,45 +410,47 @@ fn render(
         "source": photo.source, "execution":"session", "reduced_reloaded":reduced_reloaded, "started_ms":started_ms,
         "finished_ms":finished_ms, "completed_ms":completed_ms, "profile_started_ms":profile_started_ms,
         "requested_scale_divisor":settings.parameters.working_scale.divisor(), "effective_scale_divisor":effective.divisor(), "extent":extent,
-        "settings":settings,"processing_quality":settings.parameters.processing_quality, "cache_before_bytes":cache_before,
+        "settings":settings.recipe,"processing_quality":settings.parameters.processing_quality, "cache_before_bytes":cache_before,
         "cache_after_bytes":photo.session.cached_bytes(),
         "preparation_bytes":photo.session.cached_preparation_bytes(),
         "engine_preparation_bytes":photo.engine.cached_preparation_bytes(),
         "activity":photo.engine.gpu_activity().since(before), "profile":profile,
     }))
 }
-fn prepare_edit_base(base: &mut Settings, kind: &str) {
+fn prepare_edit_base(base: &mut RenderRequest, kind: &str) {
     use foveonic::render::PhotographicMethod;
     match kind {
         "noise" => {
-            base.reconstruction
+            base.recipe
+                .reconstruction
                 .get_or_insert_with(Default::default)
                 .chroma = 0;
         }
         "luma-noise" => {
-            base.reconstruction
+            base.recipe
+                .reconstruction
                 .get_or_insert_with(Default::default)
                 .luminance = 0;
         }
         "shadows" | "highlights" | "clarity" => {
-            base.tone_enabled = true;
-            base.photographic.tone_method = PhotographicMethod::Universal;
+            base.recipe.tone_enabled = true;
+            base.recipe.photographic.tone_method = PhotographicMethod::Universal;
         }
         "saturation" => {
-            base.photographic.saturation_method = PhotographicMethod::Universal;
+            base.recipe.photographic.saturation_method = PhotographicMethod::Universal;
         }
         "sharpen" => {
-            base.sharpening_enabled = true;
-            base.photographic.sharpening.method = PhotographicMethod::Universal;
+            base.recipe.sharpening_enabled = true;
+            base.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
         }
-        "dehaze" if base.dehaze.amount == 0. => {
-            base.dehaze.amount = 10.;
+        "dehaze" if base.recipe.dehaze.amount == 0. => {
+            base.recipe.dehaze.amount = 10.;
         }
         _ => {}
     }
 }
 
-fn edit(base: &Settings, kind: &str, index: usize, sweep: bool) -> Settings {
+fn edit(base: &RenderRequest, kind: &str, index: usize, sweep: bool) -> RenderRequest {
     let mut settings = base.clone();
     let step = |amplitude: f32, sweep_step: f32| {
         if sweep {
@@ -461,40 +463,43 @@ fn edit(base: &Settings, kind: &str, index: usize, sweep: bool) -> Settings {
     };
     match kind {
         "exposure" => {
-            settings.exposure_auto = false;
-            settings.exposure = (settings.exposure + step(0.25, 0.01)).clamp(-4., 4.);
+            settings.recipe.exposure_auto = false;
+            settings.recipe.exposure = (settings.recipe.exposure + step(0.25, 0.01)).clamp(-4., 4.);
         }
         "noise" => {
             settings
+                .recipe
                 .reconstruction
                 .get_or_insert_with(Default::default)
                 .chroma = if index.is_multiple_of(2) { 1 } else { 2 };
         }
         "luma-noise" => {
             settings
+                .recipe
                 .reconstruction
                 .get_or_insert_with(Default::default)
                 .luminance = if index.is_multiple_of(2) { 1 } else { 2 };
         }
         "shadows" => {
-            settings.tonal_ranges.shadows =
-                (settings.tonal_ranges.shadows + step(0.25, 0.02)).clamp(-2., 2.);
+            settings.recipe.tonal_ranges.shadows =
+                (settings.recipe.tonal_ranges.shadows + step(0.25, 0.02)).clamp(-2., 2.);
         }
         "highlights" => {
-            settings.tonal_ranges.highlights =
-                (settings.tonal_ranges.highlights + step(0.25, 0.02)).clamp(-2., 2.);
+            settings.recipe.tonal_ranges.highlights =
+                (settings.recipe.tonal_ranges.highlights + step(0.25, 0.02)).clamp(-2., 2.);
         }
         "saturation" => {
-            settings.photographic.perceptual.saturation =
-                (settings.photographic.perceptual.saturation + step(0.15, 0.015)).clamp(-1., 1.);
+            settings.recipe.photographic.perceptual.saturation =
+                (settings.recipe.photographic.perceptual.saturation + step(0.15, 0.015))
+                    .clamp(-1., 1.);
         }
         "clarity" => {
-            settings.photographic.local_contrast =
-                (settings.photographic.local_contrast + step(0.15, 0.015)).clamp(-1., 1.);
+            settings.recipe.photographic.local_contrast =
+                (settings.recipe.photographic.local_contrast + step(0.15, 0.015)).clamp(-1., 1.);
         }
         "sharpen" => {
-            settings.sharpening_enabled = true;
-            settings.photographic.sharpening.amount = if sweep {
+            settings.recipe.sharpening_enabled = true;
+            settings.recipe.photographic.sharpening.amount = if sweep {
                 (0.2 + 0.02 * (index + 1) as f32).clamp(0., 2.)
             } else if index.is_multiple_of(2) {
                 0.75
@@ -503,11 +508,11 @@ fn edit(base: &Settings, kind: &str, index: usize, sweep: bool) -> Settings {
             };
         }
         "wb" => {
-            settings.white_balance_bias.warmth =
-                (settings.white_balance_bias.warmth + step(0.15, 0.015)).clamp(-1., 1.);
+            settings.recipe.white_balance_bias.warmth =
+                (settings.recipe.white_balance_bias.warmth + step(0.15, 0.015)).clamp(-1., 1.);
         }
         "dehaze" => {
-            settings.dehaze.amount = if sweep {
+            settings.recipe.dehaze.amount = if sweep {
                 (5. + 1.5 * (index + 1) as f32).clamp(0., 100.)
             } else if index.is_multiple_of(2) {
                 35.
@@ -571,14 +576,14 @@ fn main() -> Result<()> {
             let load_ms = began.elapsed().as_secs_f64() * 1000.;
             let family = foveonic::render::family_of(&source.metadata)?;
             let initial = if run.sidecars {
-                foveonic::sidecar::load(path)?.settings().ok_or_else(|| {
+                foveonic::sidecar::load(path)?.recipe().ok_or_else(|| {
                     format!("--sidecars requires a saved recipe for {}", path.display())
                 })?
             } else {
                 foveonic::render::camera_settings(&source.metadata.record, None)?
             };
             let controls = options::parse(&run.controls)?;
-            let (mut base, skipped) = foveonic::render::controls::apply(
+            let (recipe, skipped) = foveonic::render::controls::apply(
                 &controls.entries,
                 &initial,
                 &source.metadata.record,
@@ -587,6 +592,7 @@ fn main() -> Result<()> {
             if let Some(kept) = skipped.iter().find(|skipped| skipped.why.reported()) {
                 return Err(format!("the photo did not take {kept}").into());
             }
+            let mut base = recipe.into_request();
             base.parameters.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
             if !controls.paths.is_empty() {
                 return Err(
@@ -606,7 +612,7 @@ fn main() -> Result<()> {
                 };
                 capture_photos.push(
                     serde_json::json!({"source":path,"photo":diagnostics::photo_id(path),
-                "identity":identity,"settings":base}),
+                "identity":identity,"settings":base.recipe}),
                 );
             }
             let photo_engine = if run.reduced {
@@ -976,14 +982,15 @@ mod tests {
     }
     #[test]
     fn edits_alternate_and_force_manual_exposure() {
-        let mut base = Settings::new("Sunlight", "Standard");
-        base.exposure_auto = true;
-        base.exposure = 1.;
-        assert_eq!(edit(&base, "exposure", 0, false).exposure, 1.25);
-        assert_eq!(edit(&base, "exposure", 1, false).exposure, 0.75);
-        assert!(!edit(&base, "exposure", 0, false).exposure_auto);
+        let mut base = RenderRequest::new("Sunlight", "Standard");
+        base.recipe.exposure_auto = true;
+        base.recipe.exposure = 1.;
+        assert_eq!(edit(&base, "exposure", 0, false).recipe.exposure, 1.25);
+        assert_eq!(edit(&base, "exposure", 1, false).recipe.exposure, 0.75);
+        assert!(!edit(&base, "exposure", 0, false).recipe.exposure_auto);
         assert_eq!(
             edit(&base, "noise", 0, false)
+                .recipe
                 .reconstruction
                 .unwrap()
                 .chroma,
@@ -991,14 +998,15 @@ mod tests {
         );
         assert_eq!(
             edit(&base, "noise", 1, false)
+                .recipe
                 .reconstruction
                 .unwrap()
                 .chroma,
             2
         );
-        assert!(base.reconstruction.is_none());
+        assert!(base.recipe.reconstruction.is_none());
         let values: HashSet<_> = (0..100)
-            .map(|i| edit(&base, "exposure", i, true).exposure.to_bits())
+            .map(|i| edit(&base, "exposure", i, true).recipe.exposure.to_bits())
             .collect();
         assert_eq!(values.len(), 100);
         for kind in SUPPORTED_EDITS {
@@ -1009,19 +1017,19 @@ mod tests {
             assert_ne!(a, b, "{kind} edit did not alternate");
             match *kind {
                 "shadows" | "highlights" | "clarity" => {
-                    assert!(a.tone_enabled);
+                    assert!(a.recipe.tone_enabled);
                     assert_eq!(
-                        a.photographic.tone_method,
+                        a.recipe.photographic.tone_method,
                         foveonic::render::PhotographicMethod::Universal
                     );
                 }
                 "saturation" => {
-                    assert!(a.universal_saturation());
+                    assert!(a.recipe.universal_saturation());
                 }
                 "sharpen" => {
-                    assert!(a.sharpening_enabled);
+                    assert!(a.recipe.sharpening_enabled);
                     assert_eq!(
-                        a.photographic.sharpening.method,
+                        a.recipe.photographic.sharpening.method,
                         foveonic::render::PhotographicMethod::Universal
                     );
                 }

@@ -182,7 +182,7 @@ impl Driver {
             "effective_scale":frame.artifact.settings.parameters.working_scale.divisor(),
             "requested_region":frame.request.settings.parameters.preview_region,"actual_region":frame.artifact.settings.parameters.preview_region,
             "available_region":frame.detail_region(),
-            "exposure":frame.artifact.settings.exposure,"current":current,
+            "exposure":frame.artifact.settings.recipe.exposure,"current":current,
             "visible_region":visible,"reuse":null,
             "referenced_resources":referenced_resources(frame)});
         self.rows.push(row.clone());
@@ -205,7 +205,7 @@ impl Driver {
         if !is_current_admission(
             current,
             frame.request.rendition,
-            frame.artifact.settings.exposure,
+            frame.artifact.settings.recipe.exposure,
             self.model.exposures()[index],
             self.fit_scales.is_some(),
         ) || !self.frame_covers(index, frame, visible)
@@ -285,7 +285,7 @@ impl Driver {
             "requested_region":frame.request.settings.parameters.preview_region,
             "actual_region":frame.artifact.settings.parameters.preview_region,
             "available_region":frame.detail_region(),"visible_region":visible,
-            "exposure":frame.artifact.settings.exposure,
+            "exposure":frame.artifact.settings.recipe.exposure,
             "referenced_resources":referenced_resources(frame),
             "reuse":null,"observation":"retained UI frame"}));
     }
@@ -307,11 +307,11 @@ impl Driver {
         .flatten()
         .filter(|frame| {
             frame.request.rendition == crate::editor::Rendition::Current
-                && frame.artifact.settings.exposure == self.model.exposures()[index]
-                && crate::rendering::matching::same_authored_edits(
-                    &frame.request.settings,
-                    settings,
-                )
+                && frame.artifact.settings.recipe.exposure == self.model.exposures()[index]
+                && app
+                    .preferences
+                    .value
+                    .renders_edits(&frame.request.settings, settings)
                 && self.frame_covers(index, frame, Self::visible(app, path))
         })
         .max_by_key(|frame| frame.request.id)
@@ -364,11 +364,11 @@ impl Driver {
                 return false;
             };
             app.current_image(path).is_some_and(|frame| {
-                frame.artifact.settings.exposure == self.model.exposures()[index]
-                    && crate::rendering::matching::same_authored_edits(
-                        &frame.request.settings,
-                        settings,
-                    )
+                frame.artifact.settings.recipe.exposure == self.model.exposures()[index]
+                    && app
+                        .preferences
+                        .value
+                        .renders_edits(&frame.request.settings, settings)
             })
         })
     }
@@ -388,7 +388,7 @@ impl Driver {
                 return false;
             };
             app.current_image(path).is_some_and(|frame| {
-                frame.artifact.settings.exposure == self.model.exposures()[index]
+                frame.artifact.settings.recipe.exposure == self.model.exposures()[index]
                     && app.reusable_photograph(path, frame, settings)
                     && self.frame_covers(index, frame, Self::visible(app, path))
             })

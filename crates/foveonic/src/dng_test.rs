@@ -42,9 +42,9 @@ fn export_shader_has_valid_guarded_entry_points_without_hardware() {
 fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     let engine = Engine::test_executor();
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.reconstruction = Some(noise::Controls::default());
-    settings.sharpen_amount = Some(0.5);
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = Some(noise::Controls::default());
+    settings.recipe.sharpen_amount = Some(0.5);
     let mut profile = Profile::new(Mode::Wall);
     let base = prepare_base(&engine, &source, &settings, &mut profile).unwrap();
     assert_eq!(base.description().layout, Layout::Rgb32Float);
@@ -77,21 +77,32 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     // An older sidecar's retired Merrill residual value cannot select another
     // algorithm: a batch exports it as the editor opens it, without the value.
     let mut older = settings.clone();
-    older.reconstruction.as_mut().unwrap().detail = 0.42;
+    older
+        .recipe
+        .reconstruction
+        .as_mut()
+        .unwrap()
+        .color_smooth_crisp = 0.42;
     let (older, _) = crate::render::RecipeDefaults::default()
-        .open(Some(&older), &source.metadata.record)
+        .open(Some(&older.recipe), &source.metadata.record)
         .unwrap();
-    let migrated = prepare_base(&engine, &source, &older, &mut Profile::default()).unwrap();
+    let migrated = prepare_base(
+        &engine,
+        &source,
+        &older.into_request(),
+        &mut Profile::default(),
+    )
+    .unwrap();
     assert_eq!(engine.readback_image(&migrated).unwrap(), pixels);
     drop(migrated);
 
     let mut presentation = settings.clone();
-    presentation.color_mode = "Vivid".into();
-    presentation.exposure = 0.75;
-    presentation.tone.contrast = 0.3;
-    presentation.tone.shadows = 0.4;
-    presentation.tone.highlights = -0.3;
-    presentation.saturation = 0.25;
+    presentation.recipe.color_mode = "Vivid".into();
+    presentation.recipe.exposure = 0.75;
+    presentation.recipe.tone.contrast = 0.3;
+    presentation.recipe.tone.shadows = 0.4;
+    presentation.recipe.tone.highlights = -0.3;
+    presentation.recipe.saturation = 0.25;
     let changed = prepare_base(&engine, &source, &presentation, &mut Profile::default()).unwrap();
     assert_eq!(changed.settings(), &presentation);
     assert_eq!(changed.view(), base.view());
@@ -104,19 +115,19 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     // Spatial photographic edits are baked. Compare their sample changes
     // separately from the global presentation carried by the DNG profile.
     let mut spatial = presentation.clone();
-    spatial.tonal_ranges.shadows = 0.5;
-    spatial.tonal_ranges.highlights = -0.5;
-    spatial.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-    spatial.photographic.local_contrast = 0.5;
-    spatial.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
-    spatial.photographic.sharpening.amount = 1.2;
+    spatial.recipe.tonal_ranges.shadows = 0.5;
+    spatial.recipe.tonal_ranges.highlights = -0.5;
+    spatial.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+    spatial.recipe.photographic.local_contrast = 0.5;
+    spatial.recipe.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
+    spatial.recipe.photographic.sharpening.amount = 1.2;
     let baked = prepare_base(&engine, &source, &spatial, &mut Profile::default()).unwrap();
     assert_ne!(engine.readback_image(&baked).unwrap(), pixels);
     drop(baked);
     let mut without_hdr = spatial.clone();
-    without_hdr.tonal_ranges = Default::default();
-    without_hdr.photographic.local_contrast = 0.;
-    without_hdr.photographic.sharpening.amount = 0.;
+    without_hdr.recipe.tonal_ranges = Default::default();
+    without_hdr.recipe.photographic.local_contrast = 0.;
+    without_hdr.recipe.photographic.sharpening.amount = 0.;
     let before = appearance::Prepared::new(&source.metadata, &without_hdr).unwrap();
     let after = appearance::Prepared::new(&source.metadata, &spatial).unwrap();
     assert_eq!(after.mapping.0, before.mapping.0);
@@ -130,16 +141,16 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     assert_eq!(after.baseline, before.baseline);
 
     let mut signal = presentation.clone();
-    signal.highlight_threshold_ev = Some(1.);
+    signal.recipe.highlight_threshold_ev = Some(1.);
     let changed = prepare_base(&engine, &source, &signal, &mut Profile::default()).unwrap();
-    assert_eq!(changed.settings().highlight_threshold_ev, Some(1.));
+    assert_eq!(changed.settings().recipe.highlight_threshold_ev, Some(1.));
     assert!(
         engine.readback_image(&changed).unwrap() != pixels,
         "recovery threshold was incorrectly deferred"
     );
     drop(changed);
     signal = presentation.clone();
-    signal.white_balance = "Overcast".into();
+    signal.recipe.white_balance = "Overcast".into();
     let changed = prepare_base(&engine, &source, &signal, &mut Profile::default()).unwrap();
     assert!(
         engine.readback_image(&changed).unwrap() != pixels,
@@ -152,7 +163,7 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
         engine.readback_image(&base).unwrap() == pixels,
         "retained DNG base was overwritten"
     );
-    presentation.color_mode = "unknown-presentation".into();
+    presentation.recipe.color_mode = "unknown-presentation".into();
     assert!(prepare_base(&engine, &source, &presentation, &mut Profile::default()).is_err());
 }
 
@@ -162,15 +173,15 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
     let engine = Engine::test_executor();
     let source =
         std::sync::Arc::new(Source::open(crate::test_originals().join("sd9.x3f")).unwrap());
-    let mut settings = Settings::new(
+    let mut settings = RenderRequest::new(
         std::env::var("CLASSIC_WHITE_BALANCE")
             .as_deref()
             .unwrap_or("Sunlight"),
         "Standard",
     );
-    settings.reconstruction = Some(Default::default());
-    settings.sharpen_amount = Some(1.);
-    let prepare = |settings: &Settings| {
+    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.sharpen_amount = Some(1.);
+    let prepare = |settings: &RenderRequest| {
         let statistics = crate::render::estimated_white_balance(
             &engine,
             &source,
@@ -193,11 +204,11 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
     };
     let (base, bytes, packed, scale, appearance) = prepare(&settings);
     let mut changed = settings.clone();
-    changed.exposure = 0.75;
-    changed.tone.contrast = 0.3;
-    changed.tone.shadows = 0.4;
-    changed.tone.highlights = -0.3;
-    changed.saturation = 0.5;
+    changed.recipe.exposure = 0.75;
+    changed.recipe.tone.contrast = 0.3;
+    changed.recipe.tone.shadows = 0.4;
+    changed.recipe.tone.highlights = -0.3;
+    changed.recipe.saturation = 0.5;
     if let Some(mode) = source
         .metadata
         .lists
@@ -207,7 +218,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
                 .find(|name| !name.eq_ignore_ascii_case("Standard"))
         })
     {
-        changed.color_mode = mode.to_string();
+        changed.recipe.color_mode = mode.to_string();
     }
     let (changed_base, changed_bytes, changed_packed, changed_scale, changed_appearance) =
         prepare(&changed);
@@ -223,7 +234,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
     assert_ne!(first_profile.look, changed_profile.look);
     drop(changed_base);
     changed = settings.clone();
-    changed.sharpen_amount = Some(0.);
+    changed.recipe.sharpen_amount = Some(0.);
     let (changed_base, changed_bytes, _, _, _) = prepare(&changed);
     assert_ne!(
         bytes, changed_bytes,
@@ -231,7 +242,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
     );
     drop(changed_base);
     changed = settings.clone();
-    changed.white_balance = "Overcast".into();
+    changed.recipe.white_balance = "Overcast".into();
     let (changed_base, changed_bytes, _, _, _) = prepare(&changed);
     assert_ne!(
         bytes, changed_bytes,
@@ -244,7 +255,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
         "retained base was overwritten"
     );
     changed = settings.clone();
-    changed.color_mode = "unavailable mode".into();
+    changed.recipe.color_mode = "unavailable mode".into();
     assert!(appearance::Prepared::new(&source.metadata, &changed).is_err());
     assert!(prepare_base(&engine, &source, &changed, &mut Profile::default()).is_err());
     if let Some(dir) = std::env::var_os("CLASSIC_DNG_DIR") {
@@ -261,9 +272,9 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
             ("default", settings.clone()),
             ("adjusted", {
                 let mut s = settings.clone();
-                s.exposure = 0.75;
-                s.saturation = 0.5;
-                s.tone.contrast = 0.3;
+                s.recipe.exposure = 0.75;
+                s.recipe.saturation = 0.5;
+                s.recipe.tone.contrast = 0.3;
                 s
             }),
         ] {
@@ -346,10 +357,10 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
     let engine = Engine::test_executor();
     let source =
         std::sync::Arc::new(Source::open(crate::test_originals().join("sd9.x3f")).unwrap());
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.rendering = crate::render::Rendering::Monochrome;
-    settings.reconstruction = Some(Default::default());
-    let prepare = |settings: &Settings| {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.rendering = crate::render::Rendering::Monochrome;
+    settings.recipe.reconstruction = Some(Default::default());
+    let prepare = |settings: &RenderRequest| {
         let statistics = crate::render::estimated_white_balance(
             &engine,
             &source,
@@ -393,7 +404,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
     );
 
     let mut changed = settings.clone();
-    changed.white_balance.clear();
+    changed.recipe.white_balance.clear();
     let (_, changed_packed, changed_scale, _) = prepare(&changed);
     assert_eq!(
         packed, changed_packed,
@@ -402,9 +413,9 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
     assert_eq!(scale, changed_scale);
 
     changed = settings.clone();
-    changed.exposure = 0.75;
-    changed.tone.contrast = 0.3;
-    changed.tone.shadows = 0.4;
+    changed.recipe.exposure = 0.75;
+    changed.recipe.tone.contrast = 0.3;
+    changed.recipe.tone.shadows = 0.4;
     let (_, changed_packed, changed_scale, changed_appearance) = prepare(&changed);
     assert_eq!(packed, changed_packed, "tone/exposure changed mono samples");
     assert_eq!(scale, changed_scale);
@@ -427,7 +438,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
         })
     {
         let mut vivid = settings.clone();
-        vivid.color_mode = "Vivid".into();
+        vivid.recipe.color_mode = "Vivid".into();
         let (_, vivid_packed, _, _) = prepare(&vivid);
         assert_ne!(
             packed, vivid_packed,
@@ -443,7 +454,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
             let destination = dir.join(format!("{model}-{suffix}.dng"));
             crate::export::write_for_test(&engine, &source, &settings, &destination).unwrap();
             let exported = std::fs::read(&destination).unwrap();
-            let profile_name = format!("Foveonic Monochrome {}", settings.color_mode);
+            let profile_name = format!("Foveonic Monochrome {}", settings.recipe.color_mode);
             assert!(exported
                 .windows(profile_name.len())
                 .any(|w| w == profile_name.as_bytes()));

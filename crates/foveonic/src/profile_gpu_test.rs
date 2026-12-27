@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    render::{Engine, Settings},
+    render::{Engine, RenderRequest},
     source::Source,
 };
 
@@ -12,7 +12,7 @@ fn wall_profile_keeps_original_output_without_timestamp_resolutions_or_historica
     let directory = crate::test_originals();
     let source = Source::open(directory.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let original = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -61,7 +61,7 @@ fn node_observations_distinguish_executed_cached_and_pruned_outputs() {
     let directory = crate::test_originals();
     let source = Source::open(directory.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let mut session = crate::interactive::NativePhoto::new(source);
     let mut off = Profile::default();
     engine
@@ -164,7 +164,7 @@ fn gpu_profile_attaches_dispatches_to_the_node_that_submitted_them() {
     engine
         .render(
             &source,
-            &Settings::new("Sunlight", "Standard"),
+            &RenderRequest::new("Sunlight", "Standard"),
             &mut profile,
         )
         .unwrap();
@@ -194,7 +194,7 @@ fn gpu_profile_attaches_dispatches_to_the_node_that_submitted_them() {
     engine
         .render(
             &source,
-            &Settings::new("Sunlight", "Standard"),
+            &RenderRequest::new("Sunlight", "Standard"),
             &mut combined,
         )
         .unwrap();
@@ -220,7 +220,7 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
     for mode in [Mode::Off, Mode::Wall, Mode::Gpu] {
         let engine = engine.executor(crate::priority::Priority::Viewport);
         let mut session = crate::interactive::NativePhoto::new(source.clone());
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = crate::render::Scale::new(8).unwrap();
         engine
             .render_native_photo(
@@ -232,7 +232,7 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
             )
             .unwrap()
             .unwrap();
-        settings.exposure = 0.25;
+        settings.recipe.exposure = 0.25;
         let before = engine.gpu_activity();
         let mut profile = Profile::new(mode);
         let mut artifacts = engine
@@ -295,17 +295,17 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
     let path = crate::test_originals().join("blue-parking-sign.x3f");
     let source = Arc::new(Source::open(&path).unwrap());
     let engine = Engine::new().unwrap();
-    let mut base = Settings::new("Sunlight", "Standard");
-    base.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-    base.photographic.base_response = crate::render::BaseResponse::Natural;
+    let mut base = RenderRequest::new("Sunlight", "Standard");
+    base.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+    base.recipe.photographic.base_response = crate::render::BaseResponse::Natural;
     crate::render::family_of(&source.metadata)
         .unwrap()
-        .apply_capture_defaults(&mut base, &source.metadata.record)
+        .apply_capture_defaults(&mut base.recipe, &source.metadata.record)
         .unwrap();
     let mut exposure = base.clone();
-    exposure.exposure = 0.25;
+    exposure.recipe.exposure = 0.25;
     let mut detail = exposure.clone();
-    detail.reconstruction.as_mut().unwrap().texture.fine = 1.3;
+    detail.recipe.reconstruction.as_mut().unwrap().texture.fine = 1.3;
     let warm = || {
         let mut session = NativePhoto::new(source.clone());
         for settings in [&base, &exposure] {
@@ -399,8 +399,8 @@ fn recorded_color_field_batches_share_timings_with_the_headless_profile() {
     let path = crate::test_originals().join("sunlit-red-flower.x3f");
     let source = Source::open(&path).unwrap();
     let engine = Engine::new().unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.highlight_mode = crate::render::HighlightMode::ColorField;
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.highlight_mode = crate::render::HighlightMode::ColorField;
 
     let recorder = Recorder::new();
     recorder

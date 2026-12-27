@@ -5,10 +5,10 @@ use crate::{help, multi_edit_controls::field, preferences::EditingSection};
 use eframe::egui;
 use foveonic::render::{
     BandingAxisControls, BandingBand, MerrillBandingMethod, MerrillNoiseMethod,
-    MerrillSpeckleControls, Settings, ShadowNeutralizeControls,
+    MerrillSpeckleControls, Recipe, ShadowNeutralizeControls,
 };
 
-pub(super) fn color(ui: &mut egui::Ui, settings: &Settings, rotation: u32) -> bool {
+pub(super) fn color(ui: &mut egui::Ui, settings: &Recipe, rotation: u32) -> bool {
     let mut changed = false;
     let mut controls = settings.reconstruction.unwrap_or_default();
     changed |= crate::multi_edit_controls::choice(
@@ -17,27 +17,12 @@ pub(super) fn color(ui: &mut egui::Ui, settings: &Settings, rotation: u32) -> bo
         controls.noise_enabled,
         |ui, enabled| common::section_header(ui, EditingSection::Noise, "Noise", Some(enabled)),
     );
+    let column = LabelColumn::new(ui);
     ui.add_enabled_ui(controls.noise_enabled, |ui| {
-        let column = LabelColumn::new(ui);
         changed |= noise_method(ui, settings, column);
-        changed |= crate::multi_edit_controls::field(ui, "/reconstruction/chroma", |ui| {
-            column.adjustment(
-                ui,
-                ("Chroma noise", "Chroma"),
-                &mut controls.chroma,
-                0..=4,
-                2,
-            )
-        });
-        changed |= crate::multi_edit_controls::field(ui, "/reconstruction/luminance", |ui| {
-            column.adjustment(
-                ui,
-                ("Luma noise", "Luma"),
-                &mut controls.luminance,
-                0..=4,
-                2,
-            )
-        });
+    });
+    changed |= common::noise_amounts(ui, settings, column, true);
+    ui.add_enabled_ui(controls.noise_enabled, |ui| {
         changed |= neutralize_shadows(ui, settings, column);
         changed |= speckles(ui, settings, column);
         changed |= banding(ui, settings, &mut controls.banding, rotation, column);
@@ -91,7 +76,7 @@ fn choice_menu<T: Copy + PartialEq + serde::Serialize>(
     })
 }
 
-fn noise_method(ui: &mut egui::Ui, settings: &Settings, column: LabelColumn) -> bool {
+fn noise_method(ui: &mut egui::Ui, settings: &Recipe, column: LabelColumn) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         help::control(column.label(ui, "Method"), "Merrill noise method");
@@ -115,7 +100,7 @@ fn noise_method(ui: &mut egui::Ui, settings: &Settings, column: LabelColumn) -> 
     changed
 }
 
-fn neutralize_shadows(ui: &mut egui::Ui, settings: &Settings, column: LabelColumn) -> bool {
+fn neutralize_shadows(ui: &mut egui::Ui, settings: &Recipe, column: LabelColumn) -> bool {
     let mut controls = settings.neutralize_shadows;
     let defaults = ShadowNeutralizeControls::default();
     let mut changed = false;
@@ -172,7 +157,7 @@ fn neutralize_shadows(ui: &mut egui::Ui, settings: &Settings, column: LabelColum
     changed
 }
 
-fn speckles(ui: &mut egui::Ui, settings: &Settings, column: LabelColumn) -> bool {
+fn speckles(ui: &mut egui::Ui, settings: &Recipe, column: LabelColumn) -> bool {
     use foveonic::render::MerrillSpeckleMethod;
     let defaults = MerrillSpeckleControls::default();
     let mut changed = false;
@@ -235,7 +220,7 @@ fn speckles(ui: &mut egui::Ui, settings: &Settings, column: LabelColumn) -> bool
 
 fn banding(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     reference_amount: &mut u32,
     rotation: u32,
     column: LabelColumn,
@@ -323,7 +308,7 @@ fn banding(
     changed
 }
 
-fn reference_row_offsets(ui: &mut egui::Ui, settings: &Settings) -> bool {
+fn reference_row_offsets(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     help::control(
         common::checkbox(
             ui,
@@ -385,14 +370,11 @@ fn band_axis(
     changed
 }
 
-pub(super) fn monochrome(ui: &mut egui::Ui, settings: &Settings, rotation: u32) -> bool {
+pub(super) fn monochrome(ui: &mut egui::Ui, settings: &Recipe, rotation: u32) -> bool {
     common::section_header(ui, EditingSection::Noise, "Noise", None);
     let column = LabelColumn::new(ui);
     let mut changed = noise_method(ui, settings, column);
-    let mut noise = settings.monochrome.noise;
-    changed |= crate::multi_edit_controls::field(ui, "/monochrome/noise", |ui| {
-        column.adjustment(ui, ("Mono noise", "Mono noise"), &mut noise, 0..=4, 2)
-    });
+    changed |= common::noise_amounts(ui, settings, column, true);
     changed |= speckles(ui, settings, column);
     let mut amount = settings.monochrome.banding;
     changed |= banding(ui, settings, &mut amount, rotation, column);
@@ -408,12 +390,27 @@ mod tests {
     fn mixed_chroma_drag_records_only_its_property_and_clamps_each_photo() {
         fn draw(
             ctx: &egui::Context,
-            active: &Settings,
-            targets: &[Settings],
+            active: &Recipe,
+            targets: &[Recipe],
             time: f64,
             events: Vec<egui::Event>,
         ) -> (egui::FullOutput, Vec<crate::multi_edit_controls::Edit>) {
-            crate::multi_edit_controls::begin_with_numeric(ctx, targets.to_vec(), targets.to_vec());
+            use crate::multi_edit_controls::{self, Camera, Target};
+            use std::sync::Arc;
+
+            let camera = Arc::new(crate::metadata::test_metadata(
+                [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+            ));
+            let targets = targets
+                .iter()
+                .enumerate()
+                .map(|(i, recipe)| {
+                    let mut target = Target::new(i.to_string().into(), recipe.clone(), recipe);
+                    target.camera = Some(Camera::Full(camera.clone()));
+                    Arc::new(target)
+                })
+                .collect();
+            multi_edit_controls::begin(ctx, targets, None);
             let output = ctx
                 .run_ui(
                     egui::RawInput {
@@ -436,7 +433,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
-        let mut a = Settings::new("Sunlight", "Standard");
+        let mut a = Recipe::new("Sunlight", "Standard");
         a.reconstruction = Some(foveonic::noise::Controls {
             chroma: 1,
             ..Default::default()
@@ -513,7 +510,7 @@ mod tests {
                         .insert(egui::TextStyle::Body, egui::FontId::proportional(em));
                 });
                 ctx.memory_mut(|m| m.set_everything_is_visible(true));
-                let mut settings = Settings {
+                let mut settings = Recipe {
                     reconstruction: Some(Default::default()),
                     despeckle: true,
                     ..Default::default()
@@ -533,7 +530,7 @@ mod tests {
                         },
                         |ui| {
                             egui::CentralPanel::default().show(ui, |ui| {
-                                let draw = |ui: &mut egui::Ui, s: &Settings| color(ui, s, 0);
+                                let draw = |ui: &mut egui::Ui, s: &Recipe| color(ui, s, 0);
                                 assert!(!crate::controls::tests::unedited(
                                     ui, &settings, None, draw
                                 ));

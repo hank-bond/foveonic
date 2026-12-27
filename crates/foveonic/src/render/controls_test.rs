@@ -26,7 +26,7 @@ fn camera(family: ProcessingFamily) -> Metadata {
     ))
 }
 
-fn camera_defaults(metadata: &Metadata) -> Settings {
+fn camera_defaults(metadata: &Metadata) -> Recipe {
     super::super::camera_settings(&metadata.record, None).unwrap()
 }
 
@@ -58,7 +58,7 @@ fn every_recipe_field_is_a_control() {
             .strip_prefix(outer)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
-    let mut settings = Settings {
+    let mut settings = Recipe {
         reconstruction: Some(Default::default()),
         ..Default::default()
     };
@@ -124,12 +124,12 @@ fn ranges_match_what_the_engine_accepts() {
             _ => Json::from(value),
         };
         let raw = |value: f32| {
-            let mut recipe = recipe(&Settings {
+            let mut recipe = recipe(&Recipe {
                 reconstruction: Some(Default::default()),
                 ..Default::default()
             });
             *recipe.pointer_mut(control.id).unwrap() = json(value);
-            read(recipe, &Settings::default())
+            read(recipe)
         };
         for end in [low, high].into_iter().filter(|end| end.is_finite()) {
             raw(end).unwrap_or_else(|error| panic!("{} {end}: {error}", control.id));
@@ -181,7 +181,7 @@ fn family_ranges_are_what_validation_accepts() {
                 );
                 let mut recipe = recipe(&filled);
                 *recipe.pointer_mut(control.id).unwrap() = beyond;
-                let written = read(recipe, &base);
+                let written = read(recipe);
                 assert!(
                     written
                         .and_then(|settings| settings.validate_for_camera(&metadata))
@@ -209,7 +209,7 @@ fn controls_a_family_does_not_offer_are_skipped_and_refused() {
     assert_eq!(skipped[0].why, Why::NotOffered);
     let mut recipe = recipe(&base);
     *recipe.pointer_mut("/merrill_noise_method").unwrap() = Json::from("multiscale_rows");
-    let error = read(recipe, &base)
+    let error = read(recipe)
         .unwrap()
         .validate_for_camera(&metadata)
         .unwrap_err();
@@ -252,7 +252,7 @@ fn unknown_ids_and_options_the_camera_lacks_are_skipped_with_their_reason() {
 #[test]
 fn optional_parts_fill_with_the_familys_defaults_and_turn_off() {
     let merrill = camera(Merrill);
-    let off = Settings {
+    let off = Recipe {
         reconstruction: None,
         ..camera_defaults(&merrill)
     };
@@ -273,7 +273,7 @@ fn optional_parts_fill_with_the_familys_defaults_and_turn_off() {
     );
 
     let classic = camera(Classic);
-    let off = Settings {
+    let off = Recipe {
         reconstruction: None,
         ..camera_defaults(&classic)
     };
@@ -303,6 +303,20 @@ fn optional_parts_fill_with_the_familys_defaults_and_turn_off() {
 }
 
 #[test]
+fn classic_checkbox_assignments_leave_other_families_noise_alone() {
+    for enabled in [false, true] {
+        let request = serde_json::json!({"reconstruction": enabled});
+        assert_eq!(
+            assignments(&request, Classic, [NOISE]),
+            entry(NOISE, enabled.into())
+        );
+        for family in [Merrill, Quattro] {
+            assert!(assignments(&request, family, [NOISE]).is_empty());
+        }
+    }
+}
+
+#[test]
 fn transferring_equal_exposures_after_reopening_resolves_only_auto() {
     let capture = |compensation: &str| {
         let mut photo = camera(Merrill);
@@ -315,7 +329,7 @@ fn transferring_equal_exposures_after_reopening_resolves_only_auto() {
     };
     let source = capture("-1");
     let target = capture("-2");
-    let reopen = |settings: &Settings, photo: &Metadata| {
+    let reopen = |settings: &Recipe, photo: &Metadata| {
         let saved = crate::sidecar::encode(settings).unwrap();
         let decoded = crate::sidecar::decode(&saved).unwrap();
         let (opened, skipped) = crate::render::RecipeDefaults::default()
@@ -330,7 +344,7 @@ fn transferring_equal_exposures_after_reopening_resolves_only_auto() {
         edited.exposure_auto = auto;
         let saved = reopen(&edited, &source);
         assert_eq!(saved.exposure_auto, auto);
-        assert_eq!(saved.resolved_exposure(&source).exposure, 1.);
+        assert_eq!(saved.effective_exposure(&source.record), 1.);
 
         let mut destination = camera_defaults(&target);
         destination.exposure_auto = !auto;
@@ -338,7 +352,7 @@ fn transferring_equal_exposures_after_reopening_resolves_only_auto() {
         assert!(skipped.is_empty(), "{skipped:?}");
         let restored = reopen(&applied, &target);
         assert_eq!(restored.exposure_auto, auto);
-        assert_eq!(restored.resolved_exposure(&target).exposure, expected);
+        assert_eq!(restored.effective_exposure(&target.record), expected);
     }
 }
 
@@ -352,24 +366,10 @@ fn a_familys_entries_rebuild_its_settings() {
         edited.tone.contrast = 0.4;
         edited.exposure = 0.5;
         edited.sharpen_amount = Some(0.5);
-        edited.parameters.output_size = Some([1200, 800]);
-        let mut preview = camera_defaults(&metadata);
-        preview.parameters.processing_quality = crate::render::ProcessingQuality::Speed;
-        preview.parameters.preview_region = Some([16, 16, 32, 32]);
-        preview.parameters.patch_storage = Some([0, 0, 80, 80]);
-        let mut export = camera_defaults(&metadata);
-        export.parameters.output_size = Some([600, 400]);
-        export.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
-        for base in [preview, export] {
-            let (rebuilt, skipped) = apply(&entries(&edited, family), &base, &metadata.record);
-            assert!(skipped.is_empty(), "{family:?}: {skipped:?}");
-            assert_eq!(rebuilt.parameters, base.parameters);
-            assert_eq!(
-                rebuilt.photographic_recipe(),
-                edited.photographic_recipe(),
-                "{family:?}"
-            );
-        }
+        let base = camera_defaults(&metadata);
+        let (rebuilt, skipped) = apply(&entries(&edited, family), &base, &metadata.record);
+        assert!(skipped.is_empty(), "{family:?}: {skipped:?}");
+        assert_eq!(rebuilt, edited, "{family:?}");
     }
 }
 
@@ -496,8 +496,8 @@ fn sharpening_flags_bind_the_saved_fields_read_by_the_panel() {
         assert!(skipped.is_empty(), "{skipped:?}");
         let saved = crate::sidecar::encode(&edited).unwrap();
         let reopened = crate::sidecar::decode(&saved).unwrap();
-        assert!(!Settings::SHARPENING_ENABLED.read(&reopened));
-        assert_eq!(Settings::SHARPEN_AMOUNT.read(&reopened), Some(1.5));
+        assert!(!Recipe::SHARPENING_ENABLED.read(&reopened));
+        assert_eq!(Recipe::SHARPEN_AMOUNT.read(&reopened), Some(1.5));
         let sharp = &reopened.photographic.sharpening;
         assert_eq!(
             UniversalSharpening::METHOD.read(sharp),

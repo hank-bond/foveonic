@@ -15,7 +15,7 @@ mod sections;
 use crate::{browser::Summary, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
-    render::Settings,
+    render::Recipe,
     source::{Metadata, ProcessingFamily},
 };
 
@@ -32,13 +32,13 @@ fn notice(ui: &mut egui::Ui, text: &str) -> bool {
 
 /// The panel for the selected photo's camera family, which its summary gives.
 /// An unreadable focus shows a notice. Other editing targets can still
-/// offer their shared sharpening section.
+/// offer sharpening and the monochrome mixer.
 /// Full `metadata` adds camera presets once the original is read. Controls
 /// draw `settings`, the selected photo's, and push their edits. `range_preview`
 /// is the viewed Advanced color range, which is view state rather than an edit.
 pub fn processing(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
     summary: Option<Summary<'_>>,

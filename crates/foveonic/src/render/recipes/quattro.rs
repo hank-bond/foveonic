@@ -53,7 +53,7 @@ use crate::{
     },
     profile::Profile,
     recipe::Key,
-    render::{Engine, Keep, Settings},
+    render::{Engine, Keep, RenderRequest},
     source::{Metadata, Result, Source, SourceStorage},
 };
 use std::sync::Arc;
@@ -163,7 +163,7 @@ impl FamilyRecipe for Quattro {
         &self,
         engine: &Engine,
         source: super::RecipeInput<'_>,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         profile: &mut crate::profile::Profile,
         execution: &mut Execution<'_>,
@@ -201,7 +201,7 @@ impl FamilyRecipe for Quattro {
         &self,
         engine: &Engine,
         source: &Source,
-        technical: &Settings,
+        technical: &RenderRequest,
         profile: &mut crate::profile::Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
@@ -219,13 +219,13 @@ impl FamilyRecipe for Quattro {
     fn dng_appearance(
         &self,
         metadata: &crate::source::Metadata,
-        settings: &Settings,
+        settings: &RenderRequest,
         _statistics: crate::render::WhiteBalanceStats,
     ) -> Result<crate::dng::appearance::Prepared> {
         let mut prepared = crate::dng::appearance::Prepared::sampled(dng::prepare_appearance(
             metadata, settings,
         )?)?;
-        prepared.baked_color_mode = settings.is_monochrome();
+        prepared.baked_color_mode = settings.recipe.is_monochrome();
         Ok(prepared)
     }
 
@@ -238,7 +238,7 @@ impl FamilyRecipe for Quattro {
 
     fn default_sharpen_amount(
         &self,
-        settings: &Settings,
+        settings: &crate::render::Recipe,
         metadata: &crate::source::Metadata,
     ) -> Result<f32> {
         controls::default_sharpen_amount(settings, &metadata.record)
@@ -252,7 +252,7 @@ impl FamilyRecipe for Quattro {
 fn compose(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     names: &[&str],
     profile: &mut crate::profile::Profile,
     execution: &mut Execution<'_>,
@@ -261,26 +261,33 @@ fn compose(
     let metadata = source.metadata();
     let mut selected = settings.clone();
     if !settings.parameters.processing_sections.corrections {
-        selected.highlight_amount = Some(0.);
+        selected.recipe.highlight_amount = Some(0.);
     }
     let noise_enabled = settings.parameters.processing_sections.noise
-        && settings.reconstruction.is_none_or(|c| c.noise_enabled);
+        && crate::render::controls::noise_amounts_enabled(
+            &settings.recipe,
+            crate::source::ProcessingFamily::Quattro,
+        );
     let detail_enabled = settings.parameters.processing_sections.detail
-        && settings.reconstruction.is_none_or(|c| c.detail_enabled);
+        && settings
+            .recipe
+            .reconstruction
+            .is_none_or(|c| c.detail_enabled);
     if !noise_enabled || !detail_enabled {
         let mut controls = selected
+            .recipe
             .reconstruction
             .unwrap_or_else(controls::default_noise_controls);
         if !noise_enabled {
             controls.chroma = 0;
             controls.luminance = 0;
-            selected.monochrome.noise = 0;
+            selected.recipe.monochrome.noise = 0;
         }
         if !detail_enabled {
-            controls.detail = 0.5;
-            selected.monochrome_smoothness = Some(0.5);
+            controls.color_smooth_crisp = 0.5;
+            selected.recipe.monochrome_smooth_crisp = Some(0.5);
         }
-        selected.reconstruction = Some(controls);
+        selected.recipe.reconstruction = Some(controls);
     }
     let settings = &selected;
     let low = metadata.is_quattro_low();
@@ -615,31 +622,33 @@ fn compose(
     } else {
         mismatch
     };
-    let color_mode = if settings.is_monochrome() || dng {
+    let color_mode = if settings.recipe.is_monochrome() || dng {
         "Standard"
     } else {
-        &settings.color_mode
+        &settings.recipe.color_mode
     };
-    let mut controls = match settings.reconstruction {
+    let mut controls = match settings.recipe.reconstruction {
         Some(controls) => controls,
         None => captured_noise_controls(&metadata.record)?,
     };
-    if settings.is_monochrome() {
-        controls.luminance = settings.monochrome.noise;
-        controls.detail = settings.monochrome_smoothness.unwrap_or(
+    let smooth_crisp = if settings.recipe.is_monochrome() {
+        controls.luminance = settings.recipe.monochrome.noise;
+        settings.recipe.monochrome_smooth_crisp.unwrap_or(
             metadata
                 .record
                 .choices
                 .adjustments()?
                 .mono_smoothness
                 .unwrap_or(0.5),
-        );
-    }
+        )
+    } else {
+        controls.color_smooth_crisp
+    };
     let small_white_balance = if reduced {
-        Some(if settings.is_monochrome() {
+        Some(if settings.recipe.is_monochrome() {
             "Auto".into()
         } else {
-            settings.white_balance.clone()
+            settings.recipe.white_balance.clone()
         })
     } else {
         None
@@ -744,7 +753,7 @@ fn compose(
             native_recovery_mask,
         )
     };
-    let (noise, calibrated) = if settings.is_monochrome() {
+    let (noise, calibrated) = if settings.recipe.is_monochrome() {
         let node = graph.connect(
             std::sync::Arc::new(monochrome::prepare_stage1_on_grid(metadata, grid)?),
             "",
@@ -771,13 +780,13 @@ fn compose(
         )
     };
     finish!(noise.index());
-    let white_balance = if settings.is_monochrome() {
+    let white_balance = if settings.recipe.is_monochrome() {
         "Auto"
     } else {
-        &settings.white_balance
+        &settings.recipe.white_balance
     };
 
-    let highlight_amount = settings.highlight_amount.unwrap_or(
+    let highlight_amount = settings.recipe.highlight_amount.unwrap_or(
         metadata
             .record
             .choices
@@ -785,7 +794,7 @@ fn compose(
             .highlight_correction
             .unwrap_or(1.),
     );
-    let response = if settings.is_monochrome() {
+    let response = if settings.recipe.is_monochrome() {
         monochrome::prepare_stage2(
             metadata,
             color_geometry.extent,
@@ -848,8 +857,9 @@ fn compose(
         let output_extent = grid.extent([params.output[0], params.output[1]]);
         params.output[..2].copy_from_slice(&output_extent);
     }
-    let reference_sharpening = settings.sharpening_enabled
-        && settings.photographic.sharpening.method == crate::render::PhotographicMethod::Reference;
+    let reference_sharpening = settings.recipe.sharpening_enabled
+        && settings.recipe.photographic.sharpening.method
+            == crate::render::PhotographicMethod::Reference;
     let region = settings
         .parameters
         .preview_region
@@ -857,7 +867,7 @@ fn compose(
             // Box contrast without Reference sharpening is the only native color
             // finish whose support fits the smaller patch margin.
             let camera_support = if grid.is_native()
-                && !settings.is_monochrome()
+                && !settings.recipe.is_monochrome()
                 && !reference_sharpening
                 && stage3::uses_box_contrast(metadata)?
             {
@@ -881,7 +891,7 @@ fn compose(
         (signals, highlight_mask)
     };
     engine.check_extent([params.output[0], params.output[1]])?;
-    let residual_level = smooth_crisp_level(controls.detail)?;
+    let residual_level = smooth_crisp_level(smooth_crisp)?;
     let reconstruction_controls = stage2b::Controls {
         luma: controls.luminance as u8,
         detail: 1.,
@@ -889,7 +899,7 @@ fn compose(
         grid,
         quality: settings.parameters.processing_quality,
     };
-    let reconstruction = if settings.is_monochrome() {
+    let reconstruction = if settings.recipe.is_monochrome() {
         monochrome::prepare_stage2b(metadata, reconstruction_controls, color_mode)?
     } else {
         stage2b::prepare(metadata, reconstruction_controls, color_mode)?
@@ -919,13 +929,13 @@ fn compose(
     )?;
     finish!(reconstructed.index());
     let extent = [params.source[0], params.source[1]];
-    let spatial_input = if settings.is_monochrome() {
-        let weights = if settings.monochrome.mix == crate::render::MonochromeControls::default().mix
-        {
-            [1.; 3]
-        } else {
-            settings.monochrome.mix.map(f64::from)
-        };
+    let spatial_input = if settings.recipe.is_monochrome() {
+        let weights =
+            if settings.recipe.monochrome.mix == crate::render::MonochromeControls::default().mix {
+                [1.; 3]
+            } else {
+                settings.recipe.monochrome.mix.map(f64::from)
+            };
         let node = graph.connect(
             code_channel_map::Prepared::mix(extent, weights)?,
             "mono-mix",
@@ -935,11 +945,11 @@ fn compose(
     } else {
         reconstructed
     };
-    let spatial_controls = if settings.is_monochrome() {
+    let spatial_controls = if settings.recipe.is_monochrome() {
         let mut controls = monochrome::stage3_controls(
             usize::from(residual_level),
             usize::from(residual_level),
-            settings.effective_sharpen_amount(metadata)?,
+            settings.recipe.effective_sharpen_amount(metadata)?,
         )?;
         controls.grid = grid;
         controls.region = region.as_ref().map(|r| r.physical);
@@ -948,7 +958,7 @@ fn compose(
         stage3::Controls {
             contrast_level: usize::from(residual_level),
             sharpen_level: usize::from(residual_level),
-            sharpen_base: settings.effective_sharpen_amount(metadata)?,
+            sharpen_base: settings.recipe.effective_sharpen_amount(metadata)?,
             lowest_band_factor: None,
             preserve_dark_detail: true,
             grid,
@@ -963,7 +973,7 @@ fn compose(
         spatial_controls,
     )?;
     let sharpened = if reference_sharpening {
-        let prepared = if settings.is_monochrome() {
+        let prepared = if settings.recipe.is_monochrome() {
             monochrome::prepare_sharpen(metadata, extent, spatial_controls)?
         } else {
             stage3::prepare_sharpen(metadata, extent, spatial_controls)?
@@ -980,7 +990,7 @@ fn compose(
     // per-channel amount. Residual restoration remains a separate control.
     let amount = stage3::color_sharpen_amount(metadata, color_mode, spatial_controls.sharpen_base)?;
     let amount = amount * grid.factor().sqrt();
-    let sharpened = if amount > 0. && !settings.is_monochrome() && reference_sharpening {
+    let sharpened = if amount > 0. && !settings.recipe.is_monochrome() && reference_sharpening {
         let params = crate::nodes::finish::color_sharpen::Params::new(
             extent,
             stage3::capture_iso_gain(metadata)?,
@@ -992,7 +1002,7 @@ fn compose(
         sharpened
     };
     finish!(sharpened.index());
-    let sharpened = if settings.is_monochrome() {
+    let sharpened = if settings.recipe.is_monochrome() {
         let node = graph.connect(
             code_channel_map::Prepared::copy_red_to_blue(extent)?,
             "mono-detail-channel",
@@ -1053,7 +1063,7 @@ fn compose(
     }
     finish!(cropped.index());
     validate_photographic(settings)?;
-    let response_input = if settings.is_monochrome() {
+    let response_input = if settings.recipe.is_monochrome() {
         let node = graph.connect(
             code_channel_map::Prepared::mix([params.output[0], params.output[1]], [1., 0., 0.])?,
             "mono-response-channel",
@@ -1164,7 +1174,7 @@ fn compose(
 struct CodeResponse<'a> {
     engine: &'a Engine,
     metadata: &'a Arc<Metadata>,
-    settings: &'a Settings,
+    settings: &'a RenderRequest,
     color_mode: &'a str,
     white_balance: &'a str,
 }
@@ -1172,7 +1182,7 @@ struct CodeResponse<'a> {
 impl CodeResponse<'_> {
     /// No color mode selects the monochrome response.
     fn mode(&self) -> Option<&str> {
-        (!self.settings.is_monochrome()).then_some(self.color_mode)
+        (!self.settings.recipe.is_monochrome()).then_some(self.color_mode)
     }
 
     /// The response for the authored exposure and tone, from the engine's store.
@@ -1181,8 +1191,8 @@ impl CodeResponse<'_> {
             self.engine,
             self.metadata,
             self.mode(),
-            f64::from(self.settings.exposure),
-            self.settings.tone,
+            f64::from(self.settings.recipe.exposure),
+            self.settings.recipe.tone,
         )
     }
 }

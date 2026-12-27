@@ -11,7 +11,7 @@ fn noise_controls_have_five_choices_and_neutral_detail() {
             chroma: 2,
             luminance: 2,
             banding: 2,
-            detail: 1.,
+            color_smooth_crisp: 1.,
             ..Default::default()
         }
     );
@@ -20,7 +20,7 @@ fn noise_controls_have_five_choices_and_neutral_detail() {
             chroma: choice,
             luminance: 4 - choice,
             banding: choice,
-            detail: 0.,
+            color_smooth_crisp: 0.,
             ..Default::default()
         }
         .validate()
@@ -40,11 +40,11 @@ fn noise_controls_have_five_choices_and_neutral_detail() {
             ..Default::default()
         },
         Controls {
-            detail: -1.,
+            color_smooth_crisp: -1.,
             ..Default::default()
         },
         Controls {
-            detail: f32::NAN,
+            color_smooth_crisp: f32::NAN,
             ..Default::default()
         },
     ] {
@@ -69,14 +69,14 @@ fn camera_parameters(metadata: &crate::source::Metadata, p: &Parameters) -> serd
                 ..Default::default()
             };
             let p = prepare(metadata, "Sunlight", coupled).unwrap();
-            let recipe = couplings(metadata, "Sunlight", coupled).unwrap();
+            let coupled_values = couplings(metadata, "Sunlight", coupled).unwrap();
             serde_json::json!({
                 "pattern_thresholds": &pattern.thresholds[..3],
                 "pattern_half": pattern.half,
                 "scale": p.reduction[0],
                 "fixed_size": p.geometry[2],
-                "despeckle_scale": recipe.despeckle_scale,
-                "color_dq_limit": recipe.color_dq_limit,
+                "despeckle_scale": coupled_values.despeckle_scale,
+                "color_dq_limit": coupled_values.color_dq_limit,
             })
         })
         .collect::<Vec<_>>();

@@ -195,7 +195,7 @@ fn parse_export_options(
                 }
             }
             "--tiff-color-space" => {
-                options.output.tiff_color_space = match next_value()?.as_str() {
+                options.parameters.tiff_color_space = match next_value()?.as_str() {
                     "camera" => None,
                     "srgb" => Some(TiffColorSpace::Srgb),
                     "adobe-rgb" => Some(TiffColorSpace::AdobeRgb),
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(encoding.jxl_effort, 9);
         assert!(!encoding.jxl_lossless);
         assert_eq!(
-            options.output.tiff_color_space,
+            options.parameters.tiff_color_space,
             Some(foveonic::render::TiffColorSpace::AdobeRgb)
         );
         assert_eq!(options.parameters.output_size, Some([600, 400]));

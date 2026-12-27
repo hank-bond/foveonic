@@ -234,13 +234,15 @@ impl Drag {
                             .map(|frame| Rendered {
                                 task: frame.diagnostic_task.id,
                                 revision: frame.diagnostic_task.revision,
-                                requested_value: serde_json::to_value(&frame.request.settings)
-                                    .ok()
-                                    .and_then(|settings| {
-                                        settings
-                                            .pointer(&self.pointer)
-                                            .and_then(|value| value.as_f64())
-                                    }),
+                                requested_value: serde_json::to_value(
+                                    &frame.request.settings.recipe,
+                                )
+                                .ok()
+                                .and_then(|settings| {
+                                    settings
+                                        .pointer(&self.pointer)
+                                        .and_then(|value| value.as_f64())
+                                }),
                                 scale_divisor: frame
                                     .artifact
                                     .settings

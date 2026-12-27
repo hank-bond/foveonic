@@ -1,7 +1,7 @@
 //! Names the editor's sections, which controls each holds for a camera family, and their visual order.
 
 use foveonic::render::controls::{self, Entries};
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 use foveonic::source::ProcessingFamily;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -95,8 +95,8 @@ impl Section {
                 Self::ColorEditor
             }
             _ if [
-                Settings::SHARPENING_ENABLED.id,
-                Settings::SHARPEN_AMOUNT.id,
+                Recipe::SHARPENING_ENABLED.id,
+                Recipe::SHARPEN_AMOUNT.id,
                 "/photographic/sharpening",
             ]
             .into_iter()
@@ -148,7 +148,7 @@ impl Section {
                 "/color_dq_gain",
                 "/monochrome/noise",
                 "/monochrome/banding",
-                "/monochrome_smoothness",
+                controls::MONOCHROME_SMOOTH_CRISP,
             ]
             .into_iter()
             .any(under) =>
@@ -169,6 +169,11 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Whole recipes include inactive choices. The mixer edits only its visible participants.
+    pub fn applies_to(self, recipe: &Recipe) -> bool {
+        self != Self::Tool(Section::Mix) || recipe.is_monochrome()
+    }
+
     /// Whether this scope covers the control `id` for photos of `family`:
     /// one the family offers. The whole editor leaves out crop and rotation,
     /// which belong to the photo and travel only with a copied recipe.
@@ -181,7 +186,7 @@ impl Scope {
     }
 
     /// The entries of `settings` this scope covers, for a photo of `family`.
-    pub fn entries(self, settings: &Settings, family: ProcessingFamily) -> Entries {
+    pub fn entries(self, settings: &Recipe, family: ProcessingFamily) -> Entries {
         let mut entries = controls::entries(settings, family);
         entries.retain(|id, _| self.holds(id, family));
         entries

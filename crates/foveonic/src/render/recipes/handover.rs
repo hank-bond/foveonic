@@ -8,7 +8,7 @@ use crate::{
     nodes::finish::dehaze::Basis,
     profile::Profile,
     recipe::Shared,
-    render::{Engine, Scale, Settings},
+    render::{Engine, RenderRequest, Scale},
     source::Result,
 };
 
@@ -59,7 +59,7 @@ pub(super) struct Handover<R> {
 pub(super) fn finish<R: Response>(
     engine: &Engine,
     source: RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     names: &[&str],
     handover: Handover<R>,
     profile: &mut Profile,
@@ -99,7 +99,7 @@ pub(super) fn finish<R: Response>(
         None
     };
     let dehaze_basis = if linear_edits::needs_dehaze(settings, names) {
-        Some(if settings.is_monochrome() {
+        Some(if settings.recipe.is_monochrome() {
             Basis::monochrome()
         } else {
             Basis::new(space, response.camera_matrix()?, DEHAZE_LUMINANCE)?

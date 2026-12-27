@@ -20,7 +20,7 @@ use web_time::Instant;
 fn replay_request(
     source: &std::path::Path,
     output: &str,
-    settings: &foveonic::render::Settings,
+    settings: &foveonic::render::RenderRequest,
     image: &dyn foveonic::image::Shown,
 ) -> replay::Request {
     replay::Request {
@@ -158,8 +158,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         settings
     } else {
         let options::Options { entries, paths } = options::parse(&controls)?;
-        let (mut settings, skipped) =
+        let (recipe, skipped) =
             foveonic::render::camera_settings_with(&entries, &source.metadata.record)?;
+        let mut settings = recipe.into_request();
         // A case must measure the recipe it names.
         if let Some(kept) = skipped.iter().find(|skipped| skipped.why.reported()) {
             return Err(format!("the photo did not take {kept}").into());
@@ -191,7 +192,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         profile::report(
             "session",
             mode,
-            serde_json::json!({"frontend":"completed_processing","render_only":render_only,"scale_divisor":working_scale.divisor(),"family":source.metadata.record.family,"source":input,"adapter":engine.adapter_name(),"settings":settings,"processing_quality":settings.parameters.processing_quality,"gpu_supported":engine.device().features().contains(wgpu::Features::TIMESTAMP_QUERY)})
+            serde_json::json!({"frontend":"completed_processing","render_only":render_only,"scale_divisor":working_scale.divisor(),"family":source.metadata.record.family,"source":input,"adapter":engine.adapter_name(),"settings":settings.recipe,"processing_quality":settings.parameters.processing_quality,"gpu_supported":engine.device().features().contains(wgpu::Features::TIMESTAMP_QUERY)})
         )
     );
     println!(
@@ -236,7 +237,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             profile::report(
                 "processing",
                 sample_mode,
-                serde_json::json!({"source":input,"settings":settings,"processing_quality":settings.parameters.processing_quality,"effective_scale_divisor":image.settings().parameters.working_scale.divisor(),"output":"final","execution":"fresh","iteration":iteration,"cold":iteration==0,"render_call_ms":render_call,"completed_ms":completed,"profile":profile,"activity":activity})
+                serde_json::json!({"source":input,"settings":settings.recipe,"processing_quality":settings.parameters.processing_quality,"effective_scale_divisor":image.settings().parameters.working_scale.divisor(),"output":"final","execution":"fresh","iteration":iteration,"cold":iteration==0,"render_call_ms":render_call,"completed_ms":completed,"profile":profile,"activity":activity})
             )
         );
         // Regional previews are useful numerical outputs but cannot be exported
@@ -256,7 +257,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 profile::report(
                     "export",
                     sample_mode,
-                    serde_json::json!({"source":input,"settings":settings,"processing_quality":settings.parameters.processing_quality,"iteration":iteration,"destination":destination,"completed_ms":milliseconds(start),"profile":profile,"activity":engine.gpu_activity().since(before)})
+                    serde_json::json!({"source":input,"settings":settings.recipe,"processing_quality":settings.parameters.processing_quality,"iteration":iteration,"destination":destination,"completed_ms":milliseconds(start),"profile":profile,"activity":engine.gpu_activity().since(before)})
                 )
             );
         }
@@ -323,7 +324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 Mode::Off,
                 serde_json::json!({
                     "replay":replay_request(&input, &name, &settings, &image),
-                    "source": input, "settings": settings, "processing_quality": settings.parameters.processing_quality, "effective_scale_divisor": image.settings().parameters.working_scale.divisor(), "output": name, "file": path, "extent": description.extent,
+                    "source": input, "settings": settings.recipe, "processing_quality": settings.parameters.processing_quality, "effective_scale_divisor": image.settings().parameters.working_scale.divisor(), "output": name, "file": path, "extent": description.extent,
                     "dtype": "f32", "endianness": if cfg!(target_endian = "little") {"little"} else {"big"},
                     "layout": format!("{:?}", description.layout), "space": format!("{:?}", description.space),
                     "linear_white": description.linear_white, "view_crop": view.crop,

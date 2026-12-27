@@ -4,7 +4,7 @@ use crate::{
     image::{RenderedImage, Shown},
     inspection::Content,
     profile::Profile,
-    render::{Engine, NativePhoto, Settings},
+    render::{Engine, NativePhoto, RenderRequest},
     source::Source,
 };
 use std::sync::Arc;
@@ -28,7 +28,7 @@ pub(super) fn shown(engine: &Engine, image: &(impl Shown + ?Sized)) -> (Vec<u8>,
 pub(super) fn whole_linear(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
     place: impl Fn(&RenderedImage) -> RenderedImage,
 ) -> RenderedImage {
     let artifact = engine
@@ -45,7 +45,7 @@ pub(super) fn whole_linear(
 pub(super) fn assert_picks_match(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     whole: &RenderedImage,
     shown: [u32; 4],
     label: &str,
@@ -100,14 +100,14 @@ pub(super) fn assert_patches_follow_an_authored_rotation(cases: &[(&str, u8, f64
     let engine = Engine::test_executor();
     for &(name, turns, degrees, crop) in cases {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.sharpen_amount = Some(0.75);
-        settings.rotation.turns = turns;
-        settings.rotation.degrees = degrees;
-        settings.crop.bounds = crop;
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.sharpen_amount = Some(0.75);
+        settings.recipe.rotation.turns = turns;
+        settings.recipe.rotation.degrees = degrees;
+        settings.recipe.crop.bounds = crop;
         crate::render::family_of(&source.metadata)
             .unwrap()
-            .normalize(&mut settings);
+            .normalize(&mut settings.recipe);
         let whole = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -131,9 +131,12 @@ pub(super) fn assert_patches_follow_an_authored_rotation(cases: &[(&str, u8, f64
         let window = if degrees == 0. {
             [0; 4]
         } else {
-            settings
-                .crop
-                .pixels(settings.rotation.extent(whole.uncropped_view().extent))
+            settings.recipe.crop.pixels(
+                settings
+                    .recipe
+                    .rotation
+                    .extent(whole.uncropped_view().extent),
+            )
         };
         let mut session = NativePhoto::new(source.clone());
         for at in [[w / 2 - 120, h / 2 - 90], [0, 0], [w - 160, h - 140]] {

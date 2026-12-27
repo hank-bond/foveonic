@@ -13,7 +13,7 @@ implementation: conforming
 - Missing inspection help **must not** prevent opening the menu or selecting a supported processing output. Coverage checks **must** include the Quattro DP and SD stage catalogues as well as Classic and Merrill.
 - Noise preset and Detail zero/default explanations **must** live in hover popovers, not as a persistent note below the controls. Use simple photographic language; professional photography knowledge **may** be assumed, but Merrill architecture expertise **must not** be assumed.
 - Help **should** explain what changes, when it is useful, and the important tradeoff. It **must** describe the implemented behavior, including neutral/off settings and relevant dependencies. Technical names alone are not explanations.
-- Highlights under Corrections **must** have help explaining Auto, the relative threshold offset, its neutralization/color tradeoff, and the distinction between manual 0 and the enable checkbox. It **must** remain distinct from tone Highlights and avoid promising recovery of lost capture detail.
+- Highlight recovery **must** have help explaining Auto, the relative threshold offset, its neutralization/color tradeoff, and the distinction between manual 0 and the enable checkbox. It **must** remain distinct from tone Highlights and avoid promising recovery of lost capture detail.
 - Help for [automatic rows](./editor-workflow.md#automatic-rows) **must** include a separate Auto section under its own heading, following the control's description. It **must** combine one shared description of how to turn Auto on and off, using ⌘ on macOS and Ctrl elsewhere, with one plain line saying what Auto does for that control. The control's main help **must not** repeat those mechanics.
 - Advanced help **must** explain the visible effect and how to switch between following a basic control and a separate manual setting. Camera-dependent noise presets **must not** be presented as uniformly increasing strength or as off at zero.
 - Example comparisons **should** use obvious, intuitive crops from real photographs. Each pair **must** show the same crop at the same scale, name the settings, and hold unrelated settings fixed. Companion settings needed for the effect **must** be stated.
@@ -59,7 +59,7 @@ This example teaches the correction/color tradeoff, not a universal recommended 
 
 ## Bad pixels and Speckles examples
 
-These examples **must** distinguish what the two corrections can repair. Use Off/On variants with the companion correction enabled in both views. Keep Exposure 0 EV, Sunlight white balance, Standard color mode, Noise and Detail off, and sharpening off. Enlarge each 64×64-pixel crop to 400×400 and identify the enlargement in the note.
+These examples **must** distinguish automatic camera repair from editable Speckles. The original comparisons used Off/On variants with the companion correction enabled, Exposure 0 EV, Sunlight white balance, Standard color mode, Noise and Detail off, and sharpening off. Review these examples during the [control migration](../../plans/refactor.md#recipe-layout-trials). The historical combinations are not requirements for the new controls. Enlarge each 64×64-pixel crop to 400×400 and identify the enlargement in the note.
 
 - **Bad pixels:** use `glossy-leaves-and-buds.x3f`, centered on the 2×2 magenta defect at `(1582,2737)`, with inclusive crop `(1550,2705)–(1613,2768)`. Speckles alone leaves this patch; Bad pixels repairs it.
 - **Speckles:** use `turquoise-still-life.x3f`, centered on the isolated magenta dot at `(1278,1993)`, with inclusive crop `(1246,1961)–(1309,2024)`. Bad pixels alone leaves this dot; Speckles repairs it.
@@ -68,7 +68,7 @@ These magnified examples explain defect correction, not general grain reduction.
 
 ## Row banding example
 
-Use `paper-and-recycling-can.x3f` at Exposure +3 EV, with the inclusive oriented crop `(1940,3672)–(2339,4071)` at native 400×400 pixels. Show Row banding Off/On with Noise and Detail and sharpening off. Keep Bad pixels, Speckles, and highlight correction enabled in both views.
+Use `paper-and-recycling-can.x3f` at Exposure +3 EV, with the inclusive oriented crop `(1940,3672)–(2339,4071)` at native 400×400 pixels. The original comparison showed Row banding Off/On with Noise, Detail and sharpening off and Bad pixels, Speckles and highlight correction enabled. Review the example against the new Noise controls before regenerating it.
 
 The note **must** identify the brightened shadow and explain that the stripes appear vertical because this photograph is rotated. Both views **must** use the same exposure without artificially amplifying the removed pattern. This is the Row banding correction, separate from the Banding noise slider.
 

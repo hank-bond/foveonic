@@ -44,7 +44,7 @@ impl Key {
                 .request
                 .framing_preview
                 .then(|| crate::framing::Presentation {
-                    rotation: frame.request.settings.rotation,
+                    rotation: frame.request.settings.recipe.rotation,
                     native_extent: frame.camera_extent(),
                 }),
             revision: frame.request.id.0,

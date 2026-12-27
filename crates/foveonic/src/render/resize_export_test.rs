@@ -76,7 +76,7 @@ fn resized_tiff_defaults_to_photographic_sampling_before_destination_conversion(
                 extent: [6, 5],
             },
             metadata: metadata.clone(),
-            settings: Settings::new("Sunlight", "Standard"),
+            settings: RenderRequest::new("Sunlight", "Standard"),
             dehaze_basis: None,
             owner: engine.owner.clone(),
             regional: None,
@@ -133,7 +133,7 @@ fn resized_tiff_defaults_to_photographic_sampling_before_destination_conversion(
             rotation: 0,
             extent: [3, 2],
         };
-        image.settings.rendering = Rendering::Monochrome;
+        image.settings.recipe.rendering = Rendering::Monochrome;
         image.buffer = engine
             .gpu
             .test_context()

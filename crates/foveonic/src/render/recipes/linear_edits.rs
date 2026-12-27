@@ -15,7 +15,7 @@ use crate::{
         tone_equalizer,
     },
     profile::Profile,
-    render::{Engine, Rendering, Scale, Settings},
+    render::{Engine, RenderRequest, Rendering, Scale},
     source::Result,
 };
 
@@ -28,7 +28,7 @@ pub(super) struct Adaptive {
 }
 impl Adaptive {
     pub(super) fn new(
-        settings: &Settings,
+        settings: &RenderRequest,
         recipe: &BuiltRecipe,
         space: ColorSpace,
         white: f32,
@@ -42,11 +42,11 @@ impl Adaptive {
                 recipe.rgb_bounds,
                 white,
                 space,
-                settings.photographic.base_response,
+                settings.recipe.photographic.base_response,
                 settings.parameters.adaptive_tone_tuning,
                 &curve,
             )?
-            .with_exposure(settings.exposure)?,
+            .with_exposure(settings.recipe.exposure)?,
             curve,
             analysis_scale: adaptive_analysis_scale(settings, thumb_scale)?,
         })
@@ -55,7 +55,7 @@ impl Adaptive {
 
 /// Profiles select a target grid. The fit's image is pooled from the guide's
 /// image, so it is never finer than that grid or the main working grid.
-fn adaptive_analysis_scale(settings: &Settings, thumb_scale: Scale) -> Result<Scale> {
+fn adaptive_analysis_scale(settings: &RenderRequest, thumb_scale: Scale) -> Result<Scale> {
     let guide = settings
         .parameters
         .processing_quality
@@ -63,11 +63,12 @@ fn adaptive_analysis_scale(settings: &Settings, thumb_scale: Scale) -> Result<Sc
     if settings.parameters.processing_quality == crate::render::ProcessingQuality::Quality {
         return Ok(guide);
     }
-    let divisor = if settings.photographic.base_response == crate::render::BaseResponse::Strong {
-        (thumb_scale.divisor() / 2).max(1)
-    } else {
-        thumb_scale.divisor()
-    };
+    let divisor =
+        if settings.recipe.photographic.base_response == crate::render::BaseResponse::Strong {
+            (thumb_scale.divisor() / 2).max(1)
+        } else {
+            thumb_scale.divisor()
+        };
     Ok(guide.coarsest(Scale::new(divisor)?))
 }
 
@@ -98,24 +99,25 @@ pub(super) fn response_curve(response: impl Fn(f64) -> f64) -> Vec<f32> {
         .collect()
 }
 
-pub(super) fn active(settings: &Settings) -> bool {
-    settings.white_balance_bias_active()
+pub(super) fn active(settings: &RenderRequest) -> bool {
+    settings.recipe.white_balance_bias_active()
         || settings.advanced_color_active()
         || baked_active(settings)
 }
-fn baked_active(settings: &Settings) -> bool {
+fn baked_active(settings: &RenderRequest) -> bool {
     settings.dehaze_active()
         || settings.adaptive_tone_active()
-        || settings.color_editor_active()
-        || settings.universal_saturation_active()
-        || (settings.tone_enabled
-            && (!settings.tonal_ranges.is_neutral()
-                || settings.photographic.brightness != 0.
-                || settings.photographic.local_contrast != 0.))
-        || (settings.sharpening_enabled && settings.photographic.sharpening.is_active())
+        || settings.recipe.color_editor_active()
+        || settings.recipe.universal_saturation_active()
+        || (settings.recipe.tone_enabled
+            && (!settings.recipe.tonal_ranges.is_neutral()
+                || settings.recipe.photographic.brightness != 0.
+                || settings.recipe.photographic.local_contrast != 0.))
+        || (settings.recipe.sharpening_enabled
+            && settings.recipe.photographic.sharpening.is_active())
 }
 
-pub(super) fn needs_dehaze(settings: &Settings, names: &[&str]) -> bool {
+pub(super) fn needs_dehaze(settings: &RenderRequest, names: &[&str]) -> bool {
     settings.dehaze_active() || names.iter().any(|name| name.starts_with("dehaze."))
 }
 
@@ -178,7 +180,7 @@ pub(super) fn alias(
 pub(super) fn build(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     recipe: &mut BuiltRecipe,
     names: &[&str],
     context: Context,
@@ -235,8 +237,8 @@ pub(super) fn build(
                         extent,
                         basis,
                         white,
-                        settings.is_monochrome(),
-                        settings.dehaze,
+                        settings.recipe.is_monochrome(),
+                        settings.recipe.dehaze,
                     ),
                     space,
                 },
@@ -418,17 +420,17 @@ pub(super) fn build(
     let hdr_requested = names
         .iter()
         .any(|name| matches!(*name, "tonal-ranges.mask" | "tonal-ranges.rgb"));
-    let tonal_pivot = if settings.universal_saturation_active()
+    let tonal_pivot = if settings.recipe.universal_saturation_active()
         || grade_requested
-        || !settings.tonal_ranges.is_neutral()
+        || !settings.recipe.tonal_ranges.is_neutral()
         || hdr_requested
     {
         pivot(profile)?
     } else {
         0.
     };
-    if settings.universal_saturation()
-        && (settings.universal_saturation_active() || grade_requested)
+    if settings.recipe.universal_saturation()
+        && (settings.recipe.universal_saturation_active() || grade_requested)
     {
         alias(recipe, space, "perceptual.input")?;
         let input = recipe.final_id;
@@ -437,10 +439,10 @@ pub(super) fn build(
             space,
             white,
             tonal_pivot,
-            settings.photographic.perceptual,
-            settings.is_monochrome(),
+            settings.recipe.photographic.perceptual,
+            settings.recipe.is_monochrome(),
         )
-        .with_clipping_protection(settings.prevent_color_clipping);
+        .with_clipping_protection(settings.recipe.prevent_color_clipping);
         for mask in grade.masks() {
             if names.contains(&mask.name()) {
                 recipe
@@ -451,7 +453,7 @@ pub(super) fn build(
         if requested(&recipe.graph, names) {
             return Ok(());
         }
-        if settings.universal_saturation_active() {
+        if settings.recipe.universal_saturation_active() {
             let node = recipe
                 .graph
                 .connect(grade, "", |p| Ok([p.input.from(input)]))?;
@@ -464,7 +466,7 @@ pub(super) fn build(
         }
     }
     let mut advanced_guide = None;
-    if settings.color_editor_active()
+    if settings.recipe.color_editor_active()
         || settings.advanced_color_active()
         || names.contains(&"color-editor.guide")
     {
@@ -493,14 +495,14 @@ pub(super) fn build(
         }
         alias(recipe, space, "color-editor.input")?;
         let editor = color_editor::Prepared::new(
-            settings.photographic.color_editor,
+            settings.recipe.photographic.color_editor,
             space,
             white,
             guide_white,
             scale,
-            settings.is_monochrome(),
+            settings.recipe.is_monochrome(),
         )
-        .with_clipping_protection(settings.prevent_color_clipping);
+        .with_clipping_protection(settings.recipe.prevent_color_clipping);
         let node = recipe.graph.connect(editor, "", |p| {
             Ok([
                 p.image.input().from(recipe.final_id),
@@ -513,7 +515,7 @@ pub(super) fn build(
             return Ok(());
         }
     }
-    if !settings.tonal_ranges.is_neutral()
+    if !settings.recipe.tonal_ranges.is_neutral()
         || names.iter().any(|n| {
             matches!(
                 *n,
@@ -591,7 +593,7 @@ pub(super) fn build(
             tone_equalizer::Ranges {
                 sampling,
                 window: Default::default(),
-                controls: settings.tonal_ranges,
+                controls: settings.recipe.tonal_ranges,
                 pivot: tonal_pivot,
                 white,
                 space,
@@ -605,13 +607,13 @@ pub(super) fn build(
             return Ok(());
         }
     }
-    if settings.photographic.brightness != 0. {
+    if settings.recipe.photographic.brightness != 0. {
         alias(recipe, space, "brightness.input")?;
         recipe.graph.retain_for_session(recipe.final_id);
         let brightness = tone::Brightness::new(
             space,
-            settings.photographic.brightness,
-            settings.exposure,
+            settings.recipe.photographic.brightness,
+            settings.recipe.exposure,
             white,
         );
         let node = recipe
@@ -623,10 +625,10 @@ pub(super) fn build(
             return Ok(());
         }
     }
-    if settings.photographic.local_contrast != 0. {
+    if settings.recipe.photographic.local_contrast != 0. {
         let filter = local_contrast::Prepared::new(
             space,
-            settings.photographic.local_contrast,
+            settings.recipe.photographic.local_contrast,
             scale,
             white,
         );
@@ -641,8 +643,9 @@ pub(super) fn build(
             return Ok(());
         }
     }
-    if settings.sharpening_enabled && settings.photographic.sharpening.is_active() {
-        let filter = sharpen::Prepared::new(space, settings.photographic.sharpening, scale, white);
+    if settings.recipe.sharpening_enabled && settings.recipe.photographic.sharpening.is_active() {
+        let filter =
+            sharpen::Prepared::new(space, settings.recipe.photographic.sharpening, scale, white);
         alias(recipe, space, "linear.sharpen-input")?;
         recipe.graph.retain_for_session(recipe.final_id);
         let node = recipe
@@ -661,15 +664,15 @@ pub(super) fn build(
             return Ok(());
         }
         let advanced = advanced_color::Prepared::new(
-            settings.photographic.color_editor.advanced,
+            settings.recipe.photographic.color_editor.advanced,
             space,
             white,
             guide_white,
-            settings.exposure,
-            settings.is_monochrome(),
+            settings.recipe.exposure,
+            settings.recipe.is_monochrome(),
             settings.parameters.color_range_preview,
         )
-        .with_clipping_protection(settings.prevent_color_clipping);
+        .with_clipping_protection(settings.recipe.prevent_color_clipping);
         let guide = advanced_guide.ok_or("missing Advanced color guide")?;
         let node = recipe
             .graph
@@ -690,12 +693,12 @@ pub(super) fn build(
 fn whole_photo_rgb(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    mut settings: Settings,
+    mut settings: RenderRequest,
     scale: Scale,
     names: &[&str],
     profile: &mut Profile,
     execution: &mut Execution<'_>,
-) -> Result<(Settings, BuiltRecipe)> {
+) -> Result<(RenderRequest, BuiltRecipe)> {
     settings.parameters.working_scale = scale;
     settings.parameters.preview_region = None;
     let recipe = super::build_camera(engine, source, &settings, names, profile, execution)?;
@@ -730,7 +733,7 @@ fn guide_mapping(input: [[f64; 3]; 2], guide: [[f64; 3]; 2]) -> Result<[[f32; 4]
 fn adaptive_rgb(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     space: ColorSpace,
     white: f32,
     dehaze_basis: Option<dehaze::Basis>,
@@ -739,7 +742,7 @@ fn adaptive_rgb(
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
     let mut overview = settings.clone();
-    overview.photographic.base_response = Default::default();
+    overview.recipe.photographic.base_response = Default::default();
     overview.parameters.dehaze_estimate = false;
     let output = if settings.dehaze_active() {
         "dehaze.rgb"
@@ -887,7 +890,7 @@ fn pooled_frame(
 fn whole_photo_branch(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     recipe: &mut BuiltRecipe,
     space: ColorSpace,
     white: f32,
@@ -915,7 +918,7 @@ fn whole_photo_branch(
 fn haze_analysis(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     recipe: &mut BuiltRecipe,
     space: ColorSpace,
     white: f32,
@@ -932,11 +935,11 @@ fn haze_analysis(
                     extent,
                     basis,
                     white,
-                    settings.is_monochrome(),
+                    settings.recipe.is_monochrome(),
                     bounds,
                     settings.parameters.processing_quality,
                 )
-                .with_color_estimation(settings.dehaze.shadow.is_none()),
+                .with_color_estimation(settings.recipe.dehaze.shadow.is_none()),
                 space,
             },
             scope,
@@ -973,8 +976,8 @@ fn haze_analysis(
     // A patch cannot see the whole photo, so the camera builds it. Stop before
     // shared edits so estimating the color never feeds back into itself.
     let mut overview = settings.clone();
-    overview.dehaze = Default::default();
-    overview.photographic.base_response = Default::default();
+    overview.recipe.dehaze = Default::default();
+    overview.recipe.photographic.base_response = Default::default();
     let (_, mut branch) = whole_photo_rgb(
         engine,
         source,
@@ -996,11 +999,15 @@ fn haze_analysis(
     recipe.graph.output_id(id, DehazeAnalysis)
 }
 
-fn white_balance(recipe: &mut BuiltRecipe, settings: &Settings, space: ColorSpace) -> Result<()> {
+fn white_balance(
+    recipe: &mut BuiltRecipe,
+    settings: &RenderRequest,
+    space: ColorSpace,
+) -> Result<()> {
     // Inspection resolves names before pruning. A neutral bias offers no image.
-    if settings.white_balance_bias_active() {
+    if settings.recipe.white_balance_bias_active() {
         let balance = linear_basis::WhiteBalance {
-            rows: settings.white_balance_bias.rows(space),
+            rows: settings.recipe.white_balance_bias.rows(space),
             space,
         };
         let node = recipe
@@ -1016,7 +1023,7 @@ fn white_balance(recipe: &mut BuiltRecipe, settings: &Settings, space: ColorSpac
 fn aligned_color_guide(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     recipe: &BuiltRecipe,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
@@ -1088,17 +1095,17 @@ fn grid_window(
 fn color_guide(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
     let mut color = settings.clone();
-    color.rendering = Rendering::Color;
+    color.recipe.rendering = Rendering::Color;
     let family = crate::render::family_of(source.metadata())?;
     // The neutral color look is independent of the authored rendering and mono mix:
     // Standard where the camera offers it, otherwise the recorded mode.
     let standard = crate::render::family::STANDARD_COLOR_MODE;
-    color.color_mode = if crate::render::controls::camera_offers(
+    color.recipe.color_mode = if crate::render::controls::camera_offers(
         "/color_mode",
         &source.metadata().record,
         standard,
@@ -1107,22 +1114,25 @@ fn color_guide(
     } else {
         crate::render::AS_SHOT.into()
     };
-    let mut color = color.with_camera_choices(source.metadata()).into_owned();
+    color.recipe = color
+        .recipe
+        .with_camera_choices(source.metadata())
+        .into_owned();
     color.parameters.processing_sections.noise = true;
     color.parameters.processing_sections.detail = true;
-    color.sharpen_amount = Some(0.);
+    color.recipe.sharpen_amount = Some(0.);
     // A patch keeps the main recipe's storage rectangle, while requesting the
     // technical boundary before shared edits. Universal also omits native
     // creative sharpening.
-    if !settings.photographic.sharpening.is_active() {
-        color.photographic.sharpening.amount = 0.;
+    if !settings.recipe.photographic.sharpening.is_active() {
+        color.recipe.photographic.sharpening.amount = 0.;
     }
-    color.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
+    color.recipe.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
     let mut noise = family.default_noise_controls();
     noise.detail_enabled = false;
-    color.reconstruction = Some(noise);
-    color.color_dq_gain = None;
-    family.normalize(&mut color);
+    color.recipe.reconstruction = Some(noise);
+    color.recipe.color_dq_gain = None;
+    family.normalize(&mut color.recipe);
     super::build_camera(engine, source, &color, &["linear.base"], profile, execution)
 }
 
@@ -1164,7 +1174,7 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
 pub(super) fn bake(
     engine: &Engine,
     source: super::RecipeInput<'_>,
-    authored: &Settings,
+    authored: &RenderRequest,
     recipe: &mut BuiltRecipe,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
@@ -1210,7 +1220,7 @@ pub(super) fn bake(
         let statistics =
             super::estimated_white_balance(engine, source.original()?, &active, profile)?;
         let appearance = super::prepare_dng_appearance(source.metadata(), &active, statistics)?;
-        let matrix = if active.is_monochrome() {
+        let matrix = if active.recipe.is_monochrome() {
             appearance.technical_from_monochrome()?
         } else {
             appearance.technical_from_native()?

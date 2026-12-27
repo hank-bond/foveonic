@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::editor::Rendition;
-use foveonic::render::{ProcessingQuality, Settings};
+use foveonic::render::{ProcessingQuality, RenderRequest};
 
 struct Image {
     exposure: f32,
@@ -11,8 +11,8 @@ struct Image {
     region: Option<[u32; 4]>,
 }
 impl Rendered for Image {
-    fn matches(&self, request: &RenderRequest) -> bool {
-        self.exposure == request.settings.exposure
+    fn matches(&self, request: &PreviewRequest) -> bool {
+        self.exposure == request.settings.recipe.exposure
     }
     fn same_edits(&self, other: &Self) -> bool {
         self.exposure == other.exposure
@@ -41,10 +41,11 @@ fn whole(exposure: f32) -> Image {
         region: None,
     }
 }
-fn request(path: &str, exposure: f32) -> RenderRequest {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.exposure = exposure;
-    RenderRequest {
+fn request(path: &str, exposure: f32) -> PreviewRequest {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.parameters.processing_quality = ProcessingQuality::Speed;
+    settings.recipe.exposure = exposure;
+    PreviewRequest {
         detail: false,
         framing_preview: false,
         calibration: None,
@@ -53,7 +54,6 @@ fn request(path: &str, exposure: f32) -> RenderRequest {
         path: path.into(),
         settings,
         preview_scale: quarter(),
-        processing_quality: ProcessingQuality::Speed,
         output: "final".into(),
         comparison: false,
     }
@@ -89,7 +89,7 @@ fn run_with(
     inputs: Vec<PhotoInputs<'_, Image>>,
     selected: Option<&str>,
     previous: HashMap<PathBuf, PhotoView>,
-    failed: impl Fn(&RenderRequest) -> bool,
+    failed: impl Fn(&PreviewRequest) -> bool,
 ) -> Publication {
     run_editing(inputs, selected, &[], previous, failed)
 }
@@ -98,7 +98,7 @@ fn run_editing(
     selected: Option<&str>,
     editing: &[PathBuf],
     previous: HashMap<PathBuf, PhotoView>,
-    failed: impl Fn(&RenderRequest) -> bool,
+    failed: impl Fn(&PreviewRequest) -> bool,
 ) -> Publication {
     let selected = selected.map(PathBuf::from);
     plan_photos(
@@ -283,7 +283,7 @@ fn before_while_zoomed_renders_the_look_and_keeps_the_current_image_as_a_stand_i
     let current = whole(0.);
     let mut before = photo("a.x3f", 0.);
     before.request.as_mut().unwrap().rendition = Rendition::Camera;
-    before.request.as_mut().unwrap().settings.exposure = 0.3;
+    before.request.as_mut().unwrap().settings.recipe.exposure = 0.3;
     // The stored Current image stands in for the Camera look until it renders.
     before.images.whole = Some(&current);
     before.window = Some(WINDOW);

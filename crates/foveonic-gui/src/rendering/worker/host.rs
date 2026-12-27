@@ -14,8 +14,8 @@ use foveonic::{
     priority::Priority,
     profile::Profile,
     render::{
-        Engine, Interruption, Job, Outcome, Outputs, PhotoKey, Purpose, Render, Resolution,
-        Scheduler, Settings, Start, WorkingSet,
+        Engine, Interruption, Job, Outcome, Outputs, PhotoKey, Purpose, Render, RenderRequest,
+        Resolution, Scheduler, Start, WorkingSet,
     },
     source::Metadata,
 };
@@ -106,9 +106,8 @@ pub(super) struct RenderWork {
 struct Started {
     metadata: Arc<Metadata>,
     origin: foveonic::source::SourceOrigin,
-    settings: Settings,
+    settings: RenderRequest,
     edit: Vec<&'static str>,
-    input: Option<&'static str>,
     began: Instant,
     #[cfg(test)]
     dispatches_before: u64,
@@ -590,7 +589,6 @@ impl WorkerHost {
                 origin: composed.origin.clone(),
                 settings,
                 edit: Vec::new(),
-                input: None,
                 began,
                 #[cfg(test)]
                 dispatches_before: engine.gpu_activity().dispatches,
@@ -671,7 +669,6 @@ impl WorkerHost {
             origin,
             settings: settings.clone(),
             edit: Vec::new(),
-            input: None,
             began,
             #[cfg(test)]
             dispatches_before: 0,
@@ -714,28 +711,22 @@ impl WorkerHost {
                 .unwrap()
                 .changed_parameters(&settings),
         };
-        let root = request.output.clone();
-        let input = if request.comparison {
-            Some(
-                foveonic::inspection::comparison_input(
-                    &settings,
-                    metadata.record.family,
-                    &root,
-                    Some(&metadata),
-                )
-                .ok_or("selected output has no operation-input comparison")?,
+        let mut names = vec![request.output.clone()];
+        if request.comparison {
+            let input = foveonic::inspection::comparison_input(
+                &settings,
+                metadata.record.family,
+                &request.output,
+                Some(&metadata),
             )
-        } else {
-            None
-        };
-        let mut names = vec![root];
-        names.extend(input.map(str::to_owned));
+            .ok_or("selected output has no operation-input comparison")?;
+            names.push(input.to_owned());
+        }
         let started = render
             .started
             .as_mut()
             .expect("recorded before preparation");
         started.edit = edit;
-        started.input = input;
         #[cfg(test)]
         {
             started.dispatches_before = engine.gpu_activity().dispatches;
@@ -774,14 +765,14 @@ impl WorkerHost {
             self.presented
                 .retain(request, &started.settings, &artifacts, &started.origin);
         let view_before = crate::timing::enabled().then(|| engine.gpu_activity());
-        let comparison = if let Some(input) = started.input {
+        let comparison = if request.comparison {
             let baseline = artifacts.pop().ok_or("missing comparison input")?;
             let Some(image) = baseline.content.shown() else {
                 return Err("comparison input must be an image".into());
             };
             let _span = crate::timing::Span::new(request.id.0, "comparison_view_prepare_host");
             Some(Comparison {
-                input,
+                input: baseline.name,
                 texture: if let Some(display) = &reused_display {
                     display.comparison.as_ref().unwrap().texture.clone()
                 } else {
@@ -891,7 +882,7 @@ impl WorkerHost {
                     settings: Some(serde_json::json!({
                         "requested":foveonic::support::settings_snapshot(&request.settings),
                         "effective":started.map(|started| foveonic::support::settings_snapshot(&started.settings)),
-                        "output":request.output,"quality":request.processing_quality})),
+                        "output":request.output,"quality":request.settings.parameters.processing_quality})),
                     ..Default::default()
                 },
             );
@@ -1001,7 +992,7 @@ impl WorkerHost {
                     foveonic::support::OperationContext {
                         component: Some("color selection".into()),
                         source: Some(pick.path.to_string_lossy().into_owned()),
-                        settings: Some(serde_json::json!({"tool":format!("{:?}",pick.tool),"uv":pick.uv,"settings":foveonic::support::settings_snapshot(&pick.settings)})),
+                        settings: Some(serde_json::json!({"tool":format!("{:?}",pick.tool),"uv":pick.uv,"settings":foveonic::support::settings_snapshot(&pick.render_request())})),
                         ..Default::default()
                     },
                 );

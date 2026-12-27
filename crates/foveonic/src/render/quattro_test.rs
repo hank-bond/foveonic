@@ -59,7 +59,7 @@ fn raw_catalogue_does_not_require_calibration_fields() {
     let m = Arc::make_mut(&mut source.metadata);
     m.calibration.processing_version = Some([4, 0, 0, 0]);
     assert_eq!(m.record.family, ProcessingFamily::Quattro);
-    let settings = Settings::new("", "");
+    let settings = RenderRequest::new("", "");
     assert_eq!(
         crate::inspection::output_names(&settings, m.record.family, Some(m)),
         ["sensor.rgb", "sensor.blue"]
@@ -70,7 +70,7 @@ fn raw_catalogue_does_not_require_calibration_fields() {
 #[ignore = "gpu"]
 fn planes_keep_their_extents_and_retained_siblings() {
     let engine = Engine::test_executor();
-    let settings = Settings::new("", "");
+    let settings = RenderRequest::new("", "");
     let mut session = NativePhoto::new(supported_source());
     let mut retained = Vec::new();
     // Begin with a side output. Later requests must preserve earlier snapshots.
@@ -322,7 +322,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
     let engine = Engine::new().unwrap();
     let source = supported_source();
     let input = recipes::RecipeInput::Original(&source);
-    let settings = Settings::new("", "");
+    let settings = RenderRequest::new("", "");
     let names = ["sensor.blue", "extraction.blue", "phase-gain.blue"];
     let mut planned = Vec::new();
     let mut rendered = Vec::new();
@@ -332,7 +332,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
             .prepare_recipe(
                 input,
                 &settings,
-                recipes::Recipe::Photographic(&[name]),
+                recipes::RequestedOutputs::Photographic(&[name]),
                 &mut profile,
                 &mut execution,
             )
@@ -379,7 +379,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
 #[ignore = "gpu originals"]
 fn original_quattro_planes_have_independent_geometry() {
     let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
-    let settings = Settings::new("", "");
+    let settings = RenderRequest::new("", "");
     let directory = std::env::var_os("QUATTRO_RESOURCE_DIRECTORY");
     let engine = if let Some(directory) = &directory {
         Engine::test_executor()
@@ -428,7 +428,7 @@ fn complete_color_photograph_and_tiff() {
     let results = engine
         .render_native_photo(
             &mut session,
-            &Settings::new("Sunlight", "Standard"),
+            &RenderRequest::new("Sunlight", "Standard"),
             &["final", "sharpen.rgb"],
             || false,
             &mut profile,
@@ -499,9 +499,9 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
     let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([678, 452]);
-    let mut render = |settings: &Settings| {
+    let mut render = |settings: &RenderRequest| {
         let results = engine
             .render_native_photo(
                 &mut session,
@@ -525,11 +525,11 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
     for change in 0..5 {
         let mut edited = settings.clone();
         match change {
-            0 => edited.exposure = 0.3,
-            1 => edited.tone.contrast = 0.5,
-            2 => edited.tone.shadows = 0.5,
-            3 => edited.tone.highlights = -0.5,
-            _ => edited.saturation = 0.,
+            0 => edited.recipe.exposure = 0.3,
+            1 => edited.recipe.tone.contrast = 0.5,
+            2 => edited.recipe.tone.shadows = 0.5,
+            3 => edited.recipe.tone.highlights = -0.5,
+            _ => edited.recipe.saturation = 0.,
         }
         let result = render(&edited);
         assert_eq!(
@@ -565,7 +565,7 @@ fn selected_recorded_balance_keeps_identity_shading_inspectable() {
         .value
         .clone()
         .unwrap();
-    let settings = Settings::new(balance, "Standard");
+    let settings = RenderRequest::new(balance, "Standard");
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let results = engine
@@ -602,9 +602,9 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
     assert!(!balances.is_empty());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([339, 226]);
-    let mut render = |settings: &Settings| {
+    let mut render = |settings: &RenderRequest| {
         let results = engine
             .render_native_photo(
                 &mut session,
@@ -623,45 +623,45 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
                 .iter()
                 .all(|v| v.is_finite() && (0. ..=1.).contains(v)),
             "{}",
-            settings.white_balance
+            settings.recipe.white_balance
         );
         bytes
     };
     let baseline = render(&settings);
     for balance in balances {
-        settings.white_balance = balance;
+        settings.recipe.white_balance = balance;
         let result = render(&settings);
-        if settings.white_balance == "Shade" {
+        if settings.recipe.white_balance == "Shade" {
             assert_ne!(result, baseline);
         }
-        eprintln!("rendered {}", settings.white_balance);
+        eprintln!("rendered {}", settings.recipe.white_balance);
     }
     for mode in ["Vivid", "Neutral"] {
-        settings.color_mode = mode.into();
-        settings.white_balance = "Sunlight".into();
+        settings.recipe.color_mode = mode.into();
+        settings.recipe.white_balance = "Sunlight".into();
         assert_ne!(render(&settings), baseline);
-        settings.white_balance = "Shade".into();
+        settings.recipe.white_balance = "Shade".into();
         render(&settings);
         eprintln!("rendered {mode} with Sunlight and Shade");
     }
-    settings.color_mode = "Standard".into();
-    settings.white_balance = "Sunlight".into();
+    settings.recipe.color_mode = "Standard".into();
+    settings.recipe.white_balance = "Sunlight".into();
     assert_eq!(render(&settings), baseline);
 }
 
 #[test]
 #[ignore = "gpu originals"]
-fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
+fn noise_and_smooth_crisp_keep_factory_corrections_and_exposure_independent() {
     use std::hash::{Hash, Hasher};
     let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([678, 452]);
-    settings.reconstruction = Some(
+    settings.recipe.reconstruction = Some(
         crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
     );
-    let mut render = |settings: &Settings| {
+    let mut render = |settings: &RenderRequest| {
         let results = engine
             .render_native_photo(
                 &mut session,
@@ -696,10 +696,10 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     };
     let baseline_settings = settings.clone();
     let baseline = render(&settings);
-    for (luminance, detail) in [(0, 0.), (2, 1.), (4, 1.)] {
-        settings.reconstruction = Some(crate::noise::Controls {
+    for (luminance, color_smooth_crisp) in [(0, 0.), (2, 1.), (4, 1.)] {
+        settings.recipe.reconstruction = Some(crate::noise::Controls {
             luminance,
-            detail,
+            color_smooth_crisp,
             ..crate::render::family(crate::source::ProcessingFamily::Quattro)
                 .default_noise_controls()
         });
@@ -714,14 +714,16 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
         );
         assert_ne!(result.0, baseline.0, "edit had no photographic effect");
         let ratio = result.2 / baseline.2;
-        eprintln!("luma {luminance} detail {detail}: mean brightness ratio {ratio}");
+        eprintln!(
+            "luma {luminance} Smooth/Crisp {color_smooth_crisp}: mean brightness ratio {ratio}"
+        );
         assert!(
             (0.9..=1.1).contains(&ratio),
-            "noise/detail changed global brightness"
+            "noise or Smooth/Crisp changed global brightness"
         );
     }
     for chroma in [0, 4] {
-        settings.reconstruction = Some(crate::noise::Controls {
+        settings.recipe.reconstruction = Some(crate::noise::Controls {
             chroma,
             ..crate::render::family(crate::source::ProcessingFamily::Quattro)
                 .default_noise_controls()
@@ -741,10 +743,10 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
             "chroma changed exposure"
         );
     }
-    settings.reconstruction = Some(
+    settings.recipe.reconstruction = Some(
         crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
     );
-    settings.sharpen_amount = Some(1.);
+    settings.recipe.sharpen_amount = Some(1.);
     let sharpened = render(&settings);
     assert_eq!(
         sharpened.1, baseline.1,
@@ -771,11 +773,11 @@ fn missing_white_balance_uses_the_recorded_file_choice() {
         .clone()
         .unwrap();
     let engine = Engine::test_executor();
-    let mut automatic = Settings::new("", "Standard");
+    let mut automatic = RenderRequest::new("", "Standard");
     automatic.parameters.output_size = Some([678, 452]);
     let mut explicit = automatic.clone();
-    explicit.white_balance = recorded.clone();
-    let render = |settings: &Settings| {
+    explicit.recipe.white_balance = recorded.clone();
+    let render = |settings: &RenderRequest| {
         let artifacts = engine
             .render_artifacts(&source, settings, &["final"], &mut Profile::default())
             .unwrap();
@@ -783,7 +785,7 @@ fn missing_white_balance_uses_the_recorded_file_choice() {
         engine.readback_image(image).unwrap()
     };
     assert_eq!(render(&automatic), render(&explicit));
-    explicit.white_balance = "Sunlight".into();
+    explicit.recipe.white_balance = "Sunlight".into();
     let manual = render(&explicit);
     assert_eq!(manual, render(&explicit));
     if recorded != "Sunlight" {
@@ -806,7 +808,7 @@ fn preparation_can_stop_before_later_calibration() {
     let result = engine
         .render_native_photo(
             &mut session,
-            &Settings::new("", ""),
+            &RenderRequest::new("", ""),
             &["extraction.rgb"],
             cancel,
             &mut Profile::default(),
@@ -824,7 +826,7 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
     let engine = Engine::test_executor();
     for name in ["dp0-quattro", "dp2-quattro", "sd-quattro"] {
         let mut session = NativePhoto::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
-        let mut full = Settings::new("Sunlight", "Standard");
+        let mut full = RenderRequest::new("Sunlight", "Standard");
         // Full must still match the committed complete image on every source.
         let reference = engine
             .render(session.source(), &full, &mut Profile::default())
@@ -848,12 +850,12 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
             } else {
                 Scale::new(2).unwrap()
             };
-            full.exposure = if step == 2 || step == 4 { 0.5 } else { 0. };
-            full.reconstruction = if step == 3 {
+            full.recipe.exposure = if step == 2 || step == 4 { 0.5 } else { 0. };
+            full.recipe.reconstruction = if step == 3 {
                 Some(crate::noise::Controls {
                     chroma: 1,
                     luminance: 4,
-                    detail: 0.25,
+                    color_smooth_crisp: 0.25,
                     ..crate::render::family(crate::source::ProcessingFamily::Quattro)
                         .default_noise_controls()
                 })
@@ -911,14 +913,14 @@ fn supported_preview_policy_survives_photographic_control_normalization() {
         crate::render::ProcessingQuality::Quality,
         crate::render::ProcessingQuality::Speed,
     ] {
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(2).unwrap();
         settings.parameters.processing_quality = processing_quality;
         settings.parameters.preview_region = Some([100, 120, 400, 420]);
         let expected = settings.clone();
         assert!(
             !crate::render::family(crate::source::ProcessingFamily::Quattro)
-                .normalize(&mut settings)
+                .normalize(&mut settings.recipe)
         );
         assert_eq!(settings, expected);
         assert!(recipes::quattro::validate_photographic(&settings).is_ok());
@@ -945,12 +947,12 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
         ("sd-quattro", Quality, Some(Reference)),
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.processing_quality = quality;
-        settings.sharpening_enabled = sharpening.is_some();
+        settings.recipe.sharpening_enabled = sharpening.is_some();
         if sharpening == Some(Universal) {
-            settings.photographic.sharpening.method = Universal;
-            settings.photographic.sharpening.amount = 1.;
+            settings.recipe.photographic.sharpening.method = Universal;
+            settings.recipe.photographic.sharpening.amount = 1.;
         }
         let full = engine
             .render(&source, &settings, &mut Profile::default())
@@ -1078,14 +1080,14 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
     );
     let mut session = NativePhoto::new(source);
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     for (quality, exposure) in [
         (Scale::NATIVE, 0.),
         (Scale::new(2).unwrap(), 0.),
         (Scale::new(2).unwrap(), 0.5),
     ] {
         settings.parameters.working_scale = quality;
-        settings.exposure = exposure;
+        settings.recipe.exposure = exposure;
         let stages = RefCell::new(Vec::new());
         let mut artifacts = engine
             .render_native_photo_observed(
@@ -1142,12 +1144,12 @@ fn the_colour_editor_renders_a_portrait_quattro() {
     let root = crate::test_originals();
     let source = Source::open(root.join("dp3-quattro-iso800.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     crate::render::family_of(&source.metadata)
         .unwrap()
-        .normalize(&mut settings);
-    settings.color_editor_enabled = true;
-    settings.photographic.color_editor.bands[0].lightness = 0.5;
+        .normalize(&mut settings.recipe);
+    settings.recipe.color_editor_enabled = true;
+    settings.recipe.photographic.color_editor.bands[0].lightness = 0.5;
     for scale in [
         crate::render::Scale::NATIVE,
         crate::render::Scale::new(2).unwrap(),

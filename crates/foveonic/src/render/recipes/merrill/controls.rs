@@ -2,7 +2,7 @@
 
 use super::Merrill;
 use crate::{
-    render::{Family, Rendering, Scale, Settings},
+    render::{Family, Recipe, Rendering, Scale},
     source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 
@@ -61,22 +61,22 @@ impl Family for Merrill {
 
     fn apply_capture_defaults(
         &self,
-        settings: &mut Settings,
+        settings: &mut Recipe,
         _record: &MetadataSummary,
     ) -> Result<()> {
         settings.reconstruction = Some(self.default_noise_controls());
         Ok(())
     }
 
-    fn white_balance_active(&self, _settings: &Settings) -> bool {
+    fn white_balance_active(&self, _settings: &Recipe) -> bool {
         true
     }
 
-    fn color_mode_active(&self, settings: &Settings) -> bool {
+    fn color_mode_active(&self, settings: &Recipe) -> bool {
         !settings.is_monochrome()
     }
 
-    fn highlights_active(&self, _settings: &Settings) -> bool {
+    fn highlights_active(&self, _settings: &Recipe) -> bool {
         true
     }
 
@@ -86,7 +86,7 @@ impl Family for Merrill {
 
     fn inspection_outputs(
         &self,
-        settings: &Settings,
+        settings: &crate::render::RenderRequest,
         _metadata: Option<&Metadata>,
     ) -> Vec<&'static str> {
         super::inspection::outputs(settings)
@@ -94,14 +94,14 @@ impl Family for Merrill {
 
     fn inspection_comparison(
         &self,
-        settings: &Settings,
+        settings: &crate::render::RenderRequest,
         output: &str,
         _metadata: Option<&Metadata>,
     ) -> Option<&'static str> {
         super::inspection::comparison(settings, output)
     }
 
-    fn normalize(&self, settings: &mut Settings) -> bool {
+    fn normalize(&self, settings: &mut Recipe) -> bool {
         // Off is stored as controls with noise disabled. Missing controls,
         // as 0.3.0 to 0.4.0 saved an off checkbox, mean the camera default.
         let missing = settings.reconstruction.is_none();

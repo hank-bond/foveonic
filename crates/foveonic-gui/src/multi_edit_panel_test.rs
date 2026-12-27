@@ -56,8 +56,8 @@ fn metadata(model: &str, compensation: &str) -> Metadata {
 }
 
 /// Merrill photos with every switch and checkbox on, differing in unrelated values.
-fn photos() -> [Settings; 2] {
-    let mut a = Settings::new("Sunlight", "Standard");
+fn photos() -> [Recipe; 2] {
+    let mut a = Recipe::new("Sunlight", "Standard");
     a.reconstruction = Some(foveonic::noise::Controls {
         noise_enabled: true,
         detail_enabled: true,
@@ -77,10 +77,10 @@ fn photos() -> [Settings; 2] {
 }
 
 impl Panel {
-    fn new(settings: [Settings; 2]) -> Self {
+    fn new(settings: [Recipe; 2]) -> Self {
         Self::with_models(settings, ["SIGMA DP2 Merrill"; 2])
     }
-    fn with_models(settings: [Settings; 2], models: [&str; 2]) -> Self {
+    fn with_models(settings: [Recipe; 2], models: [&str; 2]) -> Self {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
         let mut sidecars = sidecars::Session::new(
@@ -119,11 +119,11 @@ impl Panel {
         panel
     }
 
-    fn settings(&self, index: usize) -> Settings {
+    fn settings(&self, index: usize) -> Recipe {
         self.runtime.settings(&path(index)).unwrap().clone()
     }
 
-    fn saved(&self, index: usize) -> Option<&Settings> {
+    fn saved(&self, index: usize) -> Option<&Recipe> {
         self.sidecars.requested_settings(&path(index))
     }
 
@@ -186,6 +186,9 @@ impl Panel {
                                 )
                                 .kept,
                         );
+                    }
+                    if ctx.read_response(crate::mixer::id()).is_some() {
+                        adjustment_reset::paint_tiles(ui, runtime);
                     }
                 },
             )
@@ -266,7 +269,7 @@ impl Panel {
 
 #[test]
 fn switches_and_checkboxes_reach_every_editing_photo() {
-    type Toggle = fn(&mut Settings);
+    type Toggle = fn(&mut Recipe);
     let cases: [(&str, bool, Toggle); 10] = [
         ("Tone", false, |s| s.tone_enabled = !s.tone_enabled),
         ("Saturation", false, |s| {
@@ -893,10 +896,12 @@ fn estimate_survives_rename_and_workspace_changes_and_rejects_late_replies() {
         .push(Default::default());
     let mut panel = Panel::new(photos.clone());
     let rgb = [0.15, 0.22, 0.34];
-    let mut reply = photos[0].clone();
+    let mut reply = photos[0].clone().into_request();
     reply.parameters.adaptive_tone_tuning.natural.shadows += 0.01;
     reply.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
-    panel.runtime.receive_estimate(&path(0), &reply, Some(rgb));
+    panel
+        .runtime
+        .receive_estimate(&path(0), &reply.recipe, Some(rgb));
     assert_eq!(panel.runtime.estimate(&path(0)), Some(rgb));
     let rename = Change::Fields(vec![multi_edit_controls::Edit::Assign {
         pointer: "/photographic/color_editor/advanced/0/name".into(),
@@ -910,10 +915,10 @@ fn estimate_survives_rename_and_workspace_changes_and_rejects_late_replies() {
     );
     assert!(!renamed.render_changed());
     assert_eq!(panel.runtime.estimate(&path(0)), Some(rgb));
-    reply.white_balance = "Shade".into();
+    reply.recipe.white_balance = "Shade".into();
     panel
         .runtime
-        .receive_estimate(&path(0), &reply, Some([0.92; 3]));
+        .receive_estimate(&path(0), &reply.recipe, Some([0.92; 3]));
     assert_eq!(panel.runtime.estimate(&path(0)), Some(rgb));
 }
 
@@ -1057,3 +1062,6 @@ fn pending_shadow_is_blank_until_leaving_auto_uses_the_manual_default() {
     assert_eq!(panel.settings(0).dehaze.shadow, Some(rgb));
     assert_eq!(panel.settings(1).dehaze.shadow, Some([0.5; 3]));
 }
+
+#[path = "adjustment_reset_test.rs"]
+mod adjustment_reset;

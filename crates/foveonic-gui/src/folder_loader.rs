@@ -329,6 +329,72 @@ mod tests {
         );
     }
     #[test]
+    #[ignore = "originals"]
+    fn folder_switch_keeps_queued_pastes_under_their_original_write_policy() {
+        use FolderMode::{Browse, Import};
+        for (from, to) in [
+            (Import, Browse),
+            (Browse, Import),
+            (Import, Import),
+            (Browse, Browse),
+        ] {
+            let old = tempfile::tempdir().unwrap();
+            let next = tempfile::tempdir().unwrap();
+            let photo = old.path().join("photo.x3f");
+            std::fs::copy(
+                foveonic::test_originals().join("blue-parking-sign.x3f"),
+                &photo,
+            )
+            .unwrap();
+            let context = egui::Context::default();
+            let mut edits = crate::sidecars::Session::new(
+                context.clone(),
+                true,
+                Arc::new(foveonic::disk_cache::Cache::new()),
+            );
+            edits.set_memory_only(from == Import);
+            for exposure in [0.4, 1.7] {
+                edits.apply_unloaded(
+                    photo.clone(),
+                    [("/exposure".into(), serde_json::json!(exposure))].into(),
+                );
+            }
+            let loader = Loader::new(context);
+            let target = if from == to { old.path() } else { next.path() };
+            loader.request(target.to_owned(), Mode::Fixed(to));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            // Let discovery finish before delivering the first paste reply.
+            while loader.state.0.lock().unwrap().ready.is_none() {
+                assert!(Instant::now() < deadline, "folder discovery timed out");
+                thread::yield_now();
+            }
+            assert!(crate::next_folder(&loader, &mut edits).is_none());
+            let opened = loop {
+                edits.receive();
+                if let Some(ready) = crate::next_folder(&loader, &mut edits) {
+                    break ready;
+                }
+                assert!(Instant::now() < deadline, "folder stayed blocked");
+                thread::yield_now();
+            };
+            assert_eq!(opened.path, target);
+            assert_eq!(opened.result.unwrap().1, to);
+            assert_eq!(
+                edits.requested_settings(&photo).map(|r| r.exposure),
+                (from == Browse).then_some(1.7),
+                "{from:?} to {to:?}"
+            );
+            edits.commit(false);
+            drop(edits);
+            if from == Import {
+                assert!(!foveonic::sidecar::path(&photo).exists());
+            } else {
+                let saved = foveonic::sidecar::load(&photo).unwrap();
+                assert_eq!(saved.recipe().unwrap().exposure, 1.7);
+            }
+        }
+    }
+    #[test]
     fn applying_failed_discovery_preserves_open_browser_until_success() {
         let root = tempfile::tempdir().unwrap();
         let old = root.path().join("old");

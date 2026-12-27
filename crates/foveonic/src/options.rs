@@ -44,7 +44,7 @@ mod tests {
     use super::*;
     use foveonic::render::{
         camera_settings, camera_settings_with, controls::Why, ColorFieldApproach, HighlightMode,
-        MerrillBandingMethod, Rendering, Settings,
+        MerrillBandingMethod, Recipe, Rendering,
     };
     use foveonic::source::ProcessingFamily::{self, Classic, Merrill, Quattro};
 
@@ -72,7 +72,7 @@ mod tests {
     }
 
     /// The settings a photo of `family` exports with under these flags.
-    fn settings(family: ProcessingFamily, flags: &[&str]) -> Settings {
+    fn settings(family: ProcessingFamily, flags: &[&str]) -> Recipe {
         let options = parse(&args(flags)).unwrap();
         camera_settings_with(&options.entries, &camera(family, "Standard").record)
             .unwrap()

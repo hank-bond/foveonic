@@ -467,7 +467,7 @@ fn effective_iso(metadata: &Metadata, wb: [f64; 3]) -> Result<f32> {
     Ok(iso)
 }
 
-struct Recipe {
+struct NoiseCoefficients {
     wb: [f64; 3],
     mixed: [f64; 13],
     chroma: [f32; 13],
@@ -481,13 +481,13 @@ pub(crate) struct Couplings {
     pub sharpen_base: f32,
 }
 pub(crate) fn couplings(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Couplings> {
-    let r = recipe(metadata, wb, controls)?;
-    let scale = r.mixed[1] as f32;
+    let coefficients = noise_coefficients(metadata, wb, controls)?;
+    let scale = coefficients.mixed[1] as f32;
     // The ColorDQ cap is in column 7. The similar-looking value in column 12
     // belongs to sharpening, so it must not drive automatic noise correction.
-    let limit = (r.mixed[7] as f32) * r.luminance[7];
+    let limit = (coefficients.mixed[7] as f32) * coefficients.luminance[7];
     // Reference HI, control zero, unit reconstruction-relative scales.
-    let sharpen_base = ((r.mixed[12] as f32) * r.luminance[12]).max(0.);
+    let sharpen_base = ((coefficients.mixed[12] as f32) * coefficients.luminance[12]).max(0.);
     if !scale.is_finite()
         || scale < 0.
         || !limit.is_finite()
@@ -503,10 +503,14 @@ pub(crate) fn couplings(metadata: &Metadata, wb: &str, controls: Controls) -> Re
     })
 }
 pub(crate) fn monochrome_iso(metadata: &Metadata, wb: &str) -> Result<f32> {
-    Ok(recipe(metadata, wb, Controls::default())?.iso)
+    Ok(noise_coefficients(metadata, wb, Controls::default())?.iso)
 }
 
-fn recipe(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Recipe> {
+fn noise_coefficients(
+    metadata: &Metadata,
+    wb: &str,
+    controls: Controls,
+) -> Result<NoiseCoefficients> {
     controls.validate()?;
     let key = metadata
         .lists
@@ -552,7 +556,7 @@ fn recipe(metadata: &Metadata, wb: &str, controls: Controls) -> Result<Recipe> {
     }
     let chroma = sliders[controls.chroma as usize];
     let luminance = sliders[controls.luminance as usize];
-    Ok(Recipe {
+    Ok(NoiseCoefficients {
         wb,
         mixed,
         chroma,
@@ -569,13 +573,13 @@ pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Resu
             "Merrill noise filtering requires four-by-four tiles with 64-pixel context".into(),
         );
     }
-    let Recipe {
+    let NoiseCoefficients {
         wb,
         mixed,
         chroma,
         luminance,
         iso,
-    } = recipe(metadata, wb, controls)?;
+    } = noise_coefficients(metadata, wb, controls)?;
     let t = ((iso.ln() as f64) + f64::from_bits(0xc0126bb1bbb55516))
         / f64::from_bits(0xc010a2b23f3bab72);
     let upper_strength = t.mul_add(-0.25, 0.7);

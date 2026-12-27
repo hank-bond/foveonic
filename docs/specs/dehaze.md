@@ -1,5 +1,5 @@
 ---
-summary: "Dehaze adds automatic haze-color estimation and manual shadow-color picking in Corrections."
+summary: "Dehaze adds automatic haze-color estimation and manual shadow-color picking."
 kind: reference
 status: accepted
 implementation: incomplete
@@ -9,7 +9,7 @@ implementation: incomplete
 
 ## Agreed scope
 
-The editor must offer Dehaze in Corrections, with automatic haze-color estimation and a manual color selector. Recover the missing estimation and selection behavior through the existing private numerical study before adapting the operation. Refer to the original behavior without decompiling it. Keep private research locations and external application identities outside this repository. Name the tool and processing operations by function.
+The editor must offer Dehaze independently, with automatic haze-color estimation and a manual color selector. Recover the missing estimation and selection behavior through the existing private numerical study before adapting the operation. Refer to the original behavior without decompiling it. Keep private research locations and external application identities outside this repository. Name the tool and processing operations by function.
 
 ## Behavior
 
@@ -17,11 +17,11 @@ Provide a signed Amount slider with zero as its default. Positive amounts remove
 
 Shadow tone starts with Auto off and a fixed neutral manual color of [0.5, 0.5, 0.5] in linear sRGB. Offer an eyedropper that estimates the haze color from a selected image patch, a swatch showing the selected tone, and a way to return to Auto. Sample an uncorrected processing image. Keep stored processing RGB separate from the display conversion used for the swatch.
 
-In Auto, the swatch must show the actual estimated color, including when Amount is zero. Turning Auto off must copy an available estimate into the manual color at processing precision so the owner can adjust it without an initial image change. If no valid estimate exists yet, turning Auto off uses the fixed manual default. Editing the swatch directly must start from the visible estimate. Resetting Corrections or all editing controls must respect the configured defaults, including the Auto/manual choice. Never show another photograph's estimate or a fabricated substitute while estimation is pending or unavailable.
+In Auto, the swatch must show the actual estimated color, including when Amount is zero. Turning Auto off must copy an available estimate into the manual color at processing precision so the owner can adjust it without an initial image change. If no valid estimate exists yet, turning Auto off uses the fixed manual default. Editing the swatch directly must start from the visible estimate. Resetting Dehaze or all editing controls must respect the configured defaults, including the Auto/manual choice. Never show another photograph's estimate or a fabricated substitute while estimation is pending or unavailable.
 
 Use the shared `A` button for Auto. The color swatch must match the adjacent square controls' height and be twice as wide as it is tall. While the automatic color is pending or unavailable, use the same rectangle with a transparent fill and an X joining opposite corners. Keep the row layout stable and omit a status text label.
 
-Zero must omit correction and brightness-calibration work. Background color estimation must run only while Auto is selected and Corrections is enabled. Explicitly enabling Auto may estimate its swatch at zero Amount. Nonzero manual correction must skip dark-neighborhood filtering and haze-color candidate selection, retaining only the brightness calibration its response requires. A user-requested local color pick remains available independently of Auto.
+Zero must omit correction and brightness-calibration work. Background color estimation must run only while Auto is selected and Dehaze estimation is requested. Explicitly enabling Auto may estimate its swatch at zero Amount. Nonzero manual correction must skip dark-neighborhood filtering and haze-color candidate selection, retaining only the brightness calibration its response requires. A user-requested local color pick remains available independently of Auto.
 
 Auto must analyze a stable whole-photo basis. At a fixed processing policy and working grid, changing viewport bounds or Dehaze amount must not select a different haze color. Reduced preview approximations follow the shared [working-grid contract](./small-previews.md). Manual picking must use the same numerical estimator on a local patch. Estimation must account for the image's white balance, primaries and nominal white. Manual colors must use normalized linear sRGB so saved colors retain their meaning across camera working spaces.
 

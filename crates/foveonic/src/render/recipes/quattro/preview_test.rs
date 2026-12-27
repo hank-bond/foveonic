@@ -19,7 +19,7 @@ fn preview_divisors(default: &[u32]) -> Vec<u32> {
 fn extreme_graph_probe(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
     cache: Option<&mut crate::interactive::Cache>,
 ) -> crate::source::Result<()> {
     let recipe = Quattro.build(
@@ -141,10 +141,10 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
     let original = source.samples().to_vec();
     let engine = Engine::test_executor();
     let exports = tempfile::tempdir().unwrap();
-    let mut settings = Settings::new("Auto", "Standard");
+    let mut settings = RenderRequest::new("Auto", "Standard");
     let mut controls = controls::default_noise_controls();
     controls.luminance = 2;
-    settings.reconstruction = Some(controls);
+    settings.recipe.reconstruction = Some(controls);
     let blue = Quattro
         .build(
             &engine,
@@ -161,8 +161,8 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         Operation::ExtractBlue(_)
     ));
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        settings.rendering = rendering;
-        settings.monochrome.noise = 2;
+        settings.recipe.rendering = rendering;
+        settings.recipe.monochrome.noise = 2;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -175,8 +175,8 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
             for composed in [false, true] {
                 let mut detail = settings.clone();
                 if composed {
-                    detail.crop.bounds = [0.1, 0.2, 0.9, 0.8];
-                    detail.rotation.degrees = 17.;
+                    detail.recipe.crop.bounds = [0.1, 0.2, 0.9, 0.8];
+                    detail.recipe.rotation.degrees = 17.;
                     detail.parameters.output_size = Some([700, 1050]);
                 }
                 let baseline = if composed {
@@ -257,9 +257,10 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
     let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = cap
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    settings.white_balance = cap.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = cap.default_color_mode(&source.metadata);
+        .unwrap()
+        .into_request();
+    settings.recipe.white_balance = cap.default_white_balance(&source.metadata).unwrap();
+    settings.recipe.color_mode = cap.default_color_mode(&source.metadata);
     let mut expected = None;
     for quality in [Scale::NATIVE, Scale::new(2).unwrap()] {
         settings.parameters.working_scale = quality;
@@ -365,8 +366,8 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
     let source =
         std::sync::Arc::new(Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap());
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Auto", "Standard");
-    settings.reconstruction = Some(controls::default_noise_controls());
+    let mut settings = RenderRequest::new("Auto", "Standard");
+    settings.recipe.reconstruction = Some(controls::default_noise_controls());
     let mut native = None;
     for divisor in preview_divisors(&[1, 2, 4, 8, 16, 64, 1 << 31]) {
         let quality = Scale::new(divisor).unwrap();
@@ -522,11 +523,11 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
         }
         assert!(pixels.iter().any(|v| *v > 0.));
         let mut edited = settings.clone();
-        let controls = edited.reconstruction.as_mut().unwrap();
+        let controls = edited.recipe.reconstruction.as_mut().unwrap();
         controls.chroma = 4;
         controls.luminance = 4;
-        controls.detail = 0.;
-        edited.exposure = 0.25;
+        controls.color_smooth_crisp = 0.;
+        edited.recipe.exposure = 0.25;
         let mut session = crate::interactive::NativePhoto::new(source.clone());
         let warm = engine
             .render_native_photo(
@@ -584,7 +585,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
 fn finishing_requests_expose_only_the_raw_color_result() {
     let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Auto", "Standard");
+    let mut settings = RenderRequest::new("Auto", "Standard");
     settings.parameters.working_scale = Scale::new(4).unwrap();
     let inspect = |name: &str| {
         engine.render_artifacts(
@@ -610,14 +611,14 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
     let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::test_executor();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
-        let mut settings = Settings::new("Auto", "Standard");
+        let mut settings = RenderRequest::new("Auto", "Standard");
         settings.parameters.working_scale = quality;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
-        settings.crop.bounds = [0.1, 0.15, 0.9, 0.85];
-        settings.rotation.turns = 1;
-        settings.rotation.degrees = 7.;
+        settings.recipe.crop.bounds = [0.1, 0.15, 0.9, 0.85];
+        settings.recipe.rotation.turns = 1;
+        settings.recipe.rotation.degrees = 7.;
         let composed = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -661,9 +662,9 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
     let native_cell_bytes = crate::gpu::sensor_upload_bytes(&source.pixels).unwrap();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         for (noise_edit, combined_edit) in [(false, false), (true, false), (true, true)] {
-            let mut settings = Settings::new("Auto", "Standard");
+            let mut settings = RenderRequest::new("Auto", "Standard");
             settings.parameters.working_scale = quality;
-            settings.reconstruction = Some(controls::default_noise_controls());
+            settings.recipe.reconstruction = Some(controls::default_noise_controls());
             // Equal-resolution Draft retains more reduced color samples than
             // the doubled route. Several working histories can exceed one
             // native source in aggregate without retaining a native image.
@@ -745,15 +746,15 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
                 "initial small preparation must not retain native cells"
             );
             if noise_edit {
-                settings.reconstruction.as_mut().unwrap().chroma = 4;
+                settings.recipe.reconstruction.as_mut().unwrap().chroma = 4;
             } else {
-                settings.exposure = 0.25;
+                settings.recipe.exposure = 0.25;
             }
             if combined_edit {
-                let controls = settings.reconstruction.as_mut().unwrap();
+                let controls = settings.recipe.reconstruction.as_mut().unwrap();
                 controls.luminance = 4;
-                controls.detail = 0.;
-                settings.exposure = 0.25;
+                controls.color_smooth_crisp = 0.;
+                settings.recipe.exposure = 0.25;
             }
             let mut profile = Profile::new(crate::profile::Mode::Wall);
             let before = engine.gpu_activity();
@@ -896,9 +897,9 @@ fn tiger_half_scale_pools_coverage_and_recovery_flags_by_their_own_rules() {
     use crate::nodes::sensor::pool::Signal;
     let source = Source::open(crate::test_originals().join("sd-quattro-h.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Auto", "Standard");
+    let mut settings = RenderRequest::new("Auto", "Standard");
     settings.parameters.working_scale = Scale::new(2).unwrap();
-    settings.reconstruction = Some(controls::default_noise_controls());
+    settings.recipe.reconstruction = Some(controls::default_noise_controls());
     let recipe = Quattro
         .build(
             &engine,

@@ -5,7 +5,7 @@
 use super::reference::{D65_WHITE_XYZ, RANGE_RECONSTRUCTION_ISO};
 
 use crate::{
-    render::Settings,
+    render::RenderRequest,
     source::{Metadata, Result},
 };
 
@@ -57,13 +57,13 @@ pub struct Color {
 }
 
 /// Reject unsupported request branches before preparing calibration.
-pub(crate) fn validate_request(metadata: &Metadata, settings: &Settings) -> Result<()> {
+pub(crate) fn validate_request(metadata: &Metadata, settings: &RenderRequest) -> Result<()> {
     if scalar(metadata, "SkipStepFlags", 0.)? as u32 & !(1 << 11) != 0 {
         return Err("Classic rendering encountered an unsupported processing-step flag".into());
     }
-    if !settings.is_monochrome()
+    if !settings.recipe.is_monochrome()
         && capture_iso(metadata)? < RANGE_RECONSTRUCTION_ISO
-        && settings.reconstruction.is_some()
+        && settings.recipe.reconstruction.is_some()
         && scalar(metadata, "FIR_Iterations", 1.)? != 1.
     {
         return Err("Classic reconstruction currently supports a single FIR pass".into());

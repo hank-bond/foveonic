@@ -274,14 +274,14 @@ mod tests {
             ..Default::default()
         };
         let original = crop;
-        let settings = crate::render::Settings {
+        let settings = crate::render::Recipe {
             rotation,
             crop,
             ..Default::default()
         };
         settings.validate_values().unwrap();
         assert_eq!(
-            serde_json::from_slice::<crate::render::Settings>(
+            serde_json::from_slice::<crate::render::Recipe>(
                 &serde_json::to_vec(&settings).unwrap()
             )
             .unwrap(),

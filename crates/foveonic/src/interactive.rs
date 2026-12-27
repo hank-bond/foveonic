@@ -4,7 +4,7 @@ use crate::{
     diagnostics::{self, Category},
     graph::{contract::PreparedNode, DataType, Graph},
     recipe::Key,
-    render::{Settings, Value},
+    render::{RenderRequest, Value},
     source::Source,
 };
 use std::{
@@ -18,7 +18,7 @@ use std::{
 pub struct NativePhoto {
     pub(crate) source: Arc<Source>,
     pub(crate) cache: Cache,
-    pub(crate) last_settings: Option<Settings>,
+    pub(crate) last_settings: Option<RenderRequest>,
 }
 impl NativePhoto {
     /// Read-only scalar checkpoint inventory, intended for use outside timed rendering.
@@ -62,7 +62,7 @@ impl NativePhoto {
     fn owner_bytes(&self) -> u64 {
         (std::mem::size_of::<Self>()
             + self.last_settings.as_ref().map_or(0, |settings| {
-                settings.white_balance.capacity() + settings.color_mode.capacity()
+                settings.recipe.white_balance.capacity() + settings.recipe.color_mode.capacity()
             })) as u64
     }
     pub(crate) fn account_memory(&self, retained: &mut crate::recipe::RetainedBytes) -> u64 {
@@ -105,13 +105,13 @@ impl NativePhoto {
     }
     /// These identities help replace pending requests. Processing stages still
     /// decide which parameter changes invalidate their own results.
-    pub fn changed_parameters(&self, settings: &Settings) -> Vec<&'static str> {
+    pub fn changed_parameters(&self, settings: &RenderRequest) -> Vec<&'static str> {
         self.last_settings
             .as_ref()
             .map_or_else(Vec::new, |old| old.changed_parameters(settings))
     }
 }
-impl Settings {
+impl RenderRequest {
     pub fn changed_parameters(&self, next: &Self) -> Vec<&'static str> {
         let mut changes = Vec::new();
         macro_rules! changed {
@@ -121,8 +121,14 @@ impl Settings {
                 }
             };
         }
-        changed!(self.dehaze.amount != next.dehaze.amount, "dehaze-amount");
-        changed!(self.dehaze.shadow != next.dehaze.shadow, "dehaze-shadow");
+        changed!(
+            self.recipe.dehaze.amount != next.recipe.dehaze.amount,
+            "dehaze-amount"
+        );
+        changed!(
+            self.recipe.dehaze.shadow != next.recipe.dehaze.shadow,
+            "dehaze-shadow"
+        );
         changed!(
             self.parameters.working_scale != next.parameters.working_scale,
             "working-scale"
@@ -131,140 +137,172 @@ impl Settings {
             self.parameters.preview_region != next.parameters.preview_region,
             "preview-region"
         );
-        changed!(self.rendering != next.rendering, "rendering");
-        changed!(self.photographic != next.photographic, "photographic");
+        changed!(self.recipe.rendering != next.recipe.rendering, "rendering");
+        changed!(
+            self.recipe.photographic != next.recipe.photographic,
+            "photographic"
+        );
         changed!(
             self.parameters.adaptive_tone_tuning != next.parameters.adaptive_tone_tuning,
             "adaptive-tone-limits"
         );
-        changed!(self.monochrome.mix != next.monochrome.mix, "mono-mix");
         changed!(
-            self.monochrome.detail_enabled != next.monochrome.detail_enabled
-                || self.monochrome.texture != next.monochrome.texture,
+            self.recipe.monochrome.mix != next.recipe.monochrome.mix,
+            "mono-mix"
+        );
+        changed!(
+            self.recipe.monochrome.detail_enabled != next.recipe.monochrome.detail_enabled
+                || self.recipe.monochrome.texture != next.recipe.monochrome.texture,
             "mono-detail"
         );
-        changed!(self.monochrome.noise != next.monochrome.noise, "mono-noise");
         changed!(
-            self.monochrome_smoothness != next.monochrome_smoothness,
+            self.recipe.monochrome.noise != next.recipe.monochrome.noise,
+            "mono-noise"
+        );
+        changed!(
+            self.recipe.monochrome_smooth_crisp != next.recipe.monochrome_smooth_crisp,
             "mono-smoothness"
         );
         changed!(
-            self.monochrome.banding != next.monochrome.banding,
+            self.recipe.monochrome.banding != next.recipe.monochrome.banding,
             "mono-banding"
         );
-        changed!(self.white_balance != next.white_balance, "white-balance");
         changed!(
-            self.white_balance_bias != next.white_balance_bias,
+            self.recipe.white_balance != next.recipe.white_balance,
+            "white-balance"
+        );
+        changed!(
+            self.recipe.white_balance_bias != next.recipe.white_balance_bias,
             "white-balance-bias"
         );
-        changed!(self.color_mode != next.color_mode, "color-mode");
-        changed!(self.repair != next.repair, "repair");
         changed!(
-            self.highlight_restoration != next.highlight_restoration,
+            self.recipe.color_mode != next.recipe.color_mode,
+            "color-mode"
+        );
+        changed!(self.recipe.repair != next.recipe.repair, "repair");
+        changed!(
+            self.recipe.highlight_restoration != next.recipe.highlight_restoration,
             "highlight-restoration"
         );
         changed!(
-            self.highlight_threshold_ev.map(f32::to_bits)
-                != next.highlight_threshold_ev.map(f32::to_bits),
+            self.recipe.highlight_threshold_ev.map(f32::to_bits)
+                != next.recipe.highlight_threshold_ev.map(f32::to_bits),
             "highlight-threshold"
         );
-        changed!(self.highlight_mode != next.highlight_mode, "highlight-mode");
         changed!(
-            self.highlight_amount != next.highlight_amount,
+            self.recipe.highlight_mode != next.recipe.highlight_mode,
+            "highlight-mode"
+        );
+        changed!(
+            self.recipe.highlight_amount != next.recipe.highlight_amount,
             "highlight-amount"
         );
-        changed!(self.color_field != next.color_field, "color-field");
-        changed!(self.despeckle != next.despeckle, "despeckle");
         changed!(
-            self.merrill_speckles != next.merrill_speckles,
+            self.recipe.color_field != next.recipe.color_field,
+            "color-field"
+        );
+        changed!(self.recipe.despeckle != next.recipe.despeckle, "despeckle");
+        changed!(
+            self.recipe.merrill_speckles != next.recipe.merrill_speckles,
             "merrill-speckles"
         );
         changed!(
-            self.neutralize_shadows != next.neutralize_shadows,
+            self.recipe.neutralize_shadows != next.recipe.neutralize_shadows,
             "neutralize-shadows"
         );
-        changed!(self.row_correction != next.row_correction, "row-correction");
         changed!(
-            self.merrill_noise_method != next.merrill_noise_method,
+            self.recipe.row_correction != next.recipe.row_correction,
+            "row-correction"
+        );
+        changed!(
+            self.recipe.merrill_noise_method != next.recipe.merrill_noise_method,
             "merrill-noise-method"
         );
         changed!(
-            self.merrill_banding != next.merrill_banding,
+            self.recipe.merrill_banding != next.recipe.merrill_banding,
             "merrill-banding"
         );
         changed!(
-            self.color_dq_gain.map(f32::to_bits) != next.color_dq_gain.map(f32::to_bits),
+            self.recipe.color_dq_gain.map(f32::to_bits)
+                != next.recipe.color_dq_gain.map(f32::to_bits),
             "color-dq"
         );
         changed!(
-            self.sharpen_amount.map(f32::to_bits) != next.sharpen_amount.map(f32::to_bits),
+            self.recipe.sharpen_amount.map(f32::to_bits)
+                != next.recipe.sharpen_amount.map(f32::to_bits),
             "sharpen"
         );
         changed!(
-            self.exposure.to_bits() != next.exposure.to_bits()
-                || self.exposure_auto != next.exposure_auto
-                || self.exposure_auto_compensation != next.exposure_auto_compensation,
+            self.recipe.exposure.to_bits() != next.recipe.exposure.to_bits()
+                || self.recipe.exposure_auto != next.recipe.exposure_auto
+                || self.recipe.exposure_auto_compensation != next.recipe.exposure_auto_compensation,
             "exposure"
         );
         changed!(
-            self.saturation.to_bits() != next.saturation.to_bits(),
+            self.recipe.saturation.to_bits() != next.recipe.saturation.to_bits(),
             "saturation"
         );
         changed!(
-            self.tone.contrast.to_bits() != next.tone.contrast.to_bits(),
+            self.recipe.tone.contrast.to_bits() != next.recipe.tone.contrast.to_bits(),
             "contrast"
         );
         changed!(
-            self.tone.shadows.to_bits() != next.tone.shadows.to_bits(),
+            self.recipe.tone.shadows.to_bits() != next.recipe.tone.shadows.to_bits(),
             "shadows"
         );
         changed!(
-            self.tone.highlights.to_bits() != next.tone.highlights.to_bits(),
+            self.recipe.tone.highlights.to_bits() != next.recipe.tone.highlights.to_bits(),
             "highlights"
         );
         changed!(
-            self.tonal_ranges.blacks != next.tonal_ranges.blacks,
+            self.recipe.tonal_ranges.blacks != next.recipe.tonal_ranges.blacks,
             "tonal-blacks"
         );
         changed!(
-            self.tonal_ranges.shadows != next.tonal_ranges.shadows,
+            self.recipe.tonal_ranges.shadows != next.recipe.tonal_ranges.shadows,
             "tonal-shadows"
         );
         changed!(
-            self.tonal_ranges.highlights != next.tonal_ranges.highlights,
+            self.recipe.tonal_ranges.highlights != next.recipe.tonal_ranges.highlights,
             "tonal-highlights"
         );
         changed!(
-            self.tonal_ranges.whites != next.tonal_ranges.whites,
+            self.recipe.tonal_ranges.whites != next.recipe.tonal_ranges.whites,
             "tonal-whites"
         );
         changed!(
             self.parameters.output_size != next.parameters.output_size,
             "output-size"
         );
-        changed!(self.rotation != next.rotation, "rotation");
+        changed!(self.recipe.rotation != next.recipe.rotation, "rotation");
         changed!(
             self.parameters.tiff_color_space != next.parameters.tiff_color_space,
             "tiff-color-space"
         );
-        changed!(self.tone_enabled != next.tone_enabled, "tone-enabled");
         changed!(
-            self.saturation_enabled != next.saturation_enabled,
+            self.recipe.tone_enabled != next.recipe.tone_enabled,
+            "tone-enabled"
+        );
+        changed!(
+            self.recipe.saturation_enabled != next.recipe.saturation_enabled,
             "saturation-enabled"
         );
         changed!(
-            self.color_editor_enabled != next.color_editor_enabled,
+            self.recipe.color_editor_enabled != next.recipe.color_editor_enabled,
             "color-editor-enabled"
         );
         changed!(
-            self.sharpening_enabled != next.sharpening_enabled,
+            self.recipe.sharpening_enabled != next.recipe.sharpening_enabled,
             "refinement-enabled"
         );
-        match (self.reconstruction, next.reconstruction) {
+        match (self.recipe.reconstruction, next.recipe.reconstruction) {
             (Some(a), Some(b)) => {
                 changed!(a.noise_enabled != b.noise_enabled, "noise-enabled");
                 changed!(a.detail_enabled != b.detail_enabled, "detail-enabled");
-                changed!(a.detail.to_bits() != b.detail.to_bits(), "detail");
+                changed!(
+                    a.color_smooth_crisp.to_bits() != b.color_smooth_crisp.to_bits(),
+                    "detail"
+                );
                 changed!(
                     a.texture.fine_size.to_bits() != b.texture.fine_size.to_bits(),
                     "fine-size"
@@ -293,7 +331,7 @@ impl Settings {
 }
 
 #[derive(PartialEq, Eq)]
-struct Recipe {
+struct OutputIdentity {
     operation: std::mem::Discriminant<crate::graph::Operation>,
     parameters: Key,
     data: DataType,
@@ -301,7 +339,7 @@ struct Recipe {
     view: Option<crate::image::View>,
     inputs: Vec<u64>,
 }
-impl Recipe {
+impl OutputIdentity {
     fn for_output(graph: &Graph, id: usize, parents: &[Arc<Version>]) -> Self {
         let output = &graph.outputs[id];
         Self {
@@ -324,7 +362,7 @@ impl Recipe {
     }
 }
 struct Version {
-    recipe: Recipe,
+    identity: OutputIdentity,
     generation: u64,
     // A retained result keeps its exact ancestry alive without retaining pixels upstream.
     parents: Vec<Arc<Version>>,
@@ -457,7 +495,7 @@ impl Cache {
                 names.sort();
                 crate::profile::CheckpointVersion {
                     version: version.generation,
-                    role: version.recipe.role,
+                    role: version.identity.role,
                     names,
                     parents: version
                         .parents
@@ -489,7 +527,7 @@ impl Cache {
                 let (allocation_id, buffer_generation) = entry.value.buffer.identity();
                 crate::profile::CheckpointEntry {
                     names,
-                    role: entry.version.recipe.role,
+                    role: entry.version.identity.role,
                     version: generation,
                     parents: entry
                         .version
@@ -589,7 +627,7 @@ impl Cache {
             self.diagnostic_source(fields);
             fields
                 .str("reason", reason)
-                .str("role", version.recipe.role)
+                .str("role", version.identity.role)
                 .u64("generation", version.generation)
                 .u64("buffer_reference_bytes", bytes)
                 .u64("allocation_id", allocation.0)
@@ -661,8 +699,8 @@ impl Cache {
             bytes += std::mem::size_of::<Version>()
                 + 2 * std::mem::size_of::<usize>()
                 + version.parents.capacity() * std::mem::size_of::<Arc<Version>>()
-                + version.recipe.inputs.capacity() * std::mem::size_of::<u64>();
-            version.recipe.parameters.account(retained);
+                + version.identity.inputs.capacity() * std::mem::size_of::<u64>();
+            version.identity.parameters.account(retained);
         }
         bytes
     }
@@ -690,12 +728,12 @@ impl Cache {
         let mut roles = std::collections::BTreeMap::new();
         for version in self.retained_versions() {
             let before = retained.payload_bytes();
-            version.recipe.parameters.account(&mut retained);
+            version.identity.parameters.account(&mut retained);
             let role =
                 roles
-                    .entry(version.recipe.role)
+                    .entry(version.identity.role)
                     .or_insert(crate::render::ParameterResources {
-                        output: version.recipe.role,
+                        output: version.identity.role,
                         versions: 0,
                         payload_bytes: 0,
                     });
@@ -714,19 +752,19 @@ impl Cache {
             .filter(|entry| self.sensor_data.contains(&entry.version.generation))
             .map(|entry| &entry.value.buffer)
     }
-    fn intern(&mut self, recipe: Recipe, parents: Vec<Arc<Version>>) -> Arc<Version> {
-        let bucket = self.identities.entry(recipe.bucket()).or_default();
+    fn intern(&mut self, identity: OutputIdentity, parents: Vec<Arc<Version>>) -> Arc<Version> {
+        let bucket = self.identities.entry(identity.bucket()).or_default();
         bucket.retain(|identity| identity.strong_count() != 0);
         if let Some(existing) = bucket
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|existing| existing.recipe == recipe)
+            .find(|existing| existing.identity == identity)
         {
             return existing;
         }
         self.counter += 1;
         let version = Arc::new(Version {
-            recipe,
+            identity,
             generation: self.counter,
             parents,
         });
@@ -742,11 +780,11 @@ impl Cache {
                 .iter()
                 .map(|input| self.planned.versions[&graph.outputs[*input].cache_name()].clone())
                 .collect();
-            let recipe = Recipe::for_output(graph, id, &parents);
+            let identity = OutputIdentity::for_output(graph, id, &parents);
             dirty[id] = previous
                 .get(&output.cache_name())
-                .is_none_or(|old| old.recipe != recipe);
-            let version = self.intern(recipe, parents);
+                .is_none_or(|old| old.identity != identity);
+            let version = self.intern(identity, parents);
             self.planned.versions.insert(output.cache_name(), version);
         }
         dirty
@@ -761,12 +799,12 @@ impl Cache {
                 .map(|&input| versions[input].clone())
                 .collect();
             let version = parents.and_then(|parents| {
-                let recipe = Recipe::for_output(graph, id, &parents);
+                let identity = OutputIdentity::for_output(graph, id, &parents);
                 self.identities
-                    .get(&recipe.bucket())?
+                    .get(&identity.bucket())?
                     .iter()
                     .filter_map(Weak::upgrade)
-                    .find(|known| known.recipe == recipe)
+                    .find(|known| known.identity == identity)
             });
             versions.push(version);
         }
@@ -1213,7 +1251,7 @@ impl Cache {
         for (id, value) in values {
             cache.counter += 1;
             let version = Arc::new(Version {
-                recipe: Recipe::for_output(graph, id, &[]),
+                identity: OutputIdentity::for_output(graph, id, &[]),
                 generation: cache.counter,
                 parents: Vec::new(),
             });
@@ -1956,21 +1994,21 @@ mod tests {
     }
     #[test]
     fn coalescing_tracks_parameter_identity_not_recipe_invalidation() {
-        let a = Settings::new("Sunlight", "Standard");
+        let a = RenderRequest::new("Sunlight", "Standard");
         let mut b = a.clone();
-        b.exposure = 0.1;
+        b.recipe.exposure = 0.1;
         assert_eq!(a.changed_parameters(&b), vec!["exposure"]);
         b = a.clone();
-        b.reconstruction = Some(Default::default());
+        b.recipe.reconstruction = Some(Default::default());
         assert_eq!(a.changed_parameters(&b), vec!["reconstruction"]);
         let mut c = b.clone();
-        c.reconstruction.as_mut().unwrap().detail = 1.1;
+        c.recipe.reconstruction.as_mut().unwrap().color_smooth_crisp = 1.1;
         assert_eq!(b.changed_parameters(&c), vec!["detail"]);
         b = a.clone();
-        b.merrill_speckles.threshold = 0.25;
+        b.recipe.merrill_speckles.threshold = 0.25;
         assert_eq!(a.changed_parameters(&b), vec!["merrill-speckles"]);
         c = b.clone();
-        c.neutralize_shadows.strength = 0.8;
+        c.recipe.neutralize_shadows.strength = 0.8;
         assert_eq!(b.changed_parameters(&c), vec!["neutralize-shadows"]);
     }
     #[test]

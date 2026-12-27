@@ -5,7 +5,7 @@ use crate::{
     dng::appearance::{srgb_to_pcs, Matrix, MatrixAppearance, Prepared},
     nodes::{color::color_mode, finish::tone, sensor::calibration},
     recipe::Shared,
-    render::{Engine, Keep, Settings},
+    render::{Engine, Keep, RenderRequest},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -17,9 +17,14 @@ const LINEAR_CODE_WHITE: f64 = 4095.;
 pub(super) fn curve(
     metadata: &Metadata,
     mode: &color_mode::Settings,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Result<Vec<f32>> {
-    tone::prepare_selected(metadata, mode, settings.tone, settings.is_monochrome())
+    tone::prepare_selected(
+        metadata,
+        mode,
+        settings.recipe.tone,
+        settings.recipe.is_monochrome(),
+    )
 }
 
 /// The response for these controls from the engine's preparation cache. The
@@ -39,11 +44,11 @@ pub(super) fn cached_curve(
     Ok((*curve).clone())
 }
 
-pub(super) fn prepare(m: &Metadata, settings: &Settings) -> Result<Prepared> {
-    if settings.is_monochrome() {
+pub(super) fn prepare(m: &Metadata, settings: &RenderRequest) -> Result<Prepared> {
+    if settings.recipe.is_monochrome() {
         let mut prepared = Prepared::monochrome(
             curve(m, &super::dng_base::unselected_mode(), settings)?,
-            f64::from(settings.exposure),
+            f64::from(settings.recipe.exposure),
             LINEAR_CODE_WHITE,
         )?;
         retain_headroom(&mut prepared, settings);
@@ -52,7 +57,7 @@ pub(super) fn prepare(m: &Metadata, settings: &Settings) -> Result<Prepared> {
     let key = m
         .lists
         .get("WhiteBalanceGains")
-        .and_then(|x| x.get(&settings.white_balance))
+        .and_then(|x| x.get(&settings.recipe.white_balance))
         .ok_or("missing DNG WB gains")?;
     let gains = m.fixed::<3>(key)?;
     if gains.iter().any(|v| !v.is_finite() || *v <= 0.) {
@@ -71,9 +76,9 @@ pub(super) fn prepare(m: &Metadata, settings: &Settings) -> Result<Prepared> {
         contrast: 0.,
         compensation: None,
     };
-    let rows = calibration::color(m, &settings.white_balance, &unselected)?.matrix;
+    let rows = calibration::color(m, &settings.recipe.white_balance, &unselected)?.matrix;
     let base = Matrix(std::array::from_fn(|i| f64::from(rows[i / 3][i % 3])));
-    let mode = color_mode::prepare(m, &settings.color_mode)?;
+    let mode = color_mode::prepare(m, &settings.recipe.color_mode)?;
     let selected = Matrix(mode.camera_matrix(base.0));
     let mapping = base
         .inverse()?
@@ -98,18 +103,18 @@ pub(super) fn prepare(m: &Metadata, settings: &Settings) -> Result<Prepared> {
         after_response: Matrix::diagonal([1.; 3]),
         tone: curve(m, &mode, settings)?,
         calibration_exposure: (f64::from(iso) / maximum).log2(),
-        exposure: f64::from(settings.exposure),
+        exposure: f64::from(settings.recipe.exposure),
     })?;
     prepared = prepared.with_reference_saturation(
-        f64::from(settings.reference_saturation()),
-        settings.prevent_color_clipping,
+        f64::from(settings.recipe.reference_saturation()),
+        settings.recipe.prevent_color_clipping,
     );
     retain_headroom(&mut prepared, settings);
     Ok(prepared)
 }
 
-fn retain_headroom(prepared: &mut Prepared, settings: &Settings) {
-    if settings.photographic.base_response.is_adaptive() {
+fn retain_headroom(prepared: &mut Prepared, settings: &RenderRequest) {
+    if settings.recipe.photographic.base_response.is_adaptive() {
         prepared.defer_range_compensation();
     }
 }

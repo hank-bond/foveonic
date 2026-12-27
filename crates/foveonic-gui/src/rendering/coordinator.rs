@@ -1,7 +1,7 @@
 //! Owns desired photo renders, handles their results and publishes immutable execution plans.
 
 use super::{
-    request::{Purpose, RenderRequest},
+    request::{PreviewRequest, Purpose},
     worker::{ColorPickRequest, Reply, ScopeRequest},
 };
 use crate::rendering::request::RequestId;
@@ -34,7 +34,7 @@ pub struct Target {
     pub patch: bool,
 }
 impl Target {
-    pub fn of(request: &RenderRequest) -> Self {
+    pub fn of(request: &PreviewRequest) -> Self {
         Self {
             path: request.path.clone(),
             purpose: request.purpose(),
@@ -55,7 +55,7 @@ pub struct Stamp {
 #[derive(Clone)]
 pub struct Task {
     pub stamp: Stamp,
-    pub request: Arc<RenderRequest>,
+    pub request: Arc<PreviewRequest>,
     pub origin: Option<SourceOrigin>,
     pub queued_at: Instant,
     pub seed: Option<Arc<crate::rendering::worker::presentation::Snapshot>>,
@@ -166,7 +166,7 @@ impl RenderCoordinator {
     /// Coalesce with, replace or add the desired work for this request's target.
     pub fn desire(
         &mut self,
-        request: Arc<RenderRequest>,
+        request: Arc<PreviewRequest>,
         origin: Option<SourceOrigin>,
         queued_at: Instant,
         speculative: bool,
@@ -177,7 +177,7 @@ impl RenderCoordinator {
     /// The only rule for work: a viewport photo keeps the work that matches an
     /// image in use, a loading photo keeps its work, a history photo keeps only
     /// finished images, and all other work stops.
-    pub fn reconcile(&mut self, photos: &Photos, in_use: &[RenderRequest]) {
+    pub fn reconcile(&mut self, photos: &Photos, in_use: &[PreviewRequest]) {
         self.open = !photos.planned.is_empty() || !photos.loading.is_empty();
         self.protected_in_use = in_use
             .iter()
@@ -212,7 +212,7 @@ impl RenderCoordinator {
 
     /// List work in the planner's order, which the executor follows within a
     /// priority tier. Work for loading photos, which the plan omits, goes last.
-    pub fn order_as(&mut self, in_use: &[RenderRequest]) {
+    pub fn order_as(&mut self, in_use: &[PreviewRequest]) {
         self.desired.sort_by_key(|entry| {
             in_use
                 .iter()
@@ -224,7 +224,7 @@ impl RenderCoordinator {
     /// Coalesce with, replace or add the desired work for this request's target.
     fn place(
         &mut self,
-        request: Arc<RenderRequest>,
+        request: Arc<PreviewRequest>,
         origin: Option<SourceOrigin>,
         queued_at: Instant,
         speculative: bool,
@@ -293,7 +293,8 @@ impl RenderCoordinator {
         });
         crate::timing::task(&task.stamp, "desired", || {
             json!({"nominal_scale":task.request.preview_scale.divisor(),"preview_scale":format!("{:?}",task.request.preview_scale),
-            "output":task.request.output,"settings":task.request.settings,"preview_region":task.request.settings.parameters.preview_region,"pixel_reuse":compatible})
+            "processing_quality":task.request.settings.parameters.processing_quality,
+            "output":task.request.output,"settings":task.request.settings.recipe,"preview_region":task.request.settings.parameters.preview_region,"pixel_reuse":compatible})
         });
         if let Some(index) = existing {
             let entry = &mut self.desired[index];

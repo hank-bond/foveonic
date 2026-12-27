@@ -1,13 +1,13 @@
 //! Derives each viewport photo's render requests and drawn layers from its view, current request and rendered images.
 
-use super::request::RenderRequest;
+use super::request::PreviewRequest;
 use crate::rendering::request::RequestId;
 use foveonic::render::Scale;
 
 /// What the planner needs to know about a rendered image.
 pub(crate) trait Rendered {
     /// Same source, rendition, policy and authored edits as the request.
-    fn matches(&self, request: &RenderRequest) -> bool;
+    fn matches(&self, request: &PreviewRequest) -> bool;
     /// Rendered with the same authored edits as `other`.
     fn same_edits(&self, other: &Self) -> bool;
     /// The id of the request it answers; a larger id is a later request.
@@ -65,7 +65,7 @@ pub(crate) struct PhotoImages<'a, T> {
 /// `request`, so the coordinator keeps the work that made it and starts none.
 #[derive(Clone)]
 pub(crate) struct Use {
-    pub request: RenderRequest,
+    pub request: PreviewRequest,
     pub ready: bool,
 }
 
@@ -81,7 +81,7 @@ pub(crate) enum ImageState {
 /// An image in use as published to the coordinator.
 #[derive(Clone)]
 pub(crate) struct Planned {
-    pub request: RenderRequest,
+    pub request: PreviewRequest,
     pub speculative: bool,
     pub state: ImageState,
     /// The progress pass follows this image, at this place in the pass: each
@@ -99,7 +99,7 @@ pub(crate) struct Plan {
 
 /// A whole image is current for a view when it has the view's edits and is at
 /// least as fine as the tile needs.
-pub(crate) fn whole_current<T: Rendered>(whole: &T, request: &RenderRequest) -> bool {
+pub(crate) fn whole_current<T: Rendered>(whole: &T, request: &PreviewRequest) -> bool {
     whole.matches(request) && whole.scale().divisor() <= request.preview_scale.divisor()
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn whole_current<T: Rendered>(whole: &T, request: &RenderRequest) -> 
 /// preference for speculative full-size images.
 pub(crate) fn plan<T: Rendered>(
     view: &ViewMode,
-    request: &RenderRequest,
+    request: &PreviewRequest,
     images: &PhotoImages<T>,
     background_completion: bool,
 ) -> Plan {
@@ -197,11 +197,11 @@ pub(crate) fn plan<T: Rendered>(
 /// An image rendered for `rendered` at `quality` has the same source, rendition,
 /// policy, calibration and authored edits as `request`.
 pub(crate) fn answers(
-    rendered: &RenderRequest,
+    rendered: &PreviewRequest,
     quality: foveonic::render::ProcessingQuality,
-    request: &RenderRequest,
+    request: &PreviewRequest,
 ) -> bool {
-    fn signature(request: &RenderRequest) -> Option<&str> {
+    fn signature(request: &PreviewRequest) -> Option<&str> {
         request
             .calibration
             .as_deref()
@@ -210,20 +210,20 @@ pub(crate) fn answers(
     rendered.path == request.path
         && rendered.rendition == request.rendition
         && rendered.output == request.output
-        && quality == request.processing_quality
+        && quality == request.settings.parameters.processing_quality
         && rendered.framing_preview == request.framing_preview
         && rendered.comparison == request.comparison
         && signature(rendered) == signature(request)
         && super::matching::same_image_geometry(&rendered.settings, &request.settings)
-        && super::matching::same_authored_edits(&rendered.settings, &request.settings)
+        && super::matching::same_preview_content(&rendered.settings, &request.settings)
 }
 
 impl Rendered for super::worker::RenderResult {
-    fn matches(&self, request: &RenderRequest) -> bool {
+    fn matches(&self, request: &PreviewRequest) -> bool {
         answers(&self.request, self.processing_quality(), request)
     }
     fn same_edits(&self, other: &Self) -> bool {
-        super::matching::same_authored_edits(&self.request.settings, &other.request.settings)
+        super::matching::same_preview_content(&self.request.settings, &other.request.settings)
     }
     fn request_id(&self) -> RequestId {
         self.request.id
@@ -304,7 +304,7 @@ pub(crate) fn patch_on_top<T: Rendered>(
         })
 }
 
-fn derive(request: &RenderRequest, scale: Scale, region: Option<[u32; 4]>) -> RenderRequest {
+fn derive(request: &PreviewRequest, scale: Scale, region: Option<[u32; 4]>) -> PreviewRequest {
     let mut derived = request.clone();
     derived.detail = region.is_some();
     derived.preview_scale = scale;

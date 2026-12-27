@@ -6,7 +6,7 @@ use crate::{
     rendering::worker::{ColorPickReply, ColorPickRequest, ColorPickTool},
 };
 use eframe::egui;
-use foveonic::render::{AdvancedColorControls, PerceptualControls, Settings};
+use foveonic::render::{AdvancedColorControls, PerceptualControls, Recipe};
 use std::path::{Path, PathBuf};
 
 #[path = "direct_color_settings.rs"]
@@ -78,7 +78,7 @@ struct Drag {
     applied: Option<[f32; 3]>,
     /// The pressed photo's range list, which an Advanced pick adds its range to.
     ranges: AdvancedColorControls,
-    expected: Settings,
+    expected: Recipe,
     weights: Option<[f32; 8]>,
     feedback: Option<crate::activity::Event>,
 }
@@ -174,7 +174,7 @@ pub fn held_photo(ctx: &egui::Context) -> Option<PathBuf> {
 }
 /// Record the dragged photo's recipe after the drag's edits, so later frames
 /// recognize it as the drag's own change.
-pub fn edited(ctx: &egui::Context, settings: &Settings) {
+pub fn edited(ctx: &egui::Context, settings: &Recipe) {
     let mut s = state(ctx);
     if let Some(drag) = &mut s.drag {
         drag.expected = settings.clone();
@@ -292,7 +292,7 @@ pub fn photo(
     response: &egui::Response,
     uv: Option<[f32; 2]>,
     path: &Path,
-    settings: &Settings,
+    settings: &Recipe,
     allowed: bool,
     shared_ranges: bool,
 ) -> (Vec<Edit>, Option<ColorPickRequest>) {
@@ -374,7 +374,7 @@ pub fn photo(
                 tool: s.target.tool(),
                 token: s.generation,
                 path: path.to_owned(),
-                settings: settings.clone(),
+                recipe: settings.clone(),
                 uv,
             });
         }

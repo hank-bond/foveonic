@@ -6,7 +6,7 @@ use crate::{
     App,
 };
 use eframe::egui;
-use foveonic::render::{ProcessingQuality, Settings};
+use foveonic::render::{ProcessingQuality, Recipe};
 use std::path::PathBuf;
 
 mod background;
@@ -522,11 +522,11 @@ pub struct Smoke {
     display_comparison: Option<display_profile::Comparison>,
     /// What the display check changed on the host.
     display_host: display_profile::HostChanges,
-    authored: Option<foveonic::render::Settings>,
+    authored: Option<foveonic::render::Recipe>,
     name_revision: Option<u64>,
     current_texture: Option<std::sync::Arc<foveonic::image::ImageTexture>>,
     multi_paths: Vec<PathBuf>,
-    multi_expected: Vec<foveonic::render::Settings>,
+    multi_expected: Vec<foveonic::render::Recipe>,
     /// The multi-photo arrangement before a crop made with the tool armed.
     multi_tiles: Vec<egui::Rect>,
     multi_cached_textures: Vec<std::sync::Weak<foveonic::image::ImageTexture>>,
@@ -871,19 +871,18 @@ impl App {
     }
 
     /// The selected photo's settings. Harness steps run once they have loaded.
-    pub(crate) fn smoke_recipe(&self) -> &Settings {
+    pub(crate) fn smoke_recipe(&self) -> &Recipe {
         self.selected_settings()
             .expect("smoke steps wait for loaded settings")
     }
     /// Whether a request rendered the selected photo's loaded edits.
-    fn matches_selected(&self, requested: &Settings) -> bool {
-        self.selected_settings().is_some_and(|settings| {
-            crate::rendering::matching::same_authored_edits(requested, settings)
-        })
+    fn matches_selected(&self, requested: &foveonic::render::RenderRequest) -> bool {
+        self.selected_settings()
+            .is_some_and(|settings| self.preferences.value.renders_edits(requested, settings))
     }
     /// Give photos a whole recipe as their own family's entries, as a paste
     /// does.
-    pub(crate) fn smoke_paste(&mut self, paths: &[std::path::PathBuf], settings: &Settings) {
+    pub(crate) fn smoke_paste(&mut self, paths: &[std::path::PathBuf], settings: &Recipe) {
         for path in paths {
             let family = self
                 .browser
@@ -901,7 +900,7 @@ impl App {
     }
     /// Author a scenario's change to the selected photo's recipe through the
     /// editing store, as a person editing would.
-    pub(crate) fn smoke_edit(&mut self, change: impl FnOnce(&mut Settings)) {
+    pub(crate) fn smoke_edit(&mut self, change: impl FnOnce(&mut Recipe)) {
         let mut recipe = self.smoke_recipe().clone();
         change(&mut recipe);
         let family = self.selected_family().expect("scenarios edit a read photo");
@@ -995,7 +994,7 @@ impl App {
             .active_patch()
             .or(self.active_image())
             .is_some_and(|frame| {
-                frame.request.settings.exposure == 0.5
+                frame.request.settings.recipe.exposure == 0.5
                     && frame.request.rendition == crate::editor::Rendition::Current
                     && frame.request.output == "final"
                     && self.selected.as_ref() == Some(&frame.request.path)
@@ -1121,7 +1120,7 @@ impl App {
                         && frame.request.output == "final"
                         && frame.is_photographic()
                         && frame.processing_quality() == self.preferences.value.processing_quality
-                        && crate::rendering::matching::same_authored_edits(&frame.request.settings, expected)
+                        && self.preferences.value.renders_edits(&frame.request.settings, expected)
                         && frame.artifact.settings.parameters.working_scale.divisor() <= demand.divisor()
                         && self.shows_current_view(frame)
                         && self.worker.cache.source_origin(path)
@@ -1134,7 +1133,7 @@ impl App {
                     "expected_scale_divisor":demand.map(|scale|scale.divisor()),
                     "frame":frame.map(|frame|serde_json::json!({"revision":frame.request.id,
                         "content_revision":frame.request.id,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
-                        "quality":frame.quality_label(),"exposure":frame.request.settings.exposure})),
+                        "quality":frame.quality_label(),"exposure":frame.request.settings.recipe.exposure})),
                 }))
             }).collect::<Vec<_>>();
             let complete = rows.len() > 1
@@ -1272,7 +1271,10 @@ impl App {
                             self.smoke_recipe().crop.is_full(),
                             matches!(target, "crop-ready" | "crop-drag")
                         );
-                        assert_eq!(frame.artifact.settings.crop, self.smoke_recipe().crop);
+                        assert_eq!(
+                            frame.artifact.settings.recipe.crop,
+                            self.smoke_recipe().crop
+                        );
                         if target == "crop-smart" {
                             let feedback = self.active_patch().unwrap_or(frame);
                             assert_eq!(
@@ -1359,7 +1361,7 @@ impl App {
                     "target":target,"path":frame.request.path,"rendition":format!("{:?}",frame.request.rendition),
                     "presentation_revision":frame.request.id,"content_revision":frame.request.id,
                     "scale":frame.artifact.settings.parameters.working_scale.divisor(),"region":frame.artifact.settings.parameters.preview_region,
-                    "exposure":frame.request.settings.exposure,"authored_exposure":self.smoke_recipe().exposure,
+                    "exposure":frame.request.settings.recipe.exposure,"authored_exposure":self.smoke_recipe().exposure,
                     "matches_authored":self.matches_selected(&frame.request.settings),
                     "current_view":self.shows_current_view(frame),
                 }));
@@ -1642,13 +1644,13 @@ impl App {
                     let regional = region.is_some();
                     if !quattro_smart || !matches!(target, "final" | "cache-reopen") {
                         assert!(self.smoke_recipe().reconstruction.is_some());
-                        assert!(frame.artifact.settings.reconstruction.is_some());
+                        assert!(frame.artifact.settings.recipe.reconstruction.is_some());
                     }
                     if matches!(target, "smart-detail" | "smart-edit-detail") {
                         assert!(current_native_feedback);
                         if target == "smart-edit-detail" {
                             assert!(smoke.smart_scrub_checked);
-                            assert_eq!(frame.request.settings.exposure, 0.75);
+                            assert_eq!(frame.request.settings.recipe.exposure, 0.75);
                         }
                     }
                     if target == "smart-100" {
@@ -1833,7 +1835,10 @@ impl App {
                             "Dehaze preview is coarser than physical display demand"
                         );
                         assert_eq!(frame.artifact.settings.parameters.preview_region, None);
-                        assert_eq!(frame.artifact.settings.dehaze, self.smoke_recipe().dehaze);
+                        assert_eq!(
+                            frame.artifact.settings.recipe.dehaze,
+                            self.smoke_recipe().dehaze
+                        );
                     }
                     let estimated = self
                         .selected
@@ -2794,7 +2799,7 @@ impl App {
                             recipe.photographic.base_response =
                                 foveonic::render::BaseResponse::Natural
                         });
-                        assert!(self.smoke_recipe().adaptive_tone_active());
+                        assert!(self.smoke_recipe().adaptive_tone_selected());
                         self.submit_photos();
                     }
                     "smart-fit" => self.viewports.view_mut(self.selected.as_deref()).reset(),
@@ -3293,7 +3298,6 @@ impl App {
                         || smoke.targets[smoke.index] != "advanced-selection"
                         || (smoke.direct_events.is_empty()
                             && self.range_preview == Some(0)
-                            && self.smoke_recipe().parameters.color_range_preview.is_none()
                             && self.active_image().is_some_and(|frame| {
                                 frame.request.settings.parameters.color_range_preview == Some(0)
                             })));

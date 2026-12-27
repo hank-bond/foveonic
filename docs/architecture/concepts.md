@@ -7,6 +7,20 @@ kind: reference
 
 Use these meanings in architecture discussion. Existing code names below are navigation aids, not endorsement of their current boundaries. The owner approved request, job, result and handler as ordinary reusable vocabulary, with render identifying this domain. Other proposed names remain provisional until reviewed. This document is not a catalog of types that must be implemented.
 
+## Editing and rendering
+
+| Name | Responsibility |
+| --- | --- |
+| Recipe | A photograph’s authored choices, including symbolic choices such as As Shot. |
+| RenderParameters | How to render once, including scale, quality, region and output dimensions. |
+| RenderRequest | The recipe and parameters sent to processing for one render. |
+| Preferences | Application configuration, including the user’s default recipes. |
+| Sidecar | The versioned file holding a photograph’s saved state. |
+
+Use the same photographic name across implementations. Qualify it when two choices can vary independently, as with Quattro color and monochrome Smooth/Crisp. A saved key can keep an older spelling.
+
+The [migration plan](../../plans/refactor.md#closing-the-gui-audit) tracks where Rust types still combine these responsibilities.
+
 ## Reviewed work vocabulary
 
 **Render request → render job → render result → result handler.** Use the domain qualifier where context needs it. Within an unambiguous render context, request, job, result and handler are sufficient.
@@ -20,7 +34,7 @@ Use these meanings in architecture discussion. Existing code names below are nav
 
 Requests and jobs are distinct because requests can share useful execution and can change while a job is running. This vocabulary does not prescribe one new job per UI event or one job per request. The concrete mapping belongs to the reviewed scheduling contract.
 
-Image is the ordinary term for produced pixels and their processing context. Rendered image may qualify that output in prose without creating another architectural entity. Original file and decoded sensor data keep their existing meanings. In the GUI, a `RenderRequest` is what the app asks for and carries a `RequestId`, issued in order. A `RenderResult` is a delivered image ready to draw, linked to the `RenderRequest` it answers. A `TaskId` names the coordinator's work, which several requests can share.
+Image is the ordinary term for produced pixels and their processing context. Rendered image may qualify that output in prose without creating another architectural entity. Original file and decoded sensor data keep their existing meanings. The GUI wraps a `RenderRequest` in a `PreviewRequest` with a `RequestId`, issued in order. It can still need camera metadata to choose the working scale. A `RenderResult` is a delivered image ready to draw, linked to the `PreviewRequest` it answers. A `TaskId` names the coordinator's work, which several requests can share.
 
 The first implementation maps result handling to `RenderCoordinator::handle_result`. It consumes the current worker `Reply` and returns a small `ResultUpdate` describing permitted UI effects. Apply the shared vocabulary in discussion and review any representation rename with the unit that changes its contract.
 
@@ -82,8 +96,8 @@ Layout supplies viewport geometry. A photo-keyed UI owner retains each photograp
 
 | Concept | Meaning | Current source |
 | --- | --- | --- |
-| Port handle | A typed name for one input or output of a prepared node. A recipe supplies a graph connection and execution resolves the current buffer. | [In and Out](../../crates/foveonic/src/graph/contract.rs) |
-| Requested edits | The photographic settings the user has asked for, independent of whichever render last completed. | `App::settings`, multi-edit `Runtime`, sidecar `Session` currently synchronize these values. |
+| Port handle | A typed name for one input or output of a prepared node. The pipeline connects ports and the executor resolves the current buffer. | [In and Out](../../crates/foveonic/src/graph/contract.rs) |
+| Requested edits | The photograph’s current recipe, independent of whichever render last completed. | The [editing store](../../crates/foveonic-gui/src/multi_edit_runtime.rs) owns loaded edits. |
 | Browser selection | Photographs included in the viewport and targeted by browser/file actions. It is not bounded by the editing limit. | Browser and viewport selection integration. |
 | Editing targets | The viewport-selected photographs receiving editor changes. One target is individual editing. | Viewport selection and the photo runtime’s `editing_paths`. |
 | Viewport photos | Photograph tiles the current layout draws. Every viewport photo has its settings loaded. The overflow indicator is not a photograph viewport. | UI layout’s `viewport_selection`, read through `App::viewport_photos`. |

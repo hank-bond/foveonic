@@ -8,7 +8,7 @@ use crate::{
 };
 use eframe::egui;
 use foveonic::render::ProcessingQuality;
-use foveonic::{profile::Mode, render::Settings};
+use foveonic::{profile::Mode, render::Recipe};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -290,7 +290,7 @@ pub(super) struct Scenario {
     manifest: serde_json::Value,
     phase: Phase,
     paths: Vec<PathBuf>,
-    expected: BTreeMap<PathBuf, Settings>,
+    expected: BTreeMap<PathBuf, Recipe>,
     targets: Vec<PathBuf>,
     cached: BTreeMap<PathBuf, Weak<foveonic::image::ImageTexture>>,
     actions: VecDeque<Action>,
@@ -675,7 +675,7 @@ impl Scenario {
                         .filter(|frame| {
                             frame.request.rendition == crate::editor::Rendition::Current
                         })
-                        .map(|frame| frame.artifact.settings.exposure);
+                        .map(|frame| frame.artifact.settings.recipe.exposure);
                     if let Err(error) = self.feedback[index].observe(desired, shown) {
                         self.failed = Some(format!("photo {index}: {error}"));
                     }
@@ -1368,7 +1368,7 @@ impl Scenario {
                                 "sidecar_requested":app.sidecars.requested_settings(path),
                                 "frame":self.frame(app,path).map(|frame|serde_json::json!({
                                     "task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,
-                                    "presentation_revision":frame.request.id,"requested":frame.request.settings,
+                                    "presentation_revision":frame.request.id,"requested":frame.request.settings.recipe,
                                     "scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),
                                     "current_view":app.shows_current_view(frame),
                                     "matches_expected_final":self.matches(app,path,frame),
@@ -1457,7 +1457,7 @@ impl Scenario {
             Phase::Done => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
-    fn settings<'a>(&self, app: &'a App, path: &Path) -> &'a Settings {
+    fn settings<'a>(&self, app: &'a App, path: &Path) -> &'a Recipe {
         app.multi_edit
             .settings(path)
             .expect("scenario photos have loaded settings")
@@ -1661,7 +1661,7 @@ impl Scenario {
                         <= app
                             .preview_scale_for(path, self.expected_frame_quality())
                             .map_or(0, |scale| scale.divisor()))
-            && crate::rendering::matching::same_authored_edits(
+            && app.preferences.value.renders_edits(
                 &frame.request.settings,
                 self.expected
                     .get(path)

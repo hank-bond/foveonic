@@ -7,11 +7,11 @@ use crate::{
     widgets,
 };
 use eframe::egui;
-use foveonic::render::{AdvancedColorRange, Settings, MAX_COLOR_RANGES};
+use foveonic::render::{AdvancedColorRange, Recipe, MAX_COLOR_RANGES};
 
 pub(super) fn show(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     range_preview: &mut Option<usize>,
 ) -> bool {
     let mut s = tool::state(ui.ctx());
@@ -419,11 +419,11 @@ mod tests {
             frame(&ctx, &mut state, &mut range, 0.5, events);
             assert_eq!(range.name.as_str(), "Sky");
             assert!(state.rename.is_none());
-            let mut a = Settings::default();
+            let mut a = Recipe::default();
             a.photographic.color_editor.advanced.push(range);
             let mut b = a.clone();
             b.photographic.color_editor.advanced.ranges[0].name = "Blue sky".try_into().unwrap();
-            assert!(crate::rendering::matching::same_authored_edits(&a, &b));
+            assert!(crate::rendering::matching::same_recipe(&a, &b));
         }
     }
     #[test]

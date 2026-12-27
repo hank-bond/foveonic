@@ -3,7 +3,7 @@
 use super::super::reference::{PROFILE_POWER, RANGE_RECONSTRUCTION_ISO};
 use super::{
     capture_iso, named, prepare_color, prepare_unselected_color, prepare_with_white_balance,
-    scalar, validate_request, Color, Metadata, Result, Settings,
+    scalar, validate_request, Color, Metadata, RenderRequest, Result,
 };
 use crate::{
     color_space::TransferFunction,
@@ -46,20 +46,24 @@ pub(crate) fn prepare_root_on_grid(
 
 pub(super) fn prepare_photographic(
     metadata: &Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Result<signed_response::Prepared> {
     let (controls, adjustments) = photographic_inputs(metadata, settings)?;
-    photographic(controls, adjustments, settings.prevent_color_clipping)
+    photographic(
+        controls,
+        adjustments,
+        settings.recipe.prevent_color_clipping,
+    )
 }
 
 /// The photographic response from the engine's preparation cache.
 pub(crate) fn cached_photographic(
     engine: &Engine,
     metadata: &Arc<Metadata>,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Result<Arc<signed_response::Prepared>> {
     let (controls, adjustments) = photographic_inputs(metadata, settings)?;
-    let clipping = settings.prevent_color_clipping;
+    let clipping = settings.recipe.prevent_color_clipping;
     let key = photographic_key(controls, adjustments, clipping);
     engine.prepared(metadata, key, Keep::Recent, || {
         photographic(controls, adjustments, clipping)
@@ -71,14 +75,14 @@ pub(crate) fn cached_photographic(
 pub(crate) fn cached_adaptive_basis(
     engine: &Engine,
     metadata: &Arc<Metadata>,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Result<Shared<f32>> {
     let mut baseline = settings.clone();
-    baseline.exposure = 0.;
-    baseline.tone = Default::default();
-    baseline.saturation = 1.;
+    baseline.recipe.exposure = 0.;
+    baseline.recipe.tone = Default::default();
+    baseline.recipe.saturation = 1.;
     let (controls, adjustments) = photographic_inputs(metadata, &baseline)?;
-    let clipping = baseline.prevent_color_clipping;
+    let clipping = baseline.recipe.prevent_color_clipping;
     let key = photographic_key(controls, adjustments, clipping);
     let curve: Arc<Shared<f32>> = engine.prepared(metadata, key, Keep::ForPhoto, || {
         let response = photographic(controls, adjustments, clipping)?;
@@ -92,7 +96,7 @@ pub(crate) fn cached_adaptive_basis(
 
 fn photographic_inputs(
     metadata: &Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Result<(signed_response::Controls, signed_response::ToneAdjustments)> {
     let iso = capture_iso(metadata)?;
     let mut adjustments =
@@ -102,19 +106,19 @@ fn photographic_inputs(
     if let Ok(name) = named(
         metadata,
         "ColorModeContrastCompensations",
-        &settings.color_mode,
+        &settings.recipe.color_mode,
     ) {
         adjustments.contrast += f64::from(metadata.scalar(name)? as f32);
     }
     let controls = signed_response::Controls {
-        exposure: settings.exposure as f64,
-        shadows: settings.tone.shadows,
-        contrast: settings.tone.contrast,
-        highlights: settings.tone.highlights,
-        saturation: if settings.is_monochrome() {
+        exposure: settings.recipe.exposure as f64,
+        shadows: settings.recipe.tone.shadows,
+        contrast: settings.recipe.tone.contrast,
+        highlights: settings.recipe.tone.highlights,
+        saturation: if settings.recipe.is_monochrome() {
             0.
         } else {
-            (settings.reference_saturation() as f64 - 1.) * 2.
+            (settings.recipe.reference_saturation() as f64 - 1.) * 2.
         },
     };
     Ok((controls, adjustments))
@@ -159,12 +163,12 @@ fn photographic(
 /// Build an editable camera basis and approximate selected-mode mapping.
 pub(crate) fn prepare_dng_appearance(
     metadata: &Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
     statistics: crate::render::WhiteBalanceStats,
 ) -> Result<crate::dng::appearance::SignedAppearance> {
     use crate::dng::appearance::{Matrix, SignedAppearance};
     validate_request(metadata, settings)?;
-    if settings.is_monochrome() {
+    if settings.recipe.is_monochrome() {
         let identity = Matrix::diagonal([1.; 3]);
         // The selected monochrome mixture is singular and already baked into
         // the technical base. Replicate its green signal for exactly neutral
@@ -177,7 +181,8 @@ pub(crate) fn prepare_dng_appearance(
             response: prepare_photographic(metadata, settings)?,
         });
     }
-    let prepared = prepare_with_white_balance(metadata, &settings.white_balance, statistics)?;
+    let prepared =
+        prepare_with_white_balance(metadata, &settings.recipe.white_balance, statistics)?;
     let matrix = |color: &Color| {
         let p = &color.transform.params;
         Matrix(std::array::from_fn(|i| {
@@ -194,12 +199,12 @@ pub(crate) fn prepare_dng_appearance(
             Matrix(super::super::range::color_matrix(
                 metadata,
                 &prepared.color,
-                Some(&settings.color_mode),
+                Some(&settings.recipe.color_mode),
             )?),
         )
     } else {
         let base = prepare_unselected_color(metadata, &prepared.color)?;
-        let selected = prepare_color(metadata, &prepared.color, &settings.color_mode)?;
+        let selected = prepare_color(metadata, &prepared.color, &settings.recipe.color_mode)?;
         (matrix(&base), matrix(&selected))
     };
     // Undo the calibrated layer gains in the stored coordinates. The inverse

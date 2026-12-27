@@ -12,15 +12,19 @@ use crate::{
 
 /// A delivered render of the request it answers, as the worker would return it.
 struct Image {
-    request: RenderRequest,
+    request: PreviewRequest,
     origin: SourceOrigin,
 }
 impl Rendered for Image {
-    fn matches(&self, request: &RenderRequest) -> bool {
-        answers(&self.request, self.request.processing_quality, request)
+    fn matches(&self, request: &PreviewRequest) -> bool {
+        answers(
+            &self.request,
+            self.request.settings.parameters.processing_quality,
+            request,
+        )
     }
     fn same_edits(&self, other: &Self) -> bool {
-        matching::same_authored_edits(&self.request.settings, &other.request.settings)
+        matching::same_preview_content(&self.request.settings, &other.request.settings)
     }
     fn request_id(&self) -> RequestId {
         self.request.id
@@ -54,7 +58,7 @@ impl Stored for Image {
     fn window(&self) -> [u32; 4] {
         WINDOW
     }
-    fn supports_regions(&self, _: &Settings) -> bool {
+    fn supports_regions(&self, _: &RenderRequest) -> bool {
         true
     }
 }
@@ -65,9 +69,9 @@ const INSPECTION: &str = "linear.sharpen";
 fn quarter() -> Scale {
     Scale::new(4).unwrap()
 }
-fn settings(exposure: f32) -> Settings {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.exposure = exposure;
+fn settings(exposure: f32) -> RenderRequest {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.exposure = exposure;
     settings
 }
 /// A photo with its settings loaded, shown with its Current look and final output.
@@ -190,7 +194,7 @@ impl Loop {
     }
 
     /// The images the last publication asks the worker to render.
-    fn to_render(&self) -> Vec<&RenderRequest> {
+    fn to_render(&self) -> Vec<&PreviewRequest> {
         self.published
             .iter()
             .filter(|planned| planned.state == ImageState::Render)
@@ -199,7 +203,7 @@ impl Loop {
     }
 
     /// Deliver the images the last publication asks for that `pick` selects.
-    fn render_where(&mut self, pick: impl Fn(&RenderRequest) -> bool) {
+    fn render_where(&mut self, pick: impl Fn(&PreviewRequest) -> bool) {
         let requests: Vec<_> = self
             .to_render()
             .into_iter()
@@ -403,7 +407,13 @@ fn a_moving_view_plans_only_the_region_it_rests_on() {
 #[test]
 fn the_framing_plane_renders_uncropped_and_leaving_it_returns_to_the_crop() {
     let mut cropped = looks("a.x3f", 0.);
-    cropped.current_settings.as_mut().unwrap().crop.bounds = [0.1, 0.1, 0.9, 0.9];
+    cropped
+        .current_settings
+        .as_mut()
+        .unwrap()
+        .recipe
+        .crop
+        .bounds = [0.1, 0.1, 0.9, 0.9];
     cropped.selected = true;
     let framing = PhotoLooks {
         framing: true,
@@ -505,7 +515,9 @@ fn inspection_applies_where_the_camera_offers_it_and_other_photos_show_final() {
         .to_render()
         .iter()
         .filter(|request| request.output == INSPECTION)
-        .all(|request| request.processing_quality == ProcessingQuality::Quality));
+        .all(
+            |request| request.settings.parameters.processing_quality == ProcessingQuality::Quality
+        ));
 }
 
 #[test]
@@ -524,14 +536,20 @@ fn the_loupe_keeps_its_view_after_a_crop_change_until_a_placeable_image_arrives(
 
     // No layer has the new crop, so the lens cannot be placed.
     let mut recropped = looks("a.x3f", 0.);
-    recropped.current_settings.as_mut().unwrap().crop.bounds = [0.2, 0.2, 0.8, 0.8];
+    recropped
+        .current_settings
+        .as_mut()
+        .unwrap()
+        .recipe
+        .crop
+        .bounds = [0.2, 0.2, 0.8, 0.8];
     app.plan(vec![loupe(recropped.clone(), None)]);
     let view = app
         .view_images
         .view(Path::new("a.x3f"))
         .expect("its view stays");
     assert_eq!(
-        view.request.settings.crop.bounds,
+        view.request.settings.recipe.crop.bounds,
         [0.2, 0.2, 0.8, 0.8],
         "the lens is placed from the new crop"
     );
@@ -882,7 +900,7 @@ fn comparison_applies_with_the_inspection_output_where_the_camera_offers_it() {
         .unwrap();
     assert!(compared.request.comparison && compared.request.output == INSPECTION);
     assert_eq!(
-        compared.request.processing_quality,
+        compared.request.settings.parameters.processing_quality,
         ProcessingQuality::Quality
     );
     assert!(

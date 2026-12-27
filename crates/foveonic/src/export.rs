@@ -10,9 +10,8 @@ use crate::{
     render::{
         self,
         controls::{Entries, Skipped},
-        EncodedImage, Engine, ImageCache, NativePhoto, Outcome, Outputs, PhotoKey,
-        ProcessingSections, Purpose, Render, RenderParameters, Resolution, Scheduler, Settings,
-        Start, TiffColorSpace, WorkingSet,
+        EncodedImage, Engine, ImageCache, NativePhoto, Outcome, Outputs, PhotoKey, Purpose, Render,
+        RenderParameters, RenderRequest, Resolution, Scheduler, Start, WorkingSet,
     },
     shared_settings::{Library, RecipeSource},
     source::{Metadata, MetadataSummary, Result, Source},
@@ -38,9 +37,7 @@ pub struct Output {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OutputOptions {
     pub encoding: EncodingOptions,
-    pub tiff_color_space: Option<TiffColorSpace>,
     pub conflict: ConflictPolicy,
-    pub sections: ProcessingSections,
 }
 
 /// The one batch naming rule: the source's stem, then `-1`, `-2` and so on
@@ -115,12 +112,12 @@ pub struct Conversion {
 impl Conversion {
     /// Start with the photo's recipe so a refused override leaves the
     /// original choice available. Rendering determines the camera defaults.
-    fn settings_for(
+    fn recipe_for(
         &self,
         library: &Library,
         record: &MetadataSummary,
-        saved: Option<&Settings>,
-    ) -> Result<(Settings, Vec<Skipped>)> {
+        saved: Option<&render::Recipe>,
+    ) -> Result<(render::Recipe, Vec<Skipped>)> {
         let mut entries = library.entries(&self.recipe, record.family, saved)?;
         if entries.is_empty() {
             return render::camera_settings_with(&self.entries, record);
@@ -193,24 +190,25 @@ fn plan_photo(
         RecipeSource::Sidecar => saved_recipe(input)?,
         _ => None,
     };
-    let (mut settings, skipped) =
-        conversion.settings_for(library, &metadata.record, saved.as_ref())?;
-    settings.parameters = conversion.parameters.clone();
+    let (recipe, skipped) = conversion.recipe_for(library, &metadata.record, saved.as_ref())?;
     let output = Output {
         path,
         format,
         options,
     };
-    Ok((Export::plan(&settings, &metadata, input, &output)?, skipped))
+    Ok((
+        Export::plan(&recipe, &conversion.parameters, &metadata, input, &output)?,
+        skipped,
+    ))
 }
 
 /// The photo's saved recipe, or None when it has none. A recipe that
 /// cannot be read or used is an error: the app would open the photo with
 /// its defaults, which a conversion must not pass off as the photo's edits.
-fn saved_recipe(input: &Path) -> Result<Option<Settings>> {
+fn saved_recipe(input: &Path) -> Result<Option<render::Recipe>> {
     match crate::sidecar::load(input)? {
         crate::sidecar::Saved::Malformed(error) => Err(error),
-        saved => Ok(saved.settings()),
+        saved => Ok(saved.recipe()),
     }
 }
 
@@ -223,7 +221,7 @@ pub struct Export {
     output: Output,
     /// The recipe as rendered: at Quality, with the output's sections and
     /// TIFF space, and for a DNG with camera choices filled in.
-    settings: Settings,
+    settings: RenderRequest,
     context: OperationContext,
 }
 
@@ -243,18 +241,20 @@ impl Export {
     /// export is reported here. Planning needs no sensor samples, so a batch
     /// can plan every photo before it renders any.
     pub fn plan(
-        recipe: &Settings,
+        recipe: &render::Recipe,
+        parameters: &RenderParameters,
         metadata: &Metadata,
         photo: &Path,
         output: &Output,
     ) -> Result<Self> {
         static NEXT_EXPORT: AtomicU64 = AtomicU64::new(1);
         let operation_id = format!("export-{}", NEXT_EXPORT.fetch_add(1, Ordering::Relaxed));
-        let requested = support::settings_snapshot(recipe);
-        let mut settings = recipe.for_export();
+        let requested = support::settings_snapshot_from_parts(recipe, parameters);
+        let mut settings = RenderRequest {
+            recipe: recipe.clone(),
+            parameters: parameters.for_export(),
+        };
         let options = output.options;
-        settings.parameters.processing_sections = options.sections;
-        settings.parameters.tiff_color_space = options.tiff_color_space;
         let checked = settings.validate_for_camera(metadata).and_then(|()| {
             options.encoding.validate(output.format)?;
             // Rename never replaces a file, so an existing destination fails before the render.
@@ -265,7 +265,7 @@ impl Export {
         });
         if output.format == Format::Dng {
             // The DNG profile and appearance need the color mode As Shot stands for.
-            settings = settings.with_camera_choices(metadata).into_owned();
+            settings.recipe = settings.recipe.with_camera_choices(metadata).into_owned();
         }
         let context = OperationContext {
             operation_id: Some(operation_id),
@@ -283,7 +283,7 @@ impl Export {
             settings: Some(
                 serde_json::json!({"requested":requested,"effective":support::settings_snapshot(&settings),
                 "format":output.format.extension(),"encoding":options.encoding,"conflict":options.conflict,
-                "sections":options.sections,"tiff_color_space":options.tiff_color_space,
+                "sections":parameters.processing_sections,"tiff_color_space":parameters.tiff_color_space,
                 "camera":metadata.record.properties.get("CAMMODEL"),
                 "extent":[metadata.width(),metadata.height()]}),
             ),
@@ -587,7 +587,7 @@ impl Exporter {
 pub(crate) fn write_for_test(
     engine: &Engine,
     source: &Arc<Source>,
-    settings: &Settings,
+    settings: &RenderRequest,
     destination: &Path,
 ) -> Result<()> {
     let output = Output {
@@ -595,7 +595,13 @@ pub(crate) fn write_for_test(
         format: Format::from_extension(destination)?,
         options: OutputOptions::default(),
     };
-    let export = Export::plan(settings, &source.metadata, destination, &output)?;
+    let export = Export::plan(
+        &settings.recipe,
+        &settings.parameters,
+        &source.metadata,
+        destination,
+        &output,
+    )?;
     let mut written = None;
     Exporter::new(engine.executor(crate::priority::Priority::Viewport)).run(
         &[export],

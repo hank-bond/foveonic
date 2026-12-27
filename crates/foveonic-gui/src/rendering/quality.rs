@@ -1,7 +1,7 @@
 //! Resolves processing scale from the selected policy and physical display sampling.
 
 use crate::{browser::Summary, editor::Rendition, App};
-use foveonic::render::{ProcessingQuality, Scale, Settings};
+use foveonic::render::{ProcessingQuality, RenderRequest, Scale};
 use foveonic::source::ProcessingFamily;
 use std::path::Path;
 
@@ -21,7 +21,11 @@ pub(crate) fn for_view(
 
 /// The size a photo is shown at for these settings: its authored rotation and
 /// crop, or the whole rotated frame while framing.
-pub(crate) fn shown_extent(native: [u32; 2], settings: &Settings, framing: bool) -> [u32; 2] {
+pub(crate) fn shown_extent(
+    native: [u32; 2],
+    settings: &foveonic::render::Recipe,
+    framing: bool,
+) -> [u32; 2] {
     if framing {
         return settings.rotation.oriented_extent(native);
     }
@@ -88,7 +92,7 @@ fn tile_density(
 pub(crate) fn photo_scale(
     policy: ProcessingQuality,
     extent: Option<[u32; 2]>,
-    settings: &Settings,
+    settings: &RenderRequest,
     framing: bool,
     view: Option<&crate::viewport::Viewport>,
     pixels_per_point: f32,
@@ -97,7 +101,7 @@ pub(crate) fn photo_scale(
     let Some(native) = extent else {
         return Scale::NATIVE;
     };
-    let shown = shown_extent(native, settings, framing);
+    let shown = shown_extent(native, &settings.recipe, framing);
     view.and_then(|view| tile_density(view, shown, pixels_per_point, fit))
         .map_or_else(
             || Scale::new(SMALLEST_GRID).unwrap(),
@@ -265,7 +269,7 @@ mod tests {
     #[test]
     fn a_photo_is_planned_from_its_geometry_before_any_image_is_drawn() {
         let quality = ProcessingQuality::Quality;
-        let settings = Settings::default();
+        let settings = RenderRequest::default();
         let scale = |geometry, view: &crate::viewport::Viewport| {
             photo_scale(quality, geometry, &settings, false, Some(view), 2., false).divisor()
         };
@@ -301,10 +305,16 @@ mod tests {
 
     #[test]
     fn the_shown_size_follows_crop_and_rotation_and_framing_shows_the_whole_frame() {
-        let mut settings = Settings::default();
-        settings.crop.bounds = [0., 0., 0.5, 0.5];
-        assert_eq!(shown_extent([4000, 2000], &settings, false), [2000, 1000]);
-        assert_eq!(shown_extent([4000, 2000], &settings, true), [4000, 2000]);
+        let mut settings = RenderRequest::default();
+        settings.recipe.crop.bounds = [0., 0., 0.5, 0.5];
+        assert_eq!(
+            shown_extent([4000, 2000], &settings.recipe, false),
+            [2000, 1000]
+        );
+        assert_eq!(
+            shown_extent([4000, 2000], &settings.recipe, true),
+            [4000, 2000]
+        );
         let quality = ProcessingQuality::Quality;
         let tile = tiled([500., 250.]);
         let scale = |framing| {
@@ -354,8 +364,8 @@ mod tests {
                 },
             )
             .discard_textures();
-        let mut settings = Settings::default();
-        settings.crop.bounds = [0., 0., 1., 0.375];
+        let mut settings = RenderRequest::default();
+        settings.recipe.crop.bounds = [0., 0., 1., 0.375];
         let scale = photo_scale(
             ProcessingQuality::Quality,
             Some([4704, 3136]),

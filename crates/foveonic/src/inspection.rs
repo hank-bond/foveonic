@@ -2,7 +2,7 @@
 
 use crate::{
     image::{Patch, RenderedImage, Shown},
-    render::Settings,
+    render::RenderRequest,
     source::{Metadata, ProcessingFamily},
 };
 use std::sync::Arc;
@@ -45,7 +45,7 @@ impl Content {
 
 /// Named outputs available for the selected recipe, independent of transient graph indexes.
 pub fn output_names(
-    settings: &Settings,
+    settings: &RenderRequest,
     family: ProcessingFamily,
     metadata: Option<&Metadata>,
 ) -> Vec<&'static str> {
@@ -61,7 +61,7 @@ pub fn output_names(
 }
 
 fn finishing_outputs(
-    settings: &Settings,
+    settings: &RenderRequest,
     family: ProcessingFamily,
     metadata: Option<&Metadata>,
 ) -> Vec<ImageOutput> {
@@ -78,9 +78,9 @@ fn finishing_outputs(
         name: "finish.base",
         channels: Channels::Rgb,
     }];
-    if settings.tone_enabled
-        && settings.photographic.tone_method == Method::Universal
-        && settings.tone.contrast != 0.
+    if settings.recipe.tone_enabled
+        && settings.recipe.photographic.tone_method == Method::Universal
+        && settings.recipe.tone.contrast != 0.
     {
         out.push(ImageOutput {
             name: "finish.tone",
@@ -91,7 +91,7 @@ fn finishing_outputs(
 }
 
 fn camera_output_names(
-    settings: &Settings,
+    settings: &RenderRequest,
     family: ProcessingFamily,
     metadata: Option<&Metadata>,
 ) -> Vec<&'static str> {
@@ -107,7 +107,7 @@ fn camera_output_names(
         linear.extend(["base-response.mask", "base-response.rgb"]);
     }
     let active = settings.active_tone_settings();
-    if active.color_editor_active() {
+    if active.recipe.color_editor_active() {
         linear.extend(["color-editor.guide", "color-editor.rgb"]);
     }
     if active.advanced_color_active() {
@@ -116,7 +116,7 @@ fn camera_output_names(
         }
         linear.push("advanced-color.rgb");
     }
-    if active.universal_saturation() {
+    if active.recipe.universal_saturation() {
         linear.extend([
             "perceptual.input",
             "perceptual.rgb",
@@ -126,13 +126,13 @@ fn camera_output_names(
         ]);
     }
     linear.extend(["tonal-ranges.mask", "tonal-ranges.rgb"]);
-    if active.tone_enabled && active.photographic.brightness != 0. {
+    if active.recipe.tone_enabled && active.recipe.photographic.brightness != 0. {
         linear.push("linear.brightness");
     }
-    if active.tone_enabled && active.photographic.local_contrast != 0. {
+    if active.recipe.tone_enabled && active.recipe.photographic.local_contrast != 0. {
         linear.push("linear.local-contrast");
     }
-    if active.sharpening_enabled && active.photographic.sharpening.is_active() {
+    if active.recipe.sharpening_enabled && active.recipe.photographic.sharpening.is_active() {
         linear.push("linear.sharpen");
     }
     let index = names
@@ -161,7 +161,7 @@ pub struct ImageOutput {
 /// before a render has read it, only planes established by decoding are
 /// offered, without guessing calibration.
 pub fn image_outputs(
-    settings: &Settings,
+    settings: &RenderRequest,
     family: ProcessingFamily,
     metadata: Option<&Metadata>,
 ) -> Vec<ImageOutput> {
@@ -172,6 +172,8 @@ pub fn image_outputs(
         ProcessingFamily::Classic | ProcessingFamily::Merrill => false,
     };
     if own_stages {
+        let effective = settings.processing_settings(family);
+        let settings = effective.as_ref();
         let mut outputs = crate::render::quattro_inspection_outputs(metadata);
         outputs.extend(finishing_outputs(settings, family, metadata));
         if settings.dehaze_active() && outputs.iter().any(|o| o.name == "final") {
@@ -182,7 +184,12 @@ pub fn image_outputs(
                 });
             }
         }
-        if settings.active_tone_settings().photographic.brightness != 0.
+        if settings
+            .active_tone_settings()
+            .recipe
+            .photographic
+            .brightness
+            != 0.
             && outputs.iter().any(|o| o.name == "final")
         {
             outputs.push(ImageOutput {
@@ -190,7 +197,7 @@ pub fn image_outputs(
                 channels: Channels::Rgb,
             });
         }
-        if settings.universal_saturation() && outputs.iter().any(|o| o.name == "final") {
+        if settings.recipe.universal_saturation() && outputs.iter().any(|o| o.name == "final") {
             for name in [
                 "perceptual.input",
                 "perceptual.rgb",
@@ -266,11 +273,13 @@ pub fn image_outputs(
 /// sides in the same units. A tone or color-space change would otherwise look
 /// like correction detail rather than a change in how values are represented.
 pub fn comparison_input(
-    settings: &Settings,
+    settings: &RenderRequest,
     family: ProcessingFamily,
     output: &str,
     metadata: Option<&Metadata>,
 ) -> Option<&'static str> {
+    let effective = settings.processing_settings(family);
+    let settings = effective.as_ref();
     if output == "dehaze.rgb" {
         return Some("dehaze.input");
     }
@@ -306,9 +315,9 @@ pub fn comparison_input(
         return Some("linear.sharpen-input");
     }
     if output == "tonal-ranges.rgb" {
-        return Some(if settings.color_editor_active() {
+        return Some(if settings.recipe.color_editor_active() {
             "color-editor.rgb"
-        } else if settings.universal_saturation_active() {
+        } else if settings.recipe.universal_saturation_active() {
             "perceptual.rgb"
         } else if settings.adaptive_tone_active() {
             "base-response.rgb"
@@ -326,7 +335,7 @@ pub struct Artifact {
     /// Automatic haze color in normalized linear sRGB, when requested and available.
     pub dehaze_estimate: Option<[f32; 3]>,
     pub metadata: Arc<Metadata>,
-    pub settings: Settings,
+    pub settings: RenderRequest,
     pub content: Content,
 }
 
@@ -335,10 +344,10 @@ mod tests {
     use crate::source::ProcessingFamily;
     #[test]
     fn dehaze_inspection_is_independent_of_tone_and_exposes_the_actual_input() {
-        use crate::{render::Settings, source::ProcessingFamily};
-        let mut s = Settings::new("Sunlight", "Standard");
-        s.dehaze.amount = 35.;
-        s.tone_enabled = false;
+        use crate::{render::RenderRequest, source::ProcessingFamily};
+        let mut s = RenderRequest::new("Sunlight", "Standard");
+        s.recipe.dehaze.amount = 35.;
+        s.recipe.tone_enabled = false;
         let images = super::image_outputs(&s, ProcessingFamily::Merrill, None);
         assert!(images.iter().any(|o| o.name == "dehaze.rgb"));
         assert!(images.iter().any(|o| o.name == "dehaze.input"));
@@ -358,11 +367,11 @@ mod tests {
     }
     #[test]
     fn color_sensitivity_and_texture_publish_their_actual_inputs() {
-        use crate::render::{Rendering, Settings};
-        let mut s = Settings::new("Sunlight", "Standard");
-        s.rendering = Rendering::Monochrome;
-        s.monochrome.texture.fine = 1.3;
-        s.photographic.color_editor.bands[0].lightness = 0.3;
+        use crate::render::{RenderRequest, Rendering};
+        let mut s = RenderRequest::new("Sunlight", "Standard");
+        s.recipe.rendering = Rendering::Monochrome;
+        s.recipe.monochrome.texture.fine = 1.3;
+        s.recipe.photographic.color_editor.bands[0].lightness = 0.3;
         let outputs = super::image_outputs(&s, ProcessingFamily::Merrill, None);
         assert!(outputs
             .iter()
@@ -382,7 +391,7 @@ mod tests {
             super::comparison_input(&s, ProcessingFamily::Merrill, "tonal-ranges.rgb", None),
             Some("color-editor.rgb")
         );
-        s.rendering = Rendering::Color;
+        s.recipe.rendering = Rendering::Color;
         assert!(
             super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"color-editor.rgb")
         );
@@ -390,18 +399,54 @@ mod tests {
             super::comparison_input(&s, ProcessingFamily::Merrill, "color-editor.rgb", None),
             Some("color-editor.input")
         );
-        s.tone_enabled = false;
+        s.recipe.tone_enabled = false;
         assert!(
             super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"color-editor.rgb")
         );
-        s.color_editor_enabled = false;
+        s.recipe.color_editor_enabled = false;
         assert!(
             !super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"color-editor.rgb")
         );
-        s.rendering = Rendering::Color;
+        s.recipe.rendering = Rendering::Color;
         assert!(!super::output_names(&s, ProcessingFamily::Merrill, None)
             .iter()
             .any(|name| name.starts_with("mono.")));
+    }
+
+    #[test]
+    fn merrill_comparison_uses_an_available_input_when_noise_is_off() {
+        use crate::render::{RenderRequest, Rendering};
+        let family = ProcessingFamily::Merrill;
+        for (rendering, output) in [
+            (Rendering::Color, "noise.layers"),
+            (Rendering::Monochrome, "mono.texture"),
+        ] {
+            let mut request = RenderRequest::new("Sunlight", "Standard");
+            request.recipe.rendering = rendering;
+            request.recipe.despeckle = true;
+            match rendering {
+                Rendering::Color => {
+                    let controls = request
+                        .recipe
+                        .reconstruction
+                        .get_or_insert_with(Default::default);
+                    controls.noise_enabled = false;
+                    controls.detail_enabled = true;
+                    controls.texture.fine = 1.75;
+                }
+                Rendering::Monochrome => {
+                    request.parameters.processing_sections.noise = false;
+                    request.recipe.monochrome.texture.fine = 1.75;
+                }
+            }
+            let names = super::output_names(&request, family, None);
+            assert!(names.contains(&output));
+            let input = super::comparison_input(&request, family, output, None).unwrap();
+            assert!(
+                names.contains(&input),
+                "{output} needs {input} in {names:?}"
+            );
+        }
     }
 
     #[test]
@@ -411,13 +456,13 @@ mod tests {
             [4928, 3264],
             [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         );
-        let mut settings = crate::render::Settings::new("Sunlight", "Standard");
-        settings.photographic.local_contrast = 0.4;
+        let mut settings = crate::render::RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.photographic.local_contrast = 0.4;
         assert!(
             !super::output_names(&settings, metadata.record.family, Some(&metadata))
                 .contains(&"linear.local-contrast")
         );
-        settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
         assert!(
             super::output_names(&settings, metadata.record.family, Some(&metadata))
                 .contains(&"linear.local-contrast")
@@ -425,11 +470,11 @@ mod tests {
     }
     #[test]
     fn monochrome_outputs_ignore_retained_color_controls() {
-        let mut s = crate::render::Settings::new("Sunlight", "Vivid");
-        s.rendering = crate::render::Rendering::Monochrome;
-        s.reconstruction = Some(Default::default());
-        s.sharpen_amount = Some(0.5);
-        s.saturation = 0.;
+        let mut s = crate::render::RenderRequest::new("Sunlight", "Vivid");
+        s.recipe.rendering = crate::render::Rendering::Monochrome;
+        s.recipe.reconstruction = Some(Default::default());
+        s.recipe.sharpen_amount = Some(0.5);
+        s.recipe.saturation = 0.;
         let names = super::output_names(&s, ProcessingFamily::Merrill, None);
         for name in [
             "mono.mix",
@@ -463,7 +508,7 @@ mod tests {
             super::comparison_input(&s, ProcessingFamily::Merrill, "mono.despeckle", None),
             Some("mono.filtered")
         );
-        s.monochrome.noise = 0;
+        s.recipe.monochrome.noise = 0;
         assert!(
             !super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"mono.filtered")
         );
@@ -479,10 +524,10 @@ mod tests {
 
     #[test]
     fn monochrome_native_band_outputs_follow_the_selected_recipe() {
-        let mut settings = crate::render::Settings::new("Sunlight", "Standard");
-        settings.rendering = crate::render::Rendering::Monochrome;
-        settings.merrill_noise_method = crate::render::MerrillNoiseMethod::MultiscaleRows;
-        settings.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
+        let mut settings = crate::render::RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.rendering = crate::render::Rendering::Monochrome;
+        settings.recipe.merrill_noise_method = crate::render::MerrillNoiseMethod::MultiscaleRows;
+        settings.recipe.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
         let names = super::output_names(&settings, ProcessingFamily::Merrill, None);
         for name in [
             "shield-noise.layers",
@@ -506,12 +551,12 @@ mod tests {
             super::comparison_input(&settings, ProcessingFamily::Merrill, "mono.filtered", None),
             Some("mono.mix")
         );
-        settings.monochrome.noise = 0;
+        settings.recipe.monochrome.noise = 0;
         assert_eq!(
             super::comparison_input(&settings, ProcessingFamily::Merrill, "mono.despeckle", None),
             Some("mono.mix")
         );
-        settings.merrill_banding.enabled = false;
+        settings.recipe.merrill_banding.enabled = false;
         assert!(
             !super::output_names(&settings, ProcessingFamily::Merrill, None)
                 .contains(&"column.layers")
@@ -536,12 +581,12 @@ mod tests {
 
     #[test]
     fn comparison_inputs_follow_enabled_stages_and_branches() {
-        let mut s = crate::render::Settings::new("Sunlight", "Standard");
+        let mut s = crate::render::RenderRequest::new("Sunlight", "Standard");
         assert_eq!(
             super::comparison_input(&s, ProcessingFamily::Merrill, "banding.layers", None),
             None
         );
-        s.reconstruction = Some(Default::default());
+        s.recipe.reconstruction = Some(Default::default());
         assert_eq!(
             super::comparison_input(&s, ProcessingFamily::Merrill, "repair.layers", None),
             Some("calibration.layers")
@@ -550,11 +595,11 @@ mod tests {
             super::comparison_input(&s, ProcessingFamily::Merrill, "banding.layers", None),
             Some("despeckle.layers")
         );
-        s.repair = None;
-        s.highlight_restoration = false;
-        s.despeckle = false;
-        s.row_correction = false;
-        s.reconstruction = Some(Default::default());
+        s.recipe.repair = None;
+        s.recipe.highlight_restoration = false;
+        s.recipe.despeckle = false;
+        s.recipe.row_correction = false;
+        s.recipe.reconstruction = Some(Default::default());
         for output in ["noise.layers", "column.layers"] {
             assert_eq!(
                 super::comparison_input(&s, ProcessingFamily::Merrill, output, None),
@@ -565,17 +610,17 @@ mod tests {
             super::comparison_input(&s, ProcessingFamily::Merrill, "reconstruction.rgb", None),
             None
         );
-        s.color_dq_gain = Some(0.);
+        s.recipe.color_dq_gain = Some(0.);
         assert_eq!(
             super::comparison_input(&s, ProcessingFamily::Merrill, "reconstruction.rgb", None),
             None
         );
-        s.sharpen_amount = Some(0.75);
+        s.recipe.sharpen_amount = Some(0.75);
         assert_eq!(
             super::comparison_input(&s, ProcessingFamily::Merrill, "sharpen.rgb", None),
             Some("reconstruction.rgb")
         );
-        s.reconstruction = None;
+        s.recipe.reconstruction = None;
         assert_eq!(
             super::comparison_input(&s, ProcessingFamily::Merrill, "sharpen.rgb", None),
             Some("color.rgb")
@@ -595,7 +640,7 @@ mod tests {
                 "{output}"
             );
         }
-        s.saturation = 1.2;
+        s.recipe.saturation = 1.2;
         assert_eq!(
             super::comparison_input(&s, ProcessingFamily::Merrill, "saturation.rgb", None),
             Some("tone.rgb")
@@ -616,11 +661,11 @@ mod tests {
 
     #[test]
     fn texture_catalog_exposes_one_scalar_change_view_only_with_reconstruction() {
-        let mut s = crate::render::Settings::new("Sunlight", "Standard");
+        let mut s = crate::render::RenderRequest::new("Sunlight", "Standard");
         assert!(
             !super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"texture.change")
         );
-        s.reconstruction = Some(Default::default());
+        s.recipe.reconstruction = Some(Default::default());
         let images = super::image_outputs(&s, ProcessingFamily::Merrill, None);
         assert_eq!(
             images
@@ -637,24 +682,24 @@ mod tests {
             super::comparison_input(&s, ProcessingFamily::Merrill, "texture.change", None),
             None
         );
-        s.reconstruction.as_mut().unwrap().detail_enabled = false;
+        s.recipe.reconstruction.as_mut().unwrap().detail_enabled = false;
         assert!(
             super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"texture.change")
         );
-        s.reconstruction.as_mut().unwrap().noise_enabled = false;
+        s.recipe.reconstruction.as_mut().unwrap().noise_enabled = false;
         let outputs = super::output_names(&s, ProcessingFamily::Merrill, None);
         assert!(!outputs.contains(&"texture.change"));
         assert!(!outputs.contains(&"reconstruction.rgb"));
         assert!(!outputs.contains(&"color-dq.rgb"));
-        s.reconstruction.as_mut().unwrap().detail_enabled = true;
+        s.recipe.reconstruction.as_mut().unwrap().detail_enabled = true;
         assert!(
             !super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"texture.change")
         );
-        s.reconstruction.as_mut().unwrap().texture.fine = 0.8;
+        s.recipe.reconstruction.as_mut().unwrap().texture.fine = 0.8;
         assert!(
             super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"texture.change")
         );
-        s.rendering = crate::render::Rendering::Monochrome;
+        s.recipe.rendering = crate::render::Rendering::Monochrome;
         assert!(
             !super::output_names(&s, ProcessingFamily::Merrill, None).contains(&"texture.change")
         );
@@ -662,8 +707,8 @@ mod tests {
 
     #[test]
     fn visual_catalog_excludes_tables_and_keeps_enabled_image_stages() {
-        let mut settings = crate::render::Settings::new("Sunlight", "Standard");
-        settings.sharpen_amount = Some(0.);
+        let mut settings = crate::render::RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.sharpen_amount = Some(0.);
         assert_eq!(
             super::image_outputs(&settings, ProcessingFamily::Merrill, None)
                 .iter()
@@ -683,10 +728,10 @@ mod tests {
                 "tone.rgb"
             ]
         );
-        settings.repair = Some(crate::render::RepairThreshold::Camera);
-        settings.color_dq_gain = Some(1.);
-        settings.saturation = 1.1;
-        settings.sharpen_amount = Some(0.5);
+        settings.recipe.repair = Some(crate::render::RepairThreshold::Camera);
+        settings.recipe.color_dq_gain = Some(1.);
+        settings.recipe.saturation = 1.1;
+        settings.recipe.sharpen_amount = Some(0.5);
         let images: Vec<_> = super::image_outputs(&settings, ProcessingFamily::Merrill, None)
             .iter()
             .map(|o| o.name)
@@ -705,7 +750,7 @@ mod tests {
             super::output_names(&settings, ProcessingFamily::Merrill, None)
                 .contains(&"black.histogram")
         ); // still available to engine consumers
-        settings.reconstruction = Some(Default::default());
+        settings.recipe.reconstruction = Some(Default::default());
         let images = super::image_outputs(&settings, ProcessingFamily::Merrill, None);
         assert!(images.iter().any(|image| image.name == "banding.layers"));
         for (name, kind) in [
@@ -731,9 +776,28 @@ mod quattro_tests {
     use super::*;
 
     #[test]
+    #[ignore = "originals"]
+    fn quattro_brightness_inspection_follows_tone_bypass() {
+        let source =
+            crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let metadata = &source.metadata;
+        let mut request = RenderRequest::new("Sunlight", "Standard");
+        request.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        request.recipe.photographic.brightness = 0.5;
+        for enabled in [true, false] {
+            request.recipe.tone_enabled = enabled;
+            let images = image_outputs(&request, metadata.record.family, Some(metadata));
+            assert_eq!(
+                images.iter().any(|o| o.name == "linear.brightness"),
+                enabled
+            );
+        }
+    }
+
+    #[test]
     fn a_family_whose_stages_need_metadata_offers_only_decoded_planes_before_it_arrives() {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.dehaze.amount = 20.;
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.dehaze.amount = 20.;
         assert_eq!(
             image_outputs(&settings, ProcessingFamily::Classic, None)
                 .iter()
@@ -762,7 +826,7 @@ mod quattro_tests {
 
     #[test]
     fn early_family_catalogue_is_decoded_only_and_the_decided_family_selects_the_catalogue() {
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         let early = image_outputs(&settings, ProcessingFamily::Quattro, None);
         assert_eq!(
             early.iter().map(|o| o.name).collect::<Vec<_>>(),
@@ -813,9 +877,12 @@ mod multiscale_inspection_test {
 
     #[test]
     fn native_noise_planes_follow_bypasses_and_report_their_actual_inputs() {
-        let mut settings = Settings {
-            reconstruction: Some(Default::default()),
-            merrill_noise_method: crate::render::MerrillNoiseMethod::MultiscaleRows,
+        let mut settings = RenderRequest {
+            recipe: crate::render::Recipe {
+                reconstruction: Some(Default::default()),
+                merrill_noise_method: crate::render::MerrillNoiseMethod::MultiscaleRows,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let outputs = image_outputs(&settings, ProcessingFamily::Merrill, None);
@@ -852,8 +919,8 @@ mod multiscale_inspection_test {
             ),
             Some("multiscale.layers")
         );
-        settings.merrill_banding.enabled = true;
-        settings.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
+        settings.recipe.merrill_banding.enabled = true;
+        settings.recipe.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
         assert!(
             output_names(&settings, ProcessingFamily::Merrill, None).contains(&"row-guard.layers")
         );
@@ -890,8 +957,8 @@ mod multiscale_inspection_test {
     }
     #[test]
     fn noise_bypass_hides_inactive_speckle_and_shadow_planes() {
-        let mut settings = crate::render::Settings::default();
-        settings.neutralize_shadows.strength = 0.8;
+        let mut settings = crate::render::RenderRequest::default();
+        settings.recipe.neutralize_shadows.strength = 0.8;
         assert!(
             super::output_names(&settings, ProcessingFamily::Merrill, None)
                 .contains(&"shadow-neutralize.rgb")
@@ -900,6 +967,6 @@ mod multiscale_inspection_test {
         let names = super::output_names(&settings, ProcessingFamily::Merrill, None);
         assert!(!names.contains(&"shadow-neutralize.rgb"));
         assert!(!names.contains(&"despeckle.layers"));
-        assert!(settings.despeckle);
+        assert!(settings.recipe.despeckle);
     }
 }

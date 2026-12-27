@@ -58,15 +58,15 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
             [32, 24],
             Default::default(),
         )),
-        settings: Settings::new("Sunlight", "Standard"),
+        settings: RenderRequest::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
         regional: None,
     };
     for turns in 0..4 {
         for degrees in [0., 13., -17.] {
-            image.settings.rotation = crate::rotation::Rotation { turns, degrees };
-            image.settings.crop.bounds = [0.1, 0.1, 0.9, 0.9];
+            image.settings.recipe.rotation = crate::rotation::Rotation { turns, degrees };
+            image.settings.recipe.crop.bounds = [0.1, 0.1, 0.9, 0.9];
             let params = image.params();
             let extent = [params.output[0], params.output[1]];
             let texture = engine
@@ -175,7 +175,7 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
             [8, 6],
             Default::default(),
         )),
-        settings: Settings::new("Sunlight", "Standard"),
+        settings: RenderRequest::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
         regional: None,
@@ -195,10 +195,10 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
     for rotation in [0, 90, 180, 270] {
         image.view.rotation = rotation;
         image.view.extent = if rotation % 180 == 0 { [6, 4] } else { [4, 6] };
-        image.settings.crop = Default::default();
+        image.settings.recipe.crop = Default::default();
         let ((width, _), full) = read(&image, &format!("full-{rotation}.tiff"));
-        image.settings.crop.bounds = [0.25, 0.25, 0.75, 0.75];
-        let [l, t, r, b] = image.settings.crop.pixels(image.view.extent);
+        image.settings.recipe.crop.bounds = [0.25, 0.25, 0.75, 0.75];
+        let [l, t, r, b] = image.settings.recipe.crop.pixels(image.view.extent);
         let (extent, cropped) = read(&image, &format!("cropped-{rotation}.tiff"));
         assert_eq!(extent, (r - l, b - t));
         let expected: Vec<u16> = (t..b)
@@ -219,7 +219,10 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
         );
         image.settings.parameters.output_size = Some([12, 8]);
         assert_eq!(read(&image, &format!("resized-{rotation}.tiff")).0, (12, 8));
-        assert_eq!(image.without_crop().settings.crop, Default::default());
+        assert_eq!(
+            image.without_crop().settings.recipe.crop,
+            Default::default()
+        );
         image.settings.parameters.output_size = None;
         assert_eq!(
             engine.readback_image(&image).unwrap(),
@@ -287,7 +290,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
                 extent: [10, 1],
             },
             metadata: metadata.clone(),
-            settings: Settings::new("Sunlight", "Standard"),
+            settings: RenderRequest::new("Sunlight", "Standard"),
             dehaze_basis: None,
             owner: engine.owner.clone(),
             regional: None,
@@ -366,7 +369,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
                 .unwrap(),
             preview_before
         );
-        image.settings.rendering = Rendering::Monochrome;
+        image.settings.recipe.rendering = Rendering::Monochrome;
         image.view.crop = [0, 0, 6, 1];
         image.view.extent = [6, 1];
         for destination in TiffColorSpace::ALL {
@@ -420,7 +423,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
             [5, 5],
             Default::default(),
         )),
-        settings: Settings::new("Sunlight", "Standard"),
+        settings: RenderRequest::new("Sunlight", "Standard"),
         dehaze_basis: None,
         owner: engine.owner.clone(),
         regional: None,
@@ -486,7 +489,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
     let engine = Engine::test_executor();
     let mut session =
         NativePhoto::new(Source::open(directory.join("blue-parking-sign.x3f")).unwrap());
-    let render = |session: &mut NativePhoto, settings: &Settings| {
+    let render = |session: &mut NativePhoto, settings: &RenderRequest| {
         let artifact = engine
             .render_native_photo(
                 session,
@@ -503,28 +506,29 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
         *image
     };
     for route in 0..3 {
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.output_size = Some([64, 96]);
-        settings.sharpen_amount = None;
+        settings.recipe.sharpen_amount = None;
         if route == 1 {
-            settings.reconstruction = Some(Default::default());
+            settings.recipe.reconstruction = Some(Default::default());
         }
         if route == 2 {
-            settings.rendering = Rendering::Monochrome;
+            settings.recipe.rendering = Rendering::Monochrome;
         }
         for choice in [0, 2, 4] {
-            if let Some(controls) = &mut settings.reconstruction {
+            if let Some(controls) = &mut settings.recipe.reconstruction {
                 controls.luminance = choice;
             }
-            settings.monochrome.noise = choice;
+            settings.recipe.monochrome.noise = choice;
             let amount = settings
+                .recipe
                 .effective_sharpen_amount(&session.source.metadata)
                 .unwrap();
             assert!(amount.is_finite() && amount >= 0.);
             let automatic = render(&mut session, &settings);
             let before = engine.readback_image(&automatic).unwrap();
             let mut manual = settings.clone();
-            manual.sharpen_amount = Some(amount);
+            manual.recipe.sharpen_amount = Some(amount);
             let matched = render(&mut session, &manual);
             assert!(
                 engine.readback_image(&matched).unwrap() == before,
@@ -550,7 +554,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
                 "cached/fresh Auto differ"
             );
             drop(fresh);
-            manual.sharpen_amount = Some(0.);
+            manual.recipe.sharpen_amount = Some(0.);
             let _off = render(&mut session, &manual);
             assert!(
                 engine.readback_image(&automatic).unwrap() == before,
@@ -562,8 +566,9 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
             .unwrap();
         let before = engine.readback_image(&base).unwrap();
         let mut manual = settings.clone();
-        manual.sharpen_amount = Some(
+        manual.recipe.sharpen_amount = Some(
             settings
+                .recipe
                 .effective_sharpen_amount(&session.source.metadata)
                 .unwrap(),
         );
@@ -593,7 +598,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
         .into_iter()
         .enumerate()
     {
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
         let image = RenderedImage {
             buffer: engine
@@ -694,19 +699,20 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                 extent: camera,
             },
             metadata: metadata.clone(),
-            settings: Settings::new("Sunlight", "Standard"),
+            settings: RenderRequest::new("Sunlight", "Standard"),
             dehaze_basis: None,
             owner: engine.owner.clone(),
             regional: None,
         };
         for turns in 0..4 {
             for degrees in [-27., 0., 19.] {
-                whole.settings.rotation = crate::rotation::Rotation { turns, degrees };
-                whole.settings.crop.bounds = [0.12, 0.18, 0.88, 0.93];
+                whole.settings.recipe.rotation = crate::rotation::Rotation { turns, degrees };
+                whole.settings.recipe.crop.bounds = [0.12, 0.18, 0.88, 0.93];
                 let window = whole
                     .settings
+                    .recipe
                     .crop
-                    .pixels(whole.settings.rotation.extent(camera));
+                    .pixels(whole.settings.recipe.rotation.extent(camera));
                 let width = (window[2] - window[0] - 2).min(13) | 1;
                 let height = (window[3] - window[1] - 2).min(9) | 1;
                 let width = width.min(window[2] - window[0] - 1);
@@ -719,8 +725,9 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
                 ];
                 let region = whole
                     .settings
+                    .recipe
                     .rotation
-                    .regional(camera, whole.settings.crop, rect)
+                    .regional(camera, whole.settings.recipe.crop, rect)
                     .unwrap();
                 let [l, t, r, b] = region.camera;
                 let [pl, pt, pr, pb] = match camera_rotation {
@@ -839,10 +846,10 @@ fn every_family_renders_a_rectangle_as_a_patch() {
         ("sd14.x3f", false),
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(name)).unwrap());
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         crate::render::family_of(&source.metadata)
             .unwrap()
-            .normalize(&mut settings);
+            .normalize(&mut settings.recipe);
         let mut session = NativePhoto::new(source.clone());
         for region in [None, Some([64, 48, 320, 240])] {
             settings.parameters.preview_region = region;

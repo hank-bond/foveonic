@@ -15,7 +15,7 @@ use crate::{
     },
     interactive::Execution,
     profile::Profile,
-    render::{Engine, Settings},
+    render::{Engine, RenderRequest},
     source::Result,
 };
 
@@ -27,7 +27,7 @@ pub(super) enum Prepared {
 pub(super) fn build(
     engine: &Engine,
     source: super::super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     names: &[&str],
     mode: Option<&str>,
     profile: &mut Profile,
@@ -129,14 +129,14 @@ pub(super) fn build(
         calibrated = speckles.append(&mut graph, calibrated, preview.as_ref())?;
         finish!();
     }
-    if settings.is_monochrome() && policy.directional_banding {
+    if settings.recipe.is_monochrome() && policy.directional_banding {
         let metadata = source.metadata();
         let grid = preview.as_ref();
         let bands = profile.measure("prepare monochrome bands", || {
             let params = crate::noise::prepare(
                 metadata,
-                &settings.white_balance,
-                settings.sensor_noise_controls(),
+                &settings.recipe.white_balance,
+                settings.recipe.sensor_noise_controls(),
             )?;
             let params = match grid {
                 Some(grid) => grid.noise(params)?,
@@ -145,7 +145,7 @@ pub(super) fn build(
             crate::noise::banding_parameters(
                 metadata,
                 params,
-                settings.merrill_banding,
+                settings.recipe.merrill_banding,
                 grid.map(|grid| grid.grid),
             )
         })?;
@@ -163,7 +163,7 @@ pub(super) fn build(
         calibrated = band.id(&band.ports.image)?;
         finish!();
     }
-    if settings.is_monochrome() {
+    if settings.recipe.is_monochrome() {
         return match super::monochrome::build(
             source.metadata(),
             settings,
@@ -192,7 +192,7 @@ pub(super) fn build(
             requested => Ok(requested),
         };
     }
-    let noise_controls = settings.merrill_reconstruction();
+    let noise_controls = settings.recipe.merrill_reconstruction();
     if let Some(region) = &region {
         if patch {
             graph.retain_for_session(calibrated.index());
@@ -209,7 +209,7 @@ pub(super) fn build(
                 None => dng_base::unselected_mode(),
             };
             let mut color = profile.measure("prepare color matrix", || {
-                calibration::color(source.metadata(), &settings.white_balance, &mode)
+                calibration::color(source.metadata(), &settings.recipe.white_balance, &mode)
             })?;
             color.source[..2].copy_from_slice(&params.source[..2]);
             Ok((color, mode))
@@ -305,8 +305,8 @@ pub(super) fn build(
         graph.mark_patch_input(rgb);
     }
     finish!();
-    if settings.color_dq_selected() {
-        let gain = if let Some(gain) = settings.color_dq_gain {
+    if settings.recipe.color_dq_selected() {
+        let gain = if let Some(gain) = settings.recipe.color_dq_gain {
             gain
         } else {
             let recipe = match couplings {
@@ -314,8 +314,8 @@ pub(super) fn build(
                 None => profile.measure("prepare noise couplings", || {
                     crate::noise::couplings(
                         source.metadata(),
-                        &settings.white_balance,
-                        settings.sensor_noise_controls(),
+                        &settings.recipe.white_balance,
+                        settings.recipe.sensor_noise_controls(),
                     )
                 })?,
             };
@@ -375,7 +375,7 @@ pub(super) fn build(
     } else {
         settings.parameters.working_scale.factor()
     };
-    if let Some(prepared) = settings.neutralize_shadows.prepare(space, scale) {
+    if let Some(prepared) = settings.recipe.neutralize_shadows.prepare(space, scale) {
         linear = alias(&mut graph, linear, "shadow-neutralize.input")?;
         finish!();
         let guide = graph.connect(prepared.guide(), "", |p| Ok([p.input.bind(linear)]))?;
@@ -388,7 +388,7 @@ pub(super) fn build(
     }
     // Final sharpening uses the actual reconstructed RGB, independently of
     // denoising and texture restoration. Inspection can request it without sharpening.
-    let sharpen = settings.native_sharpening_enabled();
+    let sharpen = settings.recipe.native_sharpening_enabled();
     if sharpen || names.contains(&"detail.signal") {
         let scale = settings.parameters.working_scale.factor();
         let sharp = sharpen::SharpSignal { space, scale };

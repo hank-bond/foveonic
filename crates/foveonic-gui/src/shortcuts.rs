@@ -278,6 +278,13 @@ pub fn capture(
             .iter()
             .find(|b| b.matches(*key, *modifiers) && available.allows(b.action))
         {
+            Some(binding)
+                if focused == Some(crate::mixer::id())
+                    && modifiers.is_none()
+                    && matches!(binding.action, Action::Browser(BrowserAction::Arrow(_))) =>
+            {
+                true
+            }
             Some(binding) => {
                 invoke(&mut actions, &mut ask_clipboard, binding.action, *modifiers);
                 false

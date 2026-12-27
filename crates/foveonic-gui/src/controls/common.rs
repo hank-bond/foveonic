@@ -3,7 +3,7 @@
 use crate::{help, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
-    render::{controls::NumberInput, Rendering, RepairThreshold, Settings, UniversalSharpening},
+    render::{controls::NumberInput, Recipe, Rendering, RepairThreshold, UniversalSharpening},
     source::{Metadata, ProcessingFamily},
 };
 use std::ops::RangeInclusive;
@@ -236,6 +236,7 @@ impl LabelColumn {
     }
 }
 
+#[cfg(test)]
 pub fn adjustment<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     label: &str,
@@ -440,7 +441,7 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                 ui.spacing_mut().slider_width =
                     (ui.available_width() - value_width - ui.spacing().item_spacing.x).max(35.);
                 let (slider_response, slider_command) = ui
-                    .add_enabled_ui(crate::multi_edit_controls::numeric_ready(ui.ctx()), |ui| {
+                    .scope(|ui| {
                         // Apply to every editing slider while leaving adjacent
                         // value fields, buttons and group backgrounds unchanged.
                         ui.visuals_mut().widgets.inactive.bg_fill =
@@ -667,7 +668,7 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
 
 pub(super) fn rendering_controls(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     metadata: Option<&Metadata>,
     color_active: bool,
 ) -> bool {
@@ -681,7 +682,7 @@ pub(super) fn rendering_controls(
     .inner
 }
 
-fn rendering(ui: &mut egui::Ui, settings: &Settings) -> bool {
+fn rendering(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     crate::multi_edit_controls::choice(ui, "/rendering", settings.rendering, |ui, rendering| {
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -714,7 +715,7 @@ fn rendering(ui: &mut egui::Ui, settings: &Settings) -> bool {
 
 pub(super) fn color_mode(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     metadata: Option<&Metadata>,
     active: bool,
 ) -> bool {
@@ -733,7 +734,7 @@ pub(super) fn color_mode(
 
 pub(super) fn white_balance(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     metadata: Option<&Metadata>,
     enabled: bool,
 ) -> bool {
@@ -862,7 +863,7 @@ fn camera_choice_widget(
 
 pub(super) fn tone(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     family: &dyn foveonic::render::Family,
 ) -> bool {
     let [low, high] = slider_span(family.id(), "/exposure", EXPOSURE_SPAN);
@@ -944,7 +945,7 @@ impl LabelColumn {
 
 fn exposure_row(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     column: LabelColumn,
     range: RangeInclusive<f32>,
 ) -> bool {
@@ -980,7 +981,7 @@ fn exposure_row(
 
 pub(super) fn tone_rows(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     exposure_range: RangeInclusive<f32>,
 ) -> bool {
     let mut changed = section_switch(
@@ -1111,15 +1112,21 @@ pub(super) fn tone_rows(
     changed
 }
 
-pub(super) fn other_photos(ui: &mut egui::Ui, settings: &Settings) -> bool {
-    crate::multi_edit_controls::several(ui.ctx()) && sharpening(ui, settings)
+pub(super) fn other_photos(ui: &mut egui::Ui, settings: &Recipe) -> bool {
+    if !crate::multi_edit_controls::several(ui.ctx()) {
+        return false;
+    }
+    let mix = crate::mixer::participants(ui.ctx());
+    let mut changed = !mix.is_empty() && crate::mixer::show(ui, &mix);
+    changed |= sharpening(ui, settings);
+    changed
 }
 
-pub(super) fn sharpening(ui: &mut egui::Ui, settings: &Settings) -> bool {
+pub(super) fn sharpening(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     use crate::multi_edit_controls::Targets;
     use foveonic::render::PhotographicMethod;
 
-    let switch = Settings::SHARPENING_ENABLED;
+    let switch = Recipe::SHARPENING_ENABLED;
     let selection = Targets::current(ui.ctx());
     let total = selection.len();
     let all = selection.supporting(switch.id);
@@ -1152,7 +1159,7 @@ pub(super) fn sharpening(ui: &mut egui::Ui, settings: &Settings) -> bool {
     ui.add_enabled_ui(on, |ui| {
         let column = LabelColumn::new(ui);
         let method = UniversalSharpening::METHOD;
-        let method_of = |s: &Settings| method.read(&s.photographic.sharpening);
+        let method_of = |s: &Recipe| method.read(&s.photographic.sharpening);
         let selected = visible.first().map_or(settings, |t| &t.settings);
         if mixed {
             ui.weak(format!("Enabled · {}/{total}", visible.len()));
@@ -1180,7 +1187,7 @@ pub(super) fn sharpening(ui: &mut egui::Ui, settings: &Settings) -> bool {
                     universal_sharpening(ui, column, &photo.photographic.sharpening)
                 }
                 PhotographicMethod::Reference => {
-                    let input = Settings::SHARPEN_AMOUNT;
+                    let input = Recipe::SHARPEN_AMOUNT;
                     let mut amount = input.read(photo);
                     let [low, high] = CAMERA_SHARPENING_SPAN;
                     crate::multi_edit_controls::field(ui, input.id, |ui| {
@@ -1239,7 +1246,7 @@ fn universal_sharpening(
     changed
 }
 
-pub(super) fn pixel_corrections(ui: &mut egui::Ui, settings: &Settings) -> bool {
+pub(super) fn pixel_corrections(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     let changed = help::control(
         checkbox(
             ui,
@@ -1253,7 +1260,7 @@ pub(super) fn pixel_corrections(ui: &mut egui::Ui, settings: &Settings) -> bool 
     changed | bad_pixels(ui, settings)
 }
 
-pub(super) fn bad_pixels(ui: &mut egui::Ui, settings: &Settings) -> bool {
+pub(super) fn bad_pixels(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     let mut repair = settings.repair.is_some();
     let changed = help::control(
         crate::widgets::checkbox(ui, &mut repair, "Bad pixels"),
@@ -1270,7 +1277,78 @@ pub(super) fn bad_pixels(ui: &mut egui::Ui, settings: &Settings) -> bool {
     changed
 }
 
-pub(super) fn reconstruction(ui: &mut egui::Ui, settings: &Settings) -> bool {
+/// Color and monochrome use different controls, even in one selection.
+pub(super) fn noise_amounts(
+    ui: &mut egui::Ui,
+    settings: &Recipe,
+    column: LabelColumn,
+    short_labels: bool,
+) -> bool {
+    use crate::multi_edit_controls::Targets;
+    let selection = Targets::current(ui.ctx());
+    let mut changed = false;
+    for mono in [false, true] {
+        let amount = if mono {
+            "/monochrome/noise"
+        } else {
+            "/reconstruction/chroma"
+        };
+        let group = selection
+            .supporting(amount)
+            .matching(|s| s.is_monochrome() == mono);
+        if group.is_empty() && (!selection.is_empty() || settings.is_monochrome() != mono) {
+            continue;
+        }
+        let enabled = group.filter(|t| {
+            t.camera.as_ref().is_some_and(|c| {
+                foveonic::render::controls::noise_amounts_enabled(&t.settings, c.record().family)
+            })
+        });
+        let active = !enabled.is_empty() || selection.is_empty();
+        let visible = if active { &enabled } else { &group };
+        let photo = visible.first().map_or(settings, |t| &t.settings);
+        if visible.len() < selection.len() {
+            ui.weak(format!("{}/{}", visible.len(), selection.len()));
+        }
+        visible.show(ui, |ui| {
+            ui.add_enabled_ui(active, |ui| {
+                let mut row = |id: &str, help: &str, short: &str, fallback: u32| {
+                    crate::multi_edit_controls::field(ui, id, |ui| {
+                        let mut value = crate::multi_edit_controls::first_number(ui.ctx())
+                            .map_or(fallback, |n| n as u32);
+                        let label = if short_labels { short } else { help };
+                        changed |= column.adjustment(ui, (help, label), &mut value, 0..=4, 2);
+                    });
+                };
+                if mono {
+                    row(
+                        "/monochrome/noise",
+                        "Mono noise",
+                        "Mono noise",
+                        photo.monochrome.noise,
+                    );
+                } else {
+                    let noise = photo.reconstruction.unwrap_or_default();
+                    row(
+                        "/reconstruction/chroma",
+                        "Chroma noise",
+                        "Chroma",
+                        noise.chroma,
+                    );
+                    row(
+                        "/reconstruction/luminance",
+                        "Luma noise",
+                        "Luma",
+                        noise.luminance,
+                    );
+                }
+            })
+        });
+    }
+    changed
+}
+
+pub(super) fn reconstruction(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     let mut reconstruction = settings.reconstruction.is_some();
     let changed = section_header(
         ui,
@@ -1279,7 +1357,7 @@ pub(super) fn reconstruction(ui: &mut egui::Ui, settings: &Settings) -> bool {
         Some(&mut reconstruction),
     );
     if changed {
-        crate::multi_edit_controls::optional(ui.ctx(), "/reconstruction", reconstruction);
+        crate::multi_edit_controls::assign(ui.ctx(), "/reconstruction", reconstruction);
     }
     changed
 }

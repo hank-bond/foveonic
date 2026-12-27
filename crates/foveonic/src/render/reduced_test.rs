@@ -22,30 +22,31 @@ fn rendered(outcome: PhotoRender) -> crate::image::RenderedImage {
 }
 
 fn full_option_cases(
-    base: &Settings,
+    base: &RenderRequest,
     family: &dyn crate::render::Family,
-) -> Vec<(&'static str, Settings)> {
+) -> Vec<(&'static str, RenderRequest)> {
     let mut cases = vec![("reset", base.clone())];
     let mut s = base.clone();
-    s.photographic.base_response = super::super::BaseResponse::Natural;
-    s.photographic.tone_method = super::super::PhotographicMethod::Universal;
+    s.recipe.photographic.base_response = super::super::BaseResponse::Natural;
+    s.recipe.photographic.tone_method = super::super::PhotographicMethod::Universal;
     assert!(s.adaptive_tone_active());
     cases.push(("adaptive", s));
     let mut s = base.clone();
-    s.dehaze.amount = 0.5;
-    s.dehaze.shadow = None;
+    s.recipe.dehaze.amount = 0.5;
+    s.recipe.dehaze.shadow = None;
     s.parameters.dehaze_estimate = true;
     cases.push(("auto-haze", s));
     let mut s = base.clone();
-    s.dehaze.amount = 0.5;
-    s.dehaze.shadow = Some([0.35; 3]);
+    s.recipe.dehaze.amount = 0.5;
+    s.recipe.dehaze.shadow = Some([0.35; 3]);
     cases.push(("manual-haze", s));
     let mut s = base.clone();
-    s.photographic.color_editor.master.hue = 0.3;
-    s.photographic.color_editor.bands[0].lightness = 0.2;
+    s.recipe.photographic.color_editor.master.hue = 0.3;
+    s.recipe.photographic.color_editor.bands[0].lightness = 0.2;
     cases.push(("color-editor", s));
     let mut s = base.clone();
-    s.photographic
+    s.recipe
+        .photographic
         .color_editor
         .advanced
         .push(super::super::AdvancedColorRange {
@@ -58,51 +59,53 @@ fn full_option_cases(
         });
     cases.push(("advanced-color", s));
     let mut s = base.clone();
-    s.tonal_ranges.shadows = 0.3;
-    s.tonal_ranges.highlights = -0.4;
-    s.photographic.local_contrast = 0.2;
-    s.photographic.sharpening.method = super::super::PhotographicMethod::Universal;
-    s.photographic.sharpening.amount = 0.6;
+    s.recipe.tonal_ranges.shadows = 0.3;
+    s.recipe.tonal_ranges.highlights = -0.4;
+    s.recipe.photographic.local_contrast = 0.2;
+    s.recipe.photographic.sharpening.method = super::super::PhotographicMethod::Universal;
+    s.recipe.photographic.sharpening.amount = 0.6;
     cases.push(("spatial-finishing", s));
     let mut s = base.clone();
-    s.reconstruction.get_or_insert_with(Default::default);
-    s.merrill_banding.enabled = true;
-    s.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
+    s.recipe.reconstruction.get_or_insert_with(Default::default);
+    s.recipe.merrill_banding.enabled = true;
+    s.recipe.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
     assert!(s.directional_banding_selected());
     cases.push(("directional", s));
     let mut s = base.clone();
-    s.reconstruction.get_or_insert_with(Default::default);
-    s.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRowsAndColumns;
+    s.recipe.reconstruction.get_or_insert_with(Default::default);
+    s.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRowsAndColumns;
     assert!(s.multiscale_noise_selected());
     cases.push(("multiscale", s.clone()));
-    s.rendering = super::super::Rendering::Monochrome;
+    s.recipe.rendering = super::super::Rendering::Monochrome;
     cases.push(("mono-multiscale", s));
     let mut s = base.clone();
-    s.reconstruction.get_or_insert_with(Default::default);
-    s.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
+    s.recipe.reconstruction.get_or_insert_with(Default::default);
+    s.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
     cases.push(("multiscale-rows", s));
     let mut s = base.clone();
-    s.rendering = super::super::Rendering::Monochrome;
-    s.monochrome.texture.fine = 0.5;
+    s.recipe.rendering = super::super::Rendering::Monochrome;
+    s.recipe.monochrome.texture.fine = 0.5;
     cases.push(("monochrome", s));
     let mut s = cases[1].1.clone();
-    s.dehaze = cases[2].1.dehaze;
+    s.recipe.dehaze = cases[2].1.recipe.dehaze;
     s.parameters.dehaze_estimate = true;
-    s.photographic.color_editor = cases[4].1.photographic.color_editor;
-    s.photographic.color_editor.advanced = cases[5].1.photographic.color_editor.advanced;
-    s.tonal_ranges = cases[6].1.tonal_ranges;
-    s.photographic.local_contrast = 0.2;
-    s.photographic.sharpening = cases[6].1.photographic.sharpening;
+    s.recipe.photographic.color_editor = cases[4].1.recipe.photographic.color_editor;
+    s.recipe.photographic.color_editor.advanced =
+        cases[5].1.recipe.photographic.color_editor.advanced;
+    s.recipe.tonal_ranges = cases[6].1.recipe.tonal_ranges;
+    s.recipe.photographic.local_contrast = 0.2;
+    s.recipe.photographic.sharpening = cases[6].1.recipe.photographic.sharpening;
     cases.push(("combined", s.clone()));
-    s.rendering = super::super::Rendering::Monochrome;
-    s.monochrome.texture.fine = 0.5;
+    s.recipe.rendering = super::super::Rendering::Monochrome;
+    s.recipe.monochrome.texture.fine = 0.5;
     cases.push(("mono-combined", s));
     let mut strong = cases[1].1.clone();
-    strong.photographic.base_response = super::super::BaseResponse::Strong;
+    strong.recipe.photographic.base_response = super::super::BaseResponse::Strong;
     assert!(strong.adaptive_tone_active());
     cases.push(("adaptive-strong", strong));
     let mut reconstruction = base.clone();
     reconstruction
+        .recipe
         .reconstruction
         .get_or_insert_with(Default::default);
     cases.push(("reconstruction", reconstruction));
@@ -112,11 +115,13 @@ fn full_option_cases(
         .unwrap()
         .1
         .clone();
-    all.photographic.base_response = super::super::BaseResponse::Strong;
-    all.reconstruction.get_or_insert_with(Default::default);
-    all.merrill_banding.enabled = true;
-    all.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
-    all.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
+    all.recipe.photographic.base_response = super::super::BaseResponse::Strong;
+    all.recipe
+        .reconstruction
+        .get_or_insert_with(Default::default);
+    all.recipe.merrill_banding.enabled = true;
+    all.recipe.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
+    all.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
     assert!(
         all.adaptive_tone_active()
             && all.directional_banding_selected()
@@ -124,18 +129,20 @@ fn full_option_cases(
     );
     cases.push(("full-combined", all));
     let mut compact = base.clone();
-    compact.merrill_speckles = super::super::MerrillSpeckleControls {
+    compact.recipe.merrill_speckles = super::super::MerrillSpeckleControls {
         method: super::super::MerrillSpeckleMethod::Compact,
         threshold: 0.2,
         size: 7,
     };
     cases.push(("compact-speckles", compact));
     let mut mono_directional = base.clone();
-    mono_directional.rendering = super::super::Rendering::Monochrome;
+    mono_directional.recipe.rendering = super::super::Rendering::Monochrome;
     mono_directional
+        .recipe
         .reconstruction
         .get_or_insert_with(Default::default);
-    mono_directional.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
+    mono_directional.recipe.merrill_banding.method =
+        super::super::MerrillBandingMethod::Directional;
     cases.push(("mono-directional", mono_directional));
     for (name, approach) in [
         (
@@ -148,14 +155,15 @@ fn full_option_cases(
         ),
     ] {
         let mut s = base.clone();
-        s.highlight_mode = super::super::HighlightMode::ColorField;
-        s.color_field.approach = approach;
+        s.recipe.highlight_mode = super::super::HighlightMode::ColorField;
+        s.recipe.color_field.approach = approach;
         cases.push((name, s.clone()));
         let mut multiscale = s.clone();
         multiscale
+            .recipe
             .reconstruction
             .get_or_insert_with(Default::default);
-        multiscale.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
+        multiscale.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
         cases.push((
             match approach {
                 super::super::ColorFieldApproach::LocalGradient => "multiscale-highlight-local",
@@ -163,8 +171,8 @@ fn full_option_cases(
             },
             multiscale.clone(),
         ));
-        multiscale.merrill_banding.enabled = true;
-        multiscale.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
+        multiscale.recipe.merrill_banding.enabled = true;
+        multiscale.recipe.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
         cases.push((
             match approach {
                 super::super::ColorFieldApproach::LocalGradient => "directional-highlight-local",
@@ -172,7 +180,7 @@ fn full_option_cases(
             },
             multiscale,
         ));
-        s.merrill_speckles.method = super::super::MerrillSpeckleMethod::Compact;
+        s.recipe.merrill_speckles.method = super::super::MerrillSpeckleMethod::Compact;
         cases.push((
             match approach {
                 super::super::ColorFieldApproach::LocalGradient => "highlight-local-compact",
@@ -183,7 +191,7 @@ fn full_option_cases(
     }
     let mut applicable = Vec::new();
     for (name, mut settings) in cases {
-        family.normalize(&mut settings);
+        family.normalize(&mut settings.recipe);
         if !applicable.iter().any(|(_, previous)| *previous == settings) {
             applicable.push((name, settings));
         }
@@ -199,9 +207,10 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut base = family
         .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
-        .unwrap();
-    base.white_balance = family.default_white_balance(&original.metadata).unwrap();
-    base.color_mode = family.default_color_mode(&original.metadata);
+        .unwrap()
+        .into_request();
+    base.recipe.white_balance = family.default_white_balance(&original.metadata).unwrap();
+    base.recipe.color_mode = family.default_color_mode(&original.metadata);
     drop(original);
     let engine = Engine::test_executor();
     let scales = std::env::var("SMALL_PREVIEW_SCALES").unwrap_or_else(|_| "2,4,8,16,64".into());
@@ -231,15 +240,15 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
             assert!(engine.cached_preparation_bytes() < FIXTURE_PREPARATION_BYTES);
             for edit in 0..5 {
                 if edit == 1 {
-                    settings.exposure += 0.35;
+                    settings.recipe.exposure += 0.35;
                 }
                 if edit == 2 {
-                    settings.white_balance_bias.warmth = 0.2;
+                    settings.recipe.white_balance_bias.warmth = 0.2;
                 }
                 if edit == 3
                     && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
-                    if let Some(controls) = &mut settings.reconstruction {
+                    if let Some(controls) = &mut settings.recipe.reconstruction {
                         controls.chroma = 4;
                         controls.luminance = 4;
                         controls.texture.fine = 0.5;
@@ -248,10 +257,10 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                 if edit == 4
                     && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
-                    if settings.highlight_mode == super::super::HighlightMode::Classic {
-                        settings.highlight_threshold_ev = Some(-1.);
+                    if settings.recipe.highlight_mode == super::super::HighlightMode::Classic {
+                        settings.recipe.highlight_threshold_ev = Some(-1.);
                     } else {
-                        settings.color_field.selectivity = 0.8;
+                        settings.recipe.color_field.selectivity = 0.8;
                     }
                 }
                 let mut artifacts = match engine
@@ -303,11 +312,12 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
             }
             if session.metadata().record.family == crate::source::ProcessingFamily::Merrill {
                 if settings.directional_banding_selected()
-                    && settings.merrill_noise_method
+                    && settings.recipe.merrill_noise_method
                         == super::super::MerrillNoiseMethod::MultiscaleRows
                 {
                     let mut changed = settings.clone();
-                    changed.merrill_noise_method = super::super::MerrillNoiseMethod::Reference;
+                    changed.recipe.merrill_noise_method =
+                        super::super::MerrillNoiseMethod::Reference;
                     assert!(
                         matches!(
                             engine
@@ -328,7 +338,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                 // Noise-method changes can now affect only resized filtering
                 // when Directional already supplies the same shield inputs.
                 // White balance still changes native calibration and shielding.
-                changed.white_balance = if settings.white_balance == "Incandescent" {
+                changed.recipe.white_balance = if settings.recipe.white_balance == "Incandescent" {
                     "Sunlight"
                 } else {
                     "Incandescent"
@@ -394,7 +404,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
     let path = crate::test_originals().join("blue-parking-sign.x3f");
     let source = Arc::new(Source::open(&path).unwrap());
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(8).unwrap();
     let ReducedPreparation::Prepared(session) = engine
         .prepare_reduced_photo(source.clone(), &settings, || false, &mut Profile::default())
@@ -503,7 +513,7 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
         Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let weak = Arc::downgrade(&source);
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(2).unwrap();
     let ReducedPreparation::Prepared(session) = engine
         .prepare_reduced_photo(source, &settings, || false, &mut Profile::default())
@@ -538,7 +548,7 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
         resolution: Resolution::Reduced,
     };
     for exposure in [0., 0.2, 0.4] {
-        settings.exposure = exposure;
+        settings.recipe.exposure = exposure;
         let image = rendered(
             working
                 .render_reduced(
@@ -585,11 +595,13 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
-        .unwrap();
-    settings.white_balance = family.default_white_balance(&original.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&original.metadata);
+        .unwrap()
+        .into_request();
+    settings.recipe.white_balance = family.default_white_balance(&original.metadata).unwrap();
+    settings.recipe.color_mode = family.default_color_mode(&original.metadata);
     settings.parameters.working_scale = Scale::new(8).unwrap();
     settings
+        .recipe
         .reconstruction
         .get_or_insert_with(Default::default)
         .banding = 4;
@@ -629,7 +641,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
     assert_eq!(session.cached_bytes(), old_bytes);
     assert!(Arc::ptr_eq(session.metadata(), &old_metadata));
     drop(unrelated);
-    settings.photographic.color_editor.master.hue = 0.3;
+    settings.recipe.photographic.color_editor.master.hue = 0.3;
     let changed = engine
         .render_reduced_photo(
             &mut session,
@@ -702,11 +714,12 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let family = super::super::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, super::super::Rendering::Color)
-        .unwrap();
-    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata);
+        .unwrap()
+        .into_request();
+    settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.recipe.color_mode = family.default_color_mode(&source.metadata);
     settings.parameters.working_scale = Scale::new(8).unwrap();
-    settings.photographic.color_editor.master.lightness = 0.2;
+    settings.recipe.photographic.color_editor.master.lightness = 0.2;
     let mut region = settings.clone();
     region.parameters.preview_region = Some([100, 100, 300, 300]);
     let engine = Engine::test_executor();
@@ -811,7 +824,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         engine.readback_image(&expected).unwrap()
     );
     let mut cropped_native = native_settings;
-    cropped_native.crop.bounds = [0.1, 0.1, 0.9, 0.9];
+    cropped_native.recipe.crop.bounds = [0.1, 0.1, 0.9, 0.9];
     let mut mixed_region = cropped_native.clone();
     mixed_region.parameters.preview_region = Some([100, 100, 300, 300]);
     let mixed = engine
@@ -873,8 +886,9 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
-        .unwrap();
-    settings.color_mode = family.default_color_mode(&original.metadata);
+        .unwrap()
+        .into_request();
+    settings.recipe.color_mode = family.default_color_mode(&original.metadata);
     let choices = original.metadata.record.offers.white_balances.clone();
     assert!(!choices.is_empty());
     drop(original);
@@ -883,7 +897,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
     for divisor in scales.split(',').map(|s| s.parse::<u32>().unwrap()) {
         settings.parameters.working_scale = Scale::new(divisor).unwrap();
         for white_balance in &choices {
-            settings.white_balance = white_balance.clone();
+            settings.recipe.white_balance = white_balance.clone();
             let source = Arc::new(Source::open(&path).unwrap());
             let weak = Arc::downgrade(&source);
             let ReducedPreparation::Prepared(mut session) = engine
@@ -938,12 +952,17 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
 fn reduced_as_shot_renders_the_recorded_presets() {
     let path = crate::test_originals().join("blue-parking-sign.x3f");
     let metadata = Source::open(&path).unwrap().metadata.clone();
-    let mut as_shot = crate::render::camera_settings(&metadata.record, None).unwrap();
+    let mut as_shot = crate::render::camera_settings(&metadata.record, None)
+        .unwrap()
+        .into_request();
     as_shot.parameters.working_scale = Scale::new(4).unwrap();
-    let named = as_shot.with_camera_choices(&metadata).into_owned();
+    let named = crate::render::RenderRequest {
+        recipe: as_shot.recipe.with_camera_choices(&metadata).into_owned(),
+        parameters: as_shot.parameters.clone(),
+    };
     assert_ne!(as_shot, named, "fixture must record its choices");
     let engine = Engine::test_executor();
-    let render = |settings: &Settings| {
+    let render = |settings: &RenderRequest| {
         let source = Arc::new(Source::open(&path).unwrap());
         let ReducedPreparation::Prepared(mut session) = engine
             .prepare_reduced_photo(source, settings, || false, &mut Profile::default())

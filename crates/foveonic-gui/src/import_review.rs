@@ -202,16 +202,22 @@ impl Review {
     pub fn smoke_batch_progress(&self) -> batch::Progress {
         self.worker.progress()
     }
-    pub fn ready(&self, browser: &Browser) -> bool {
-        self.process_blocker(browser).is_none()
+    pub fn ready(&self, browser: &Browser, sidecars: &sidecars::Session) -> bool {
+        self.process_blocker(browser, sidecars).is_none()
     }
-    pub fn process_blocker(&self, browser: &Browser) -> Option<&'static str> {
+    pub fn process_blocker(
+        &self,
+        browser: &Browser,
+        sidecars: &sidecars::Session,
+    ) -> Option<&'static str> {
         if self.worker.summary().running {
             Some("Wait for the current processing batch to finish.")
         } else if self.scan_destination.is_none() {
             Some("Choose a destination folder first.")
         } else if self.scanning {
             Some("Preparing photo settings and checking import history…")
+        } else if sidecars.applying() && self.has_pending_edits(browser, sidecars) {
+            Some("Applying edits to photos in this batch…")
         } else if browser.import_mode {
             (!has_import_work(browser)).then_some(
                 "Pick photos for import using their checkboxes or Space. Highlighting a photo only selects it for viewing.",
@@ -220,6 +226,18 @@ impl Review {
             self.browse_selection
                 .is_empty()
                 .then_some("Select a photo to process.")
+        }
+    }
+    fn has_pending_edits(&self, browser: &Browser, sidecars: &sidecars::Session) -> bool {
+        if browser.import_mode {
+            browser
+                .marks
+                .iter()
+                .any(|(path, &mark)| mark == Mark::Pick && sidecars.applying_to(path))
+        } else {
+            self.browse_selection
+                .iter()
+                .any(|path| sidecars.applying_to(path))
         }
     }
     /// Directory probes share the background worker. Drawing never touches a removable drive.
@@ -283,7 +301,7 @@ impl Review {
         sidecars: &sidecars::Session,
         settings: &processing::Settings,
     ) {
-        if !self.ready(browser) {
+        if !self.ready(browser, sidecars) {
             return;
         }
         let Some(destination) = self.scan_destination.clone() else {
@@ -318,11 +336,7 @@ impl Review {
                     Ok(settings) => photos.push(batch::Photo {
                         path: path.clone(),
                         identity: source.identity.clone(),
-                        settings: {
-                            let mut frozen = settings.clone();
-                            frozen.parameters.adaptive_tone_tuning = limits;
-                            frozen
-                        },
+                        recipe: settings.clone(),
                         rating: browser.changed_rating(path).unwrap_or(source.rating),
                     }),
                     Err(error) => self.errors.push(format!("{}: {error}", path.display())),
@@ -361,10 +375,14 @@ impl Review {
                 } else {
                     vec![settings.format]
                 },
-                options: foveonic::export::OutputOptions {
+                parameters: foveonic::render::RenderParameters {
+                    adaptive_tone_tuning: limits,
                     tiff_color_space: settings.tiff_color_space,
+                    processing_sections: settings.sections(),
+                    ..Default::default()
+                },
+                options: foveonic::export::OutputOptions {
                     encoding: settings.encoding,
-                    sections: settings.sections(),
                     conflict: settings.conflict,
                 },
             },

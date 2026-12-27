@@ -3,7 +3,7 @@
 use super::*;
 use crate::editor::Rendition;
 use crate::rendering::request::RequestId;
-use foveonic::render::{ProcessingQuality, Settings};
+use foveonic::render::{ProcessingQuality, RenderRequest};
 
 const VISIBLE: [u32; 4] = [100, 100, 500, 400];
 const REGION: [u32; 4] = [80, 80, 520, 420];
@@ -18,8 +18,8 @@ struct Image {
     region: Option<[u32; 4]>,
 }
 impl Rendered for Image {
-    fn matches(&self, request: &RenderRequest) -> bool {
-        self.exposure == request.settings.exposure
+    fn matches(&self, request: &PreviewRequest) -> bool {
+        self.exposure == request.settings.recipe.exposure
     }
     fn same_edits(&self, other: &Self) -> bool {
         self.exposure == other.exposure
@@ -61,10 +61,11 @@ fn full(exposure: f32, revision: u64) -> Option<Image> {
         region: None,
     })
 }
-fn request(exposure: f32) -> RenderRequest {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.exposure = exposure;
-    RenderRequest {
+fn request(exposure: f32) -> PreviewRequest {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.parameters.processing_quality = ProcessingQuality::Speed;
+    settings.recipe.exposure = exposure;
+    PreviewRequest {
         detail: false,
         framing_preview: false,
         calibration: None,
@@ -73,7 +74,6 @@ fn request(exposure: f32) -> RenderRequest {
         path: "photo.x3f".into(),
         settings,
         preview_scale: quarter(),
-        processing_quality: ProcessingQuality::Speed,
         output: "final".into(),
         comparison: false,
     }
@@ -85,7 +85,7 @@ const ZOOMED: ViewMode = ViewMode::Zoomed(Regions {
 
 fn plan_for(
     view: &ViewMode,
-    request: &RenderRequest,
+    request: &PreviewRequest,
     whole: Option<Image>,
     patch: Option<Image>,
 ) -> Plan {
@@ -96,7 +96,7 @@ fn plan_for(
     plan(view, request, &images, true)
 }
 
-fn needed(image: &Option<Use>) -> Option<&RenderRequest> {
+fn needed(image: &Option<Use>) -> Option<&PreviewRequest> {
     image
         .as_ref()
         .filter(|image| !image.ready)

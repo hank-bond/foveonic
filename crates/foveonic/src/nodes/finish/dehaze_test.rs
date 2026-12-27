@@ -71,43 +71,43 @@ fn protected_samples(input: &[f32], candidates: &[f32], white: f32) -> Vec<f32> 
 
 #[test]
 fn dehaze_settings_validate_and_roundtrip() {
-    use crate::{render::Settings, source::ProcessingFamily};
-    let mut settings = Settings::default();
-    assert_eq!(settings.dehaze, Controls::default());
+    use crate::{render::RenderRequest, source::ProcessingFamily};
+    let mut settings = RenderRequest::default();
+    assert_eq!(settings.recipe.dehaze, Controls::default());
     assert!(!settings.dehaze_auto());
     assert!(!settings.dehaze_active());
-    assert_eq!(settings.dehaze.shadow, Some([0.5; 3]));
-    settings.dehaze = Controls {
+    assert_eq!(settings.recipe.dehaze.shadow, Some([0.5; 3]));
+    settings.recipe.dehaze = Controls {
         amount: 45.,
         shadow: Some([0.08, 0.1, 0.12]),
     };
-    let saved = serde_json::to_string(&settings).unwrap();
-    let restored: Settings = serde_json::from_str(&saved).unwrap();
-    assert_eq!(settings, restored);
+    let saved = serde_json::to_string(&settings.recipe).unwrap();
+    let restored: crate::render::Recipe = serde_json::from_str(&saved).unwrap();
+    assert_eq!(settings.recipe, restored);
     let mut target = settings.clone();
     let mut next = settings.clone();
-    next.dehaze.amount = 50.;
+    next.recipe.dehaze.amount = 50.;
     assert_eq!(settings.changed_parameters(&next), vec!["dehaze-amount"]);
     next = settings.clone();
-    next.dehaze.shadow = None;
+    next.recipe.dehaze.shadow = None;
     assert_eq!(settings.changed_parameters(&next), vec!["dehaze-shadow"]);
     target.parameters.processing_sections.corrections = false;
     assert!(!target.dehaze_active());
     assert_eq!(
         target
             .processing_settings(ProcessingFamily::Merrill)
+            .recipe
             .dehaze
             .amount,
         0.
     );
-    assert_eq!(target.dehaze, settings.dehaze);
-    assert_eq!(settings.dng_settings().dehaze, Controls::default());
+    assert_eq!(target.recipe.dehaze, settings.recipe.dehaze);
+    assert_eq!(settings.dng_settings().recipe.dehaze, Controls::default());
     settings.parameters.dehaze_estimate = true;
-    assert!(!settings.photographic_recipe().parameters.dehaze_estimate);
     assert!(!settings.dng_settings().parameters.dehaze_estimate);
-    let restored: Settings =
-        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
-    assert!(!restored.parameters.dehaze_estimate);
+    let restored: crate::render::Recipe =
+        serde_json::from_str(&serde_json::to_string(&settings.recipe).unwrap()).unwrap();
+    assert_eq!(restored, settings.recipe);
     for bad in [f32::NAN, f32::INFINITY, -101., 101.] {
         assert!(Controls {
             amount: bad,

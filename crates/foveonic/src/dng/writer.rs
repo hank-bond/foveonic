@@ -2,7 +2,7 @@
 
 use super::appearance::{Prepared, ProfileData, DIMS};
 use crate::{
-    render::Settings,
+    render::RenderRequest,
     source::{Metadata, Result},
 };
 use std::io::{Seek, Write};
@@ -117,7 +117,7 @@ pub(super) fn write<W: Write + Seek>(
     prepared: &Prepared,
     presentation: &ProfileData,
     metadata: &Metadata,
-    history_context: (&Settings, f32),
+    history_context: (&RenderRequest, f32),
 ) -> Result<()> {
     let (settings, scale) = history_context;
     let [width, height] = size;
@@ -136,7 +136,7 @@ pub(super) fn write<W: Write + Seek>(
         .properties
         .get("CAMMODEL")
         .ok_or("missing DNG camera model")?;
-    if settings.is_monochrome() {
+    if settings.recipe.is_monochrome() {
         tag(&mut directory, 270, "Linear monochrome. Channel mixing and technical reconstruction are baked into equal neutral RGB samples. Exposure and tone remain presentation metadata. Retain the original X3F and sidecar to change the mix or restore color.")?;
     }
     tag(&mut directory, 305, "Foveonic GPU")?;
@@ -182,11 +182,11 @@ pub(super) fn write<W: Write + Seek>(
         signed_rationals(&prepared.forward.0)?.as_slice(),
     )?;
     let name = if prepared.baked_color_mode {
-        format!("Foveonic Monochrome {}", settings.color_mode)
-    } else if settings.is_monochrome() {
+        format!("Foveonic Monochrome {}", settings.recipe.color_mode)
+    } else if settings.recipe.is_monochrome() {
         "Foveonic Monochrome".to_string()
     } else {
-        format!("Foveonic {}", settings.color_mode)
+        format!("Foveonic {}", settings.recipe.color_mode)
     };
     tag(&mut directory, 50936, name.as_str())?; // ProfileName.
     tag(&mut directory, 50934, name.as_str())?; // AsShotProfileName.
@@ -211,7 +211,7 @@ pub(super) fn write<W: Write + Seek>(
             ],
             &["exposure", "tone"],
         )
-    } else if settings.is_monochrome() {
+    } else if settings.recipe.is_monochrome() {
         (
             &[
                 "calibration",
@@ -245,29 +245,29 @@ pub(super) fn write<W: Write + Seek>(
     let mut baked_controls = baked_controls.to_vec();
     let effective = settings.processing_settings(metadata.record.family);
     let active = effective.active_tone_settings();
-    if !active.is_monochrome() && !active.neutralize_shadows.is_neutral() {
+    if !active.recipe.is_monochrome() && !active.recipe.neutralize_shadows.is_neutral() {
         baked_controls.push("neutralize_shadows");
     }
-    if active.color_editor_active() {
+    if active.recipe.color_editor_active() {
         baked_controls.push("color_editor");
     }
-    if !active.tonal_ranges.is_neutral() {
+    if !active.recipe.tonal_ranges.is_neutral() {
         baked_controls.push("hdr");
     }
-    if active.universal_saturation_active() {
+    if active.recipe.universal_saturation_active() {
         baked_controls.push("perceptual_grading");
     }
-    if active.photographic.brightness != 0. {
+    if active.recipe.photographic.brightness != 0. {
         baked_controls.push("brightness");
     }
-    if active.photographic.local_contrast != 0. {
+    if active.recipe.photographic.local_contrast != 0. {
         baked_controls.push("local_contrast");
     }
-    if active.sharpening_enabled && active.photographic.sharpening.is_active() {
+    if active.recipe.sharpening_enabled && active.recipe.photographic.sharpening.is_active() {
         baked_controls.push("universal_sharpening");
     }
     let mut history = serde_json::json!({
-        "format": "foveonic-dng-history", "version": 1, "settings": settings,
+        "format": "foveonic-dng-history", "version": 1, "settings": settings.recipe,
         "processing_sections": settings.parameters.processing_sections,
         "baked_controls": baked_controls,
         "metadata_controls": metadata_controls,
@@ -397,7 +397,7 @@ mod tests {
             &prepared,
             &profile,
             &metadata,
-            (&Settings::new("Sunlight", "Standard"), 1.),
+            (&RenderRequest::new("Sunlight", "Standard"), 1.),
         )
         .unwrap();
         let bytes = output.into_inner();
@@ -555,7 +555,7 @@ mod tests {
         let source =
             crate::source::Source::open(crate::test_originals().join("blue-parking-sign.x3f"))
                 .unwrap();
-        let settings = Settings::new("Sunlight", "Vivid");
+        let settings = RenderRequest::new("Sunlight", "Vivid");
         let prepared = Prepared::new(&source.metadata, &settings).unwrap();
         let profile = prepared.finish(2.).unwrap();
         assert_eq!(&profile.curve[..2], &[0., 0.]);
@@ -614,7 +614,7 @@ mod tests {
         let history: serde_json::Value = serde_json::from_slice(&private[9..]).unwrap();
         assert_eq!(
             history["settings"],
-            serde_json::to_value(&settings).unwrap()
+            serde_json::to_value(&settings.recipe).unwrap()
         );
         assert_eq!(history["levels"]["common_scale"], 2.);
         if let Some(path) = std::env::var_os("FOVEONIC_DNG_STAGE1") {

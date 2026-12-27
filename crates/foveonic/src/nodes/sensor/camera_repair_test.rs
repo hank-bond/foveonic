@@ -558,7 +558,7 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
 fn flower_dark_defect_is_restored_by_complete_camera_repair() {
     use crate::{
         inspection::Content,
-        render::{Engine, Settings},
+        render::{Engine, RenderRequest},
         source::Source,
     };
     let path = crate::test_originals().join("sunlit-red-flower.x3f");
@@ -570,7 +570,7 @@ fn flower_dark_defect_is_restored_by_complete_camera_repair() {
         gpu.executor().adapter_name.clone(),
     )
     .unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let artifacts = engine
         .render_artifacts(
             &source,

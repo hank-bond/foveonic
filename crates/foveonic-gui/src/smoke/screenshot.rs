@@ -11,7 +11,7 @@ pub struct ScreenshotRecipe {
     pub tools_width: f32,
     pub(super) zoom: f32,
     pub(super) pan: [f32; 2],
-    pub(super) settings: foveonic::render::Settings,
+    pub(super) settings: foveonic::render::Recipe,
 }
 
 pub fn screenshot_active() -> bool {

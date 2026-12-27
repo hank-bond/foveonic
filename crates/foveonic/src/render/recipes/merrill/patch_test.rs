@@ -7,20 +7,20 @@ use crate::{
     image::Shown,
     inspection::Content,
     profile::Profile,
-    render::{BaseResponse, Engine, NativePhoto, PhotographicMethod, Rendering, Settings},
+    render::{BaseResponse, Engine, NativePhoto, PhotographicMethod, RenderRequest, Rendering},
     source::Source,
 };
 use std::sync::Arc;
 
 /// Every edit whose operations read a neighbourhood after the patch's cut,
 /// one at a time so a failure names its operation.
-fn edits() -> Vec<(&'static str, Settings)> {
+fn edits() -> Vec<(&'static str, RenderRequest)> {
     let plain = || {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.sharpen_amount = Some(0.75);
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.sharpen_amount = Some(0.75);
         settings
     };
-    let edit = |name, change: fn(&mut Settings)| {
+    let edit = |name, change: fn(&mut RenderRequest)| {
         let mut settings = plain();
         change(&mut settings);
         (name, settings)
@@ -28,54 +28,56 @@ fn edits() -> Vec<(&'static str, Settings)> {
     vec![
         ("plain", plain()),
         edit("noise", |s| {
-            s.reconstruction = Some(crate::noise::Controls {
+            s.recipe.reconstruction = Some(crate::noise::Controls {
                 chroma: 4,
                 luminance: 4,
                 ..Default::default()
             })
         }),
         edit("local contrast", |s| {
-            s.tone_enabled = true;
-            s.photographic.tone_method = PhotographicMethod::Universal;
-            s.photographic.local_contrast = 0.4;
+            s.recipe.tone_enabled = true;
+            s.recipe.photographic.tone_method = PhotographicMethod::Universal;
+            s.recipe.photographic.local_contrast = 0.4;
         }),
         edit("universal sharpening", |s| {
-            s.sharpening_enabled = true;
-            s.photographic.sharpening.method = PhotographicMethod::Universal;
-            s.photographic.sharpening.amount = 1.;
-            s.photographic.sharpening.radius = 2.;
+            s.recipe.sharpening_enabled = true;
+            s.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
+            s.recipe.photographic.sharpening.amount = 1.;
+            s.recipe.photographic.sharpening.radius = 2.;
         }),
         edit("colour editor", |s| {
-            s.color_editor_enabled = true;
-            s.photographic.color_editor.bands[0].lightness = 0.5;
-            s.photographic.color_editor.bands[3].saturation = 0.4;
+            s.recipe.color_editor_enabled = true;
+            s.recipe.photographic.color_editor.bands[0].lightness = 0.5;
+            s.recipe.photographic.color_editor.bands[3].saturation = 0.4;
         }),
-        edit("shadows", |s| s.neutralize_shadows.strength = 0.8),
+        edit("shadows", |s| s.recipe.neutralize_shadows.strength = 0.8),
         edit("adaptive tone", |s| {
-            s.tone_enabled = true;
-            s.photographic.tone_method = PhotographicMethod::Universal;
-            s.photographic.base_response = BaseResponse::Natural;
+            s.recipe.tone_enabled = true;
+            s.recipe.photographic.tone_method = PhotographicMethod::Universal;
+            s.recipe.photographic.base_response = BaseResponse::Natural;
         }),
         edit("tonal ranges", |s| {
-            s.tone_enabled = true;
-            s.photographic.tone_method = PhotographicMethod::Universal;
-            s.tonal_ranges.whites = -1.;
-            s.tonal_ranges.shadows = 0.4;
+            s.recipe.tone_enabled = true;
+            s.recipe.photographic.tone_method = PhotographicMethod::Universal;
+            s.recipe.tonal_ranges.whites = -1.;
+            s.recipe.tonal_ranges.shadows = 0.4;
         }),
-        edit("dehaze", |s| s.dehaze.amount = 35.),
+        edit("dehaze", |s| s.recipe.dehaze.amount = 35.),
         edit("monochrome", |s| {
-            s.rendering = Rendering::Monochrome;
-            s.monochrome.noise = 2;
-            s.monochrome.texture.fine = 1.5;
-            s.monochrome.texture.coarse = 0.5;
-            s.monochrome.texture.fine_size = 2.;
-            s.monochrome.texture.coarse_size = 2.;
+            s.recipe.rendering = Rendering::Monochrome;
+            s.recipe.monochrome.noise = 2;
+            s.recipe.monochrome.texture.fine = 1.5;
+            s.recipe.monochrome.texture.coarse = 0.5;
+            s.recipe.monochrome.texture.fine_size = 2.;
+            s.recipe.monochrome.texture.coarse_size = 2.;
         }),
-        edit("authored crop", |s| s.crop.bounds = [0.1, 0.15, 0.85, 0.9]),
+        edit("authored crop", |s| {
+            s.recipe.crop.bounds = [0.1, 0.15, 0.85, 0.9]
+        }),
     ]
 }
 
-fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, Settings)]) {
+fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, RenderRequest)]) {
     let root = crate::test_originals();
     let engine = Engine::test_executor();
     for &rotation in rotations {
@@ -90,7 +92,7 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
             let mut settings = settings.clone();
             crate::render::family_of(&source.metadata)
                 .unwrap()
-                .normalize(&mut settings);
+                .normalize(&mut settings.recipe);
             assert!(
                 settings.regional_preview_available(&source.metadata),
                 "{edit}"

@@ -2,7 +2,7 @@
 
 use crate::{automation, preferences::EditingSection, App};
 use eframe::egui;
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Copy)]
@@ -120,7 +120,7 @@ impl ChoiceJourney {
         app: &mut App,
         smoke: &mut super::Smoke,
         paths: &[PathBuf],
-        expected: &mut BTreeMap<PathBuf, Settings>,
+        expected: &mut BTreeMap<PathBuf, Recipe>,
     ) -> Result<bool, String> {
         if !smoke.direct_events.is_empty() {
             return Ok(false);
@@ -205,8 +205,8 @@ impl ChoiceJourney {
                         return Ok(false);
                     };
                     if frame.request.rendition != crate::editor::Rendition::Current
-                        || frame.request.settings.white_balance != "Sunlight"
-                        || frame.artifact.settings.white_balance != "Sunlight"
+                        || frame.request.settings.recipe.white_balance != "Sunlight"
+                        || frame.artifact.settings.recipe.white_balance != "Sunlight"
                     {
                         return Ok(false);
                     }
@@ -273,10 +273,10 @@ impl ChoiceJourney {
                         return Ok(false);
                     };
                     if frame.request.rendition != crate::editor::Rendition::Current
-                        || frame.request.settings.tone_enabled
-                        || frame.request.settings.tone.contrast != 0.25
-                        || frame.artifact.settings.tone_enabled
-                        || frame.artifact.settings.white_balance != "Sunlight"
+                        || frame.request.settings.recipe.tone_enabled
+                        || frame.request.settings.recipe.tone.contrast != 0.25
+                        || frame.artifact.settings.recipe.tone_enabled
+                        || frame.artifact.settings.recipe.white_balance != "Sunlight"
                     {
                         return Ok(false);
                     }

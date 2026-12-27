@@ -508,11 +508,11 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
             .into_iter()
             .zip(rendered)
             {
-                let mut settings = crate::render::Settings::new("Auto", "Standard");
+                let mut settings = crate::render::RenderRequest::new("Auto", "Standard");
                 settings.parameters.working_scale = working_scale;
-                settings.rendering = rendering;
-                settings.merrill_noise_method = method;
-                settings.reconstruction = Some(crate::noise::Controls::default());
+                settings.recipe.rendering = rendering;
+                settings.recipe.merrill_noise_method = method;
+                settings.recipe.reconstruction = Some(crate::noise::Controls::default());
                 let result = engine.render_native_photo(
                     &mut session,
                     &settings,
@@ -548,8 +548,8 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                     assert!(detail.regional_preview_available(&source.metadata));
                     // An export size needs the whole composition, so a requested
                     // region falls back to the complete image.
-                    detail.crop.bounds = [0.1, 0.2, 0.9, 0.8];
-                    detail.rotation.degrees = 17.;
+                    detail.recipe.crop.bounds = [0.1, 0.2, 0.9, 0.8];
+                    detail.recipe.rotation.degrees = 17.;
                     detail.parameters.output_size = Some([700, 1050]);
                     assert!(!detail.regional_preview_available(&source.metadata));
                     let mut composed = detail.clone();

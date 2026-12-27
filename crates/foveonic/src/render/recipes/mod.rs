@@ -1,6 +1,6 @@
 //! Selects authored photographic and DNG-base graphs before shared execution.
 
-use super::{artifacts::ArtifactPlan, Engine, Settings};
+use super::{artifacts::ArtifactPlan, Engine, RenderRequest};
 use crate::{
     graph::{boundary::ViewPorts, contract::PreparedNode, Graph, Operation},
     interactive::Execution,
@@ -75,7 +75,7 @@ impl<'a> RecipeInput<'a> {
     }
 }
 
-pub(super) enum Recipe<'a> {
+pub(super) enum RequestedOutputs<'a> {
     Photographic(&'a [&'a str]),
     DngBase,
 }
@@ -100,7 +100,7 @@ pub(super) trait FamilyRecipe: super::Family {
         &self,
         engine: &Engine,
         source: RecipeInput<'_>,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         profile: &mut Profile,
         execution: &mut Execution<'_>,
@@ -111,7 +111,7 @@ pub(super) trait FamilyRecipe: super::Family {
         &self,
         engine: &Engine,
         source: &Source,
-        technical: &Settings,
+        technical: &RenderRequest,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe>;
@@ -120,7 +120,7 @@ pub(super) trait FamilyRecipe: super::Family {
     fn dng_appearance(
         &self,
         metadata: &crate::source::Metadata,
-        settings: &Settings,
+        settings: &RenderRequest,
         statistics: super::WhiteBalanceStats,
     ) -> Result<crate::dng::appearance::Prepared>;
 
@@ -133,7 +133,7 @@ pub(super) trait FamilyRecipe: super::Family {
     /// The sharpening amount that Auto resolves to.
     fn default_sharpen_amount(
         &self,
-        settings: &Settings,
+        settings: &crate::render::Recipe,
         metadata: &crate::source::Metadata,
     ) -> Result<f32>;
 
@@ -147,7 +147,7 @@ pub(super) trait FamilyRecipe: super::Family {
         &self,
         _engine: &Engine,
         _source: &Source,
-        _settings: &Settings,
+        _settings: &RenderRequest,
         _profile: &mut Profile,
     ) -> Result<super::WhiteBalanceStats> {
         Ok(super::WhiteBalanceStats::default())
@@ -265,9 +265,9 @@ fn requested(graph: &Graph, names: &[&str]) -> bool {
 
 fn execution_settings<'a>(
     metadata: &crate::source::Metadata,
-    settings: &'a Settings,
+    settings: &'a RenderRequest,
     names: &[&str],
-) -> std::borrow::Cow<'a, Settings> {
+) -> std::borrow::Cow<'a, RenderRequest> {
     let mut request = std::borrow::Cow::Borrowed(settings);
     if settings.parameters.preview_region.is_some()
         && (settings.parameters.working_scale.is_reduced()
@@ -282,16 +282,19 @@ fn execution_settings<'a>(
 /// What a recipe builds from. `authored` names the presets As Shot stands for.
 /// `effective` also fixes Auto exposure and the family's processing choices.
 struct RecipeSettings {
-    authored: Settings,
-    effective: Settings,
+    authored: RenderRequest,
+    effective: RenderRequest,
 }
 
 fn recipe_settings(
-    planned: &Settings,
+    planned: &RenderRequest,
     metadata: &crate::source::Metadata,
     dng: bool,
 ) -> Result<RecipeSettings> {
-    let authored = planned.with_camera_choices(metadata).into_owned();
+    let authored = RenderRequest {
+        recipe: planned.recipe.with_camera_choices(metadata).into_owned(),
+        parameters: planned.parameters.clone(),
+    };
     let resolved = authored.resolved_exposure(metadata);
     let input = if dng {
         std::borrow::Cow::Owned(resolved.dng_settings())
@@ -309,8 +312,8 @@ fn recipe_settings(
 
 pub(super) struct PreparedRecipe {
     pub(super) built: BuiltRecipe,
-    pub(super) settings: Settings,
-    requested: Settings,
+    pub(super) settings: RenderRequest,
+    requested: RenderRequest,
     regional: Option<crate::rotation::Regional>,
 }
 impl PreparedRecipe {
@@ -337,14 +340,14 @@ impl Engine {
     pub(super) fn prepare_recipe(
         &self,
         source: RecipeInput<'_>,
-        settings: &Settings,
-        recipe: Recipe<'_>,
+        settings: &RenderRequest,
+        outputs: RequestedOutputs<'_>,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<(PreparedRecipe, ArtifactPlan)> {
-        let names = match recipe {
-            Recipe::Photographic(names) => names,
-            Recipe::DngBase => &["final"],
+        let names = match outputs {
+            RequestedOutputs::Photographic(names) => names,
+            RequestedOutputs::DngBase => &["final"],
         };
         let preparation = profile.mode.enabled().then(web_time::Instant::now);
         execution.check()?;
@@ -359,7 +362,7 @@ impl Engine {
         // Image artifacts must describe the region actually rendered, so
         // whole-frame fallback still applies saved crop and rotation.
         let mut request = execution_settings(source.metadata(), settings, names);
-        if matches!(recipe, Recipe::DngBase) {
+        if matches!(outputs, RequestedOutputs::DngBase) {
             request.to_mut().parameters.working_scale = super::Scale::NATIVE;
             request.to_mut().parameters.preview_region = None;
         }
@@ -367,11 +370,11 @@ impl Engine {
         let regional = if let Some(rect) = requested
             .parameters
             .preview_region
-            .filter(|_| !requested.rotation.is_neutral())
+            .filter(|_| !requested.recipe.rotation.is_neutral())
         {
-            Some(requested.rotation.regional(
+            Some(requested.recipe.rotation.regional(
                 source.metadata().record.extent.shown(),
-                requested.crop,
+                requested.recipe.crop,
                 rect,
             )?)
         } else {
@@ -380,8 +383,8 @@ impl Engine {
         let camera_settings = regional.map(|region| {
             let mut camera_settings = requested.clone();
             camera_settings.parameters.preview_region = Some(region.camera);
-            camera_settings.crop = Default::default();
-            camera_settings.rotation = Default::default();
+            camera_settings.recipe.crop = Default::default();
+            camera_settings.recipe.rotation = Default::default();
             camera_settings
         });
         // Artifacts keep the planned settings, including As Shot.
@@ -392,18 +395,18 @@ impl Engine {
         } = recipe_settings(
             planned,
             source.metadata(),
-            matches!(recipe, Recipe::DngBase),
+            matches!(outputs, RequestedOutputs::DngBase),
         )?;
-        let build = |effective: &Settings,
-                     authored: &Settings,
+        let build = |effective: &RenderRequest,
+                     authored: &RenderRequest,
                      profile: &mut Profile,
                      execution: &mut Execution<'_>|
          -> Result<(BuiltRecipe, ArtifactPlan)> {
-            let mut built = match recipe {
-                Recipe::Photographic(_) => build_photographic(
+            let mut built = match outputs {
+                RequestedOutputs::Photographic(_) => build_photographic(
                     self, source, effective, authored, names, profile, execution,
                 )?,
-                Recipe::DngBase => build_dng(
+                RequestedOutputs::DngBase => build_dng(
                     self,
                     source.original()?,
                     effective,
@@ -428,7 +431,7 @@ impl Engine {
                 built.view().reads(),
                 source.context().extent(),
             )? {
-                let plan = |settings: &Settings| {
+                let plan = |settings: &RenderRequest| {
                     let mut settings = settings.clone();
                     settings.parameters.patch_storage = Some(storage);
                     settings
@@ -459,7 +462,7 @@ impl Engine {
 pub(super) fn build_camera(
     engine: &Engine,
     source: RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     names: &[&str],
     profile: &mut Profile,
     execution: &mut Execution<'_>,
@@ -481,8 +484,8 @@ fn camera_targets<'a>(names: &'a [&'a str]) -> &'a [&'a str] {
 fn build_photographic(
     engine: &Engine,
     source: RecipeInput<'_>,
-    effective: &Settings,
-    authored: &Settings,
+    effective: &RenderRequest,
+    authored: &RenderRequest,
     names: &[&str],
     profile: &mut Profile,
     execution: &mut Execution<'_>,
@@ -516,7 +519,7 @@ fn build_photographic(
 pub(super) fn sensor_data_graph(
     engine: &Engine,
     source: RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<Graph> {
@@ -549,8 +552,8 @@ pub(super) fn sensor_data_graph(
 fn build_dng(
     engine: &Engine,
     source: &Source,
-    technical: &Settings,
-    authored: &Settings,
+    technical: &RenderRequest,
+    authored: &RenderRequest,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
@@ -571,16 +574,16 @@ fn saturation(
     graph: &mut Graph,
     input: usize,
     space: crate::color_space::ColorSpace,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Result<usize> {
     use crate::nodes::finish::reference_saturation;
-    let factor = settings.reference_saturation();
+    let factor = settings.recipe.reference_saturation();
     // Inspection resolves names before graph pruning. A neutral stage offers no image.
     if reference_saturation::is_identity(factor) {
         return Ok(input);
     }
     let prepared =
-        reference_saturation::Prepared::new(space, factor, settings.prevent_color_clipping);
+        reference_saturation::Prepared::new(space, factor, settings.recipe.prevent_color_clipping);
     let node = graph.connect(prepared, "", |ports| Ok([ports.input.from(input)]))?;
     Ok(node.id(&node.ports.output)?.index())
 }
@@ -588,7 +591,7 @@ fn saturation(
 /// Resolve camera interpretation once before the numerical DNG fitter.
 pub(super) fn prepare_dng_appearance(
     metadata: &crate::source::Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
     statistics: super::WhiteBalanceStats,
 ) -> Result<crate::dng::appearance::Prepared> {
     let resolved = settings.resolved_exposure(metadata);
@@ -603,9 +606,9 @@ pub(super) fn prepare_dng_appearance(
     if settings.adaptive_tone_active() {
         prepared.defer_range_compensation();
     }
-    if settings.white_balance_bias_active() {
+    if settings.recipe.white_balance_bias_active() {
         let space = family.white_balance_bias_space(metadata)?;
-        prepared.white_balance_bias(settings.white_balance_bias.matrix(space))?;
+        prepared.white_balance_bias(settings.recipe.white_balance_bias.matrix(space))?;
     }
     if baked_chromatic_edits {
         prepared.sample_notes = Some("Selected pre-tone color reconstruction and chromatic edits are baked through the inverse linear profile basis. Camera response, exposure and global presentation remain in the profile.");
@@ -617,7 +620,7 @@ pub(super) fn prepare_dng_appearance(
 pub(super) fn estimated_white_balance(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> Result<super::WhiteBalanceStats> {
     family_recipe_of(&source.metadata)?.estimated_white_balance(engine, source, settings, profile)

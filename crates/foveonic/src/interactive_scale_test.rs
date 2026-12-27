@@ -16,17 +16,17 @@ fn session_scale_switch_diagnostic() {
     let engine = Engine::new().unwrap();
     for look in ["camera", "camera-auto-haze", "natural-auto-haze"] {
         let adaptive = look == "natural-auto-haze";
-        let mut settings = Settings::new("Auto", "Standard");
+        let mut settings = RenderRequest::new("Auto", "Standard");
         family
-            .apply_capture_defaults(&mut settings, &source.metadata.record)
+            .apply_capture_defaults(&mut settings.recipe, &source.metadata.record)
             .unwrap();
         if look != "camera" {
-            settings.dehaze.shadow = None;
+            settings.recipe.dehaze.shadow = None;
             settings.parameters.dehaze_estimate = true;
         }
         if adaptive {
-            settings.photographic.tone_method = PhotographicMethod::Universal;
-            settings.photographic.base_response = BaseResponse::Natural;
+            settings.recipe.photographic.tone_method = PhotographicMethod::Universal;
+            settings.recipe.photographic.base_response = BaseResponse::Natural;
         }
         let mut session = NativePhoto::new(source.clone());
         for (step, (quality, exposure)) in [
@@ -47,8 +47,8 @@ fn session_scale_switch_diagnostic() {
         .enumerate()
         {
             settings.parameters.working_scale = quality;
-            settings.exposure = exposure;
-            settings.exposure_auto = false;
+            settings.recipe.exposure = exposure;
+            settings.recipe.exposure_auto = false;
             let mut profile = Profile::new(Mode::Wall);
             let before = engine.gpu_activity();
             let started = web_time::Instant::now();

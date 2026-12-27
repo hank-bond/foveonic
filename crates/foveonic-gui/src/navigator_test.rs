@@ -4,11 +4,11 @@ use super::*;
 use crate::{
     editor::Rendition,
     rendering::{
-        request::{RenderRequest, RequestId},
+        request::{PreviewRequest, RequestId},
         worker::{tests::TestWorker, RenderResult, Update},
     },
 };
-use foveonic::render::{Engine, ProcessingQuality, Scale, Settings};
+use foveonic::render::{Engine, ProcessingQuality, Recipe, Scale};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -265,25 +265,27 @@ fn render(
     rendition: Rendition,
     output: &str,
 ) -> RenderResult {
-    let settings = Settings {
-        exposure: if rendition == Rendition::Current {
-            if revision == 1 {
-                0.2
+    let settings = foveonic::render::RenderRequest {
+        recipe: Recipe {
+            exposure: if rendition == Rendition::Current {
+                if revision == 1 {
+                    0.2
+                } else {
+                    0.7
+                }
             } else {
-                0.7
-            }
-        } else {
-            0.
+                0.
+            },
+            ..Default::default()
         },
         parameters: foveonic::render::RenderParameters {
             output_size: Some([32, 48]),
             ..Default::default()
         },
-        ..Default::default()
     };
     deliver(
         worker,
-        RenderRequest {
+        PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
@@ -292,7 +294,6 @@ fn render(
             path: path.to_owned(),
             settings,
             preview_scale: Scale::new(8).unwrap(),
-            processing_quality: ProcessingQuality::Quality,
             output: output.into(),
             comparison: false,
         },
@@ -300,7 +301,7 @@ fn render(
 }
 
 /// Render one request and wait until its source work settles.
-fn deliver(worker: &TestWorker, request: RenderRequest) -> RenderResult {
+fn deliver(worker: &TestWorker, request: PreviewRequest) -> RenderResult {
     let id = request.id;
     worker.submit(request);
     let frame = loop {
@@ -455,28 +456,32 @@ fn navigator_keeps_the_photograph_shape_of_merrill_medium() {
     let medium = pinned("dp3-merrill-medium.x3f");
     let mut failures = Vec::new();
     // While framing, a quarter turn makes the stored rows run across the tile.
-    let turned = Settings {
+    let turned = Recipe {
         rotation: foveonic::rotation::Rotation {
             turns: 1,
             degrees: 0.,
         },
         ..Default::default()
     };
-    for (revision, framing_preview, settings) in
-        [(1, false, Settings::default()), (2, true, turned)]
+    for (revision, framing_preview, settings) in [(1, false, Recipe::default()), (2, true, turned)]
     {
         let frame = deliver(
             &worker,
-            RenderRequest {
+            PreviewRequest {
                 detail: false,
                 framing_preview,
                 calibration: None,
                 rendition: Rendition::Current,
                 id: RequestId(revision),
                 path: medium.clone(),
-                settings: settings.clone(),
+                settings: foveonic::render::RenderRequest {
+                    recipe: settings.clone(),
+                    parameters: foveonic::render::RenderParameters {
+                        processing_quality: ProcessingQuality::Speed,
+                        ..Default::default()
+                    },
+                },
                 preview_scale: Scale::new(8).unwrap(),
-                processing_quality: ProcessingQuality::Speed,
                 output: "final".into(),
                 comparison: false,
             },
@@ -517,16 +522,21 @@ fn navigator_keeps_its_tile_while_finer_renders_of_the_first_load_arrive() {
     let context = egui::Context::default();
     let worker = test_worker(&rs, &context);
     let path = pinned("merrill-hazy-coast.x3f");
-    let request = |revision, scale, processing_quality| RenderRequest {
+    let request = |revision, scale, processing_quality| PreviewRequest {
         detail: false,
         framing_preview: false,
         calibration: None,
         rendition: Rendition::Current,
         id: RequestId(revision),
         path: path.clone(),
-        settings: Settings::default(),
+        settings: foveonic::render::RenderRequest {
+            parameters: foveonic::render::RenderParameters {
+                processing_quality,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         preview_scale: Scale::new(scale).unwrap(),
-        processing_quality,
         output: "final".into(),
         comparison: false,
     };
@@ -564,22 +574,27 @@ fn navigator_keeps_the_last_tile_of_the_photograph_until_its_replacement_is_read
     let worker = test_worker(&rs, &context);
     let path = pinned("blue-parking-sign.x3f");
     let other_path = pinned("merrill-hazy-coast.x3f");
-    let request = |path: &Path, revision, output: &str, settings| RenderRequest {
+    let request = |path: &Path, revision, output: &str, settings: Recipe| PreviewRequest {
         detail: false,
         framing_preview: false,
         calibration: None,
         rendition: Rendition::Current,
         id: RequestId(revision),
         path: path.to_owned(),
-        settings,
+        settings: foveonic::render::RenderRequest {
+            recipe: settings,
+            parameters: foveonic::render::RenderParameters {
+                processing_quality: ProcessingQuality::Speed,
+                ..Default::default()
+            },
+        },
         preview_scale: Scale::new(8).unwrap(),
-        processing_quality: ProcessingQuality::Speed,
         output: output.into(),
         comparison: false,
     };
     let mapping = viewport::Mapping::normal(-1);
     let mut navigator = Navigator::new(rs.clone(), context.clone(), worker.cache.clone());
-    let first = deliver(&worker, request(&path, 1, "final", Settings::default()));
+    let first = deliver(&worker, request(&path, 1, "final", Recipe::default()));
     navigator.update(Some(&first), mapping, true, &context);
     assert!(
         navigator.image(&first, mapping).id.is_none(),
@@ -587,7 +602,7 @@ fn navigator_keeps_the_last_tile_of_the_photograph_until_its_replacement_is_read
     );
     assert!(settle(&mut navigator, &first, &context));
     let mut previous = navigator.image(&first, mapping);
-    let cropped = Settings {
+    let cropped = Recipe {
         crop: foveonic::crop::Crop {
             bounds: [0., 0., 0.5, 1.],
             ..Default::default()
@@ -600,7 +615,7 @@ fn navigator_keeps_the_last_tile_of_the_photograph_until_its_replacement_is_read
     for (step, render, mapping) in [
         (
             "inspection",
-            Some((2, "sensor.layers", Settings::default())),
+            Some((2, "sensor.layers", Recipe::default())),
             mapping,
         ),
         ("channel", None, channel),
@@ -623,10 +638,7 @@ fn navigator_keeps_the_last_tile_of_the_photograph_until_its_replacement_is_read
         previous.extent[0] < previous.extent[1],
         "the crop narrowed the tile"
     );
-    let other = deliver(
-        &worker,
-        request(&other_path, 4, "final", Settings::default()),
-    );
+    let other = deliver(&worker, request(&other_path, 4, "final", Recipe::default()));
     navigator.update(Some(&other), mapping, true, &context);
     assert!(
         navigator.image(&other, mapping).id.is_none(),

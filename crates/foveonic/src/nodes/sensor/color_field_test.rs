@@ -293,7 +293,7 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
 fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
     use crate::{
         inspection::Content,
-        render::{Engine, Settings},
+        render::{Engine, RenderRequest},
         source::Source,
     };
     let directory = crate::test_originals();
@@ -308,7 +308,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
     let mut failures = Vec::new();
     for name in names {
         let source = Source::open(directory.join(name)).unwrap();
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         let metadata = &source.metadata;
         let mut prepared = crate::render::test_color_field(metadata, &settings);
         let artifacts = engine
@@ -415,7 +415,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
             .lists
             .get("WhiteBalanceColorCorrections")
             .unwrap()
-            .get(&settings.white_balance)
+            .get(&settings.recipe.white_balance)
             .unwrap();
         let cc = metadata.fixed::<9>(key).unwrap();
         let matrix = std::array::from_fn(|i| cc[i] * f64::from(prepared.params.gain[i % 3]) * 0.5);

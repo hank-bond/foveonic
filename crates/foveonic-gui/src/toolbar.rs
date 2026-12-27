@@ -2,14 +2,18 @@
 
 use crate::{preferences::FolderMode, widgets};
 use eframe::egui;
-use foveonic::{render::Settings, source::Metadata};
+use foveonic::{render::Recipe, source::Metadata};
 
 /// Export requires a photographic recipe, rather than an inspection-only source.
-pub fn can_export(settings: &Settings, metadata: Option<&Metadata>) -> bool {
+pub fn can_export(settings: &Recipe, metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|metadata| {
         settings.validate_for_camera(metadata).is_ok()
-            && foveonic::inspection::output_names(settings, metadata.record.family, Some(metadata))
-                .contains(&"final")
+            && foveonic::inspection::output_names(
+                &settings.clone().into_request(),
+                metadata.record.family,
+                Some(metadata),
+            )
+            .contains(&"final")
     })
 }
 
@@ -418,7 +422,7 @@ mod tests {
     #[test]
     fn export_requires_a_supported_photographic_output() {
         use foveonic::source::{Matrix, MatrixEncoding, PropertyList};
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = Recipe::new("Sunlight", "Standard");
         let mut metadata = Metadata::synthetic(
             foveonic::source::ProcessingFamily::Quattro,
             [5888, 3776],
@@ -460,7 +464,7 @@ mod tests {
         let described =
             |metadata: &Metadata| metadata.clone().calibrated(metadata.calibration.clone());
         metadata = described(&metadata);
-        let as_shot = Settings::new(foveonic::render::AS_SHOT, foveonic::render::AS_SHOT);
+        let as_shot = Recipe::new(foveonic::render::AS_SHOT, foveonic::render::AS_SHOT);
         assert!(can_export(&as_shot, Some(&metadata)));
         metadata.record.properties.remove("WB_DESC");
         metadata = described(&metadata);

@@ -36,62 +36,178 @@ fn mix_at(corners: [Pos2; 3], point: Pos2) -> [f32; 3] {
     mix.map(|v| v / sum)
 }
 
-pub fn show(ui: &mut egui::Ui, mix: &mut [f32; 3]) -> bool {
-    show_with_help(ui, mix, [1. / 3.; 3], "Color Mix")
+const MIX: &str = "/monochrome/mix";
+const HIT_RADIUS: f32 = 9.;
+const KEY_STEP: f32 = 2.;
+type Mix = [f32; 3];
+
+use crate::multi_edit_controls::{self as panel, Targets};
+use std::path::Path;
+
+pub fn participants(ctx: &egui::Context) -> Targets {
+    Targets::current(ctx)
+        .supporting(MIX)
+        .matching(|s| crate::editor::Scope::Tool(crate::editor::Section::Mix).applies_to(s))
 }
 
-pub fn show_with_help(
-    ui: &mut egui::Ui,
-    mix: &mut [f32; 3],
-    default: [f32; 3],
-    help: &str,
-) -> bool {
-    let before = *mix;
+#[derive(Clone)]
+struct Drag {
+    origin: Pos2,
+    start: Vec<Mix>,
+    members: Vec<usize>,
+}
+
+fn hit(corners: [Pos2; 3], mixes: &[Mix], p: Pos2) -> Option<Mix> {
+    let distance = |&v: &Mix| position(corners, v).distance_sq(p);
+    mixes
+        .iter()
+        .copied()
+        .filter(|v| distance(v) <= HIT_RADIUS * HIT_RADIUS)
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
+fn members(mixes: &[Mix], point: Option<Mix>) -> Vec<usize> {
+    (0..mixes.len())
+        .filter(|&i| point.is_none_or(|v| v == mixes[i]))
+        .collect()
+}
+
+fn snap(corners: [Pos2; 3], point: Pos2) -> Mix {
+    if let Some(i) = corners.iter().position(|c| c.distance(point) <= HIT_RADIUS) {
+        let mut pure = [0.; 3];
+        pure[i] = 1.;
+        pure
+    } else {
+        mix_at(corners, point)
+    }
+}
+
+pub fn id() -> egui::Id {
+    egui::Id::unique("monochrome mixer")
+}
+
+pub fn highlighted(ctx: &egui::Context, path: &Path) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(id().with(path))) == Some(pass)
+}
+
+pub fn percentages(mix: Mix) -> String {
+    let [r, g, b] = mix.map(|v| crate::widgets::format_parameter_value(f64::from(v) * 100.));
+    format!("R {r}%  G {g}%  B {b}%")
+}
+
+pub fn show(ui: &mut egui::Ui, targets: &Targets) -> bool {
+    let total = Targets::current(ui.ctx()).len();
+    targets.show(ui, |ui| {
+        ui.add_enabled_ui(panel::all_defaults_ready(ui.ctx()), |ui| {
+            draw(ui, targets, total)
+        })
+        .inner
+    })
+}
+
+fn draw(ui: &mut egui::Ui, targets: &Targets, total: usize) -> bool {
+    let current: Vec<_> = targets.iter().map(|t| t.settings.monochrome.mix).collect();
+    let mixed = current.windows(2).any(|w| w[0] != w[1]);
+
     ui.horizontal(|ui| {
-        crate::help::control(ui.label("Color Mix"), help);
+        crate::help::control(ui.label("Color Mix"), "Color Mix");
+        if targets.len() < total {
+            ui.weak(format!("{}/{total}", targets.len()));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             crate::sections::editing_handle(ui, crate::preferences::EditingSection::Mix);
         });
     });
-    if crate::multi_edit_controls::different(ui.ctx(), "/monochrome/mix") {
-        ui.small("Multi · choosing a point sets the selected photos to that mix.");
+    if mixed {
+        ui.small("Drag a dot to edit its photos, or drag empty space to move all.");
     } else {
         ui.small("Mix proportions");
     }
     let width = ui.available_width().min(280.);
-    let (rect, mut response) = ui.allocate_exact_size(
-        Vec2::new(width, width * 0.90 / 0.80),
-        egui::Sense::click_and_drag(),
-    );
+    let (_, rect) = ui.allocate_space(Vec2::new(width, width * 0.90 / 0.80));
+    let mut response = ui.interact(rect, id(), egui::Sense::click_and_drag());
     let corners = crate::chromaticity::corners(rect);
-    if response.dragged() || response.clicked() {
-        if let Some(point) = response.interact_pointer_pos() {
-            *mix = mix_at(corners, point);
-            for (i, corner) in corners.iter().enumerate() {
-                if corner.distance_sq(point) <= 9. * 9. {
-                    *mix = [0.; 3];
-                    mix[i] = 1.;
-                    break;
-                }
-            }
-            response.request_focus();
+    let drag_id = response.id.with(panel::selection_id(ui.ctx()));
+    let hovered = response.hover_pos().and_then(|p| hit(corners, &current, p));
+    if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+        if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+            let drag = Drag {
+                origin,
+                start: current.clone(),
+                members: members(&current, hit(corners, &current, origin)),
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(drag_id, drag));
         }
     }
-    if response.double_clicked() {
-        *mix = default;
+    let drag = ui.ctx().data(|d| d.get_temp::<Drag>(drag_id));
+    let active = if response.dragged() {
+        drag.as_ref().map(|d| d.members.clone())
+    } else {
+        hovered.map(|v| members(&current, Some(v)))
+    };
+    if let Some(indices) = &active {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|data| {
+            for target in targets.subset(indices).iter() {
+                data.insert_temp(id().with(&target.path), pass);
+            }
+        });
     }
-    if response.has_focus() {
-        let step = ui.input(|i| {
+    if response.clicked() || response.dragged() {
+        response.request_focus();
+    }
+    let mut changed = false;
+    let mut assign = |i: usize, v: Mix| {
+        if v != current[i] {
+            targets
+                .subset(&[i])
+                .show(ui, |ui| panel::assign(ui.ctx(), MIX, v));
+            changed = true;
+        }
+    };
+    if let Some(p) = response.interact_pointer_pos() {
+        if response.double_clicked() {
+            let indices = members(&current, hit(corners, &current, p));
+            targets
+                .subset(&indices)
+                .show(ui, |ui| panel::reset(ui.ctx(), MIX));
+            changed = true;
+        } else if response.clicked() && current.len() == 1 && hovered.is_none() {
+            assign(0, snap(corners, p));
+        } else if response.dragged() || response.drag_stopped() {
+            if let Some(d) = &drag {
+                let delta = p - d.origin;
+                for &i in &d.members {
+                    let start = d.start[i];
+                    assign(
+                        i,
+                        if delta == Vec2::ZERO {
+                            start
+                        } else {
+                            snap(corners, position(corners, start) + delta)
+                        },
+                    );
+                }
+            }
+        }
+    } else if response.has_focus() {
+        let delta = response.ctx.input(|i| {
             Vec2::new(
                 f32::from(i.key_pressed(egui::Key::ArrowRight))
                     - f32::from(i.key_pressed(egui::Key::ArrowLeft)),
                 f32::from(i.key_pressed(egui::Key::ArrowDown))
                     - f32::from(i.key_pressed(egui::Key::ArrowUp)),
             )
-        }) * 2.;
-        if step != Vec2::ZERO {
-            *mix = mix_at(corners, position(corners, *mix) + step);
+        }) * KEY_STEP;
+        if delta != Vec2::ZERO {
+            for (i, &v) in current.iter().enumerate() {
+                assign(i, mix_at(corners, position(corners, v) + delta));
+            }
         }
+    }
+    if !ui.input(|i| i.pointer.primary_down()) {
+        ui.ctx().data_mut(|d| d.remove::<Drag>(drag_id));
     }
     crate::chromaticity::paint(ui, rect);
     let path = [corners[0], corners[1], corners[2], corners[0]];
@@ -117,29 +233,47 @@ pub fn show_with_help(
             ui.visuals().text_color(),
         );
     }
-    let selected = position(corners, *mix);
-    ui.painter().circle_filled(selected, 5., Color32::WHITE);
-    ui.painter()
-        .circle_stroke(selected, 5., egui::Stroke::new(1.5_f32, Color32::BLACK));
+    for (i, &v) in current.iter().enumerate() {
+        if current[..i].contains(&v) {
+            continue;
+        }
+        let selected = active.as_ref().is_some_and(|group| group.contains(&i)) || !mixed;
+        let at = position(corners, v);
+        ui.painter().circle_filled(
+            at,
+            5.,
+            if selected {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            },
+        );
+        ui.painter().circle_stroke(
+            at,
+            5.,
+            egui::Stroke::new(
+                1.5,
+                if selected {
+                    Color32::BLACK
+                } else {
+                    Color32::WHITE
+                },
+            ),
+        );
+    }
+    if changed {
+        response.mark_changed();
+    }
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Slider, ui.is_enabled(), "Color Mix")
     });
-    if before != *mix {
-        response.mark_changed();
-    }
-    if before != *mix {
-        crate::multi_edit_controls::assign(ui.ctx(), "/monochrome/mix", *mix);
-    }
     crate::help::control(response, "Color Mix");
-    ui.horizontal(|ui| {
-        for (name, amount) in ["R", "G", "B"].into_iter().zip(*mix) {
-            ui.label(format!(
-                "{name} {}%",
-                crate::widgets::format_parameter_value(f64::from(amount) * 100.)
-            ));
-        }
-    });
-    before != *mix
+    if let Some(value) = hovered.or_else(|| current.first().copied().filter(|_| !mixed)) {
+        ui.label(percentages(value));
+    } else {
+        ui.label("Multi");
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -186,16 +320,22 @@ mod tests {
     fn drawing_the_guide_preserves_the_saved_layer_weights() {
         let context = egui::Context::default();
         let original = [0.72, 0.08, 0.20];
-        let mut mix = original;
+        let mut settings = foveonic::render::Recipe::default();
+        settings.monochrome.mix = original;
         for _ in 0..3 {
             let _ = context
                 .run_ui(egui::RawInput::default(), |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        assert!(!show(ui, &mut mix));
+                        panel::begin_with_numeric(
+                            ui.ctx(),
+                            vec![settings.clone()],
+                            vec![settings.clone()],
+                        );
+                        assert!(!show(ui, &Targets::current(ui.ctx())));
+                        assert!(panel::finish(ui.ctx()).is_empty());
                     });
                 })
                 .discard_textures();
-            assert_eq!(mix, original);
         }
     }
 }

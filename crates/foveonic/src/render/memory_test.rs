@@ -73,7 +73,7 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
     let source =
         Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
-    let mut settings = super::super::Settings::new("Sunlight", "Standard");
+    let mut settings = super::super::RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut native = NativePhoto::new(source.clone());
     let Content::Image(image) = engine
@@ -174,7 +174,7 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
 fn target_evicts_the_least_recent_photo_first() {
     let engine = Engine::test_executor();
     let path = crate::test_originals().join("blue-parking-sign.x3f");
-    let mut settings = super::super::Settings::new("Sunlight", "Standard");
+    let mut settings = super::super::RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut reduced = WorkingSet::new();
     for id in [1, 2] {
@@ -281,7 +281,7 @@ fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
     const MIB: u64 = 1 << 20;
     let engine = Engine::new().unwrap();
     let path = crate::test_originals().join("blue-parking-sign.x3f");
-    let mut settings = super::super::Settings::new("Sunlight", "Standard");
+    let mut settings = super::super::RenderRequest::new("Sunlight", "Standard");
     // Large enough that the photo's checkpoints are storage the recycler keeps.
     settings.parameters.working_scale = super::super::Scale::new(2).unwrap();
     let mut reduced = WorkingSet::new();
@@ -342,11 +342,17 @@ fn native_fine_edits_keep_their_restart_frontier_under_memory_pressure() {
         resolution: Resolution::Native,
     };
     reduced.set_eviction_protected([key]);
-    let mut settings = super::super::Settings::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
-    settings.sharpen_amount = Some(0.75);
+    let mut settings = super::super::RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.sharpen_amount = Some(0.75);
     for (step, fine) in [1., 0.1, 0.15, 0.2].into_iter().enumerate() {
-        settings.reconstruction.as_mut().unwrap().texture.fine = fine;
+        settings
+            .recipe
+            .reconstruction
+            .as_mut()
+            .unwrap()
+            .texture
+            .fine = fine;
         let mut profile = Profile::new(crate::profile::Mode::Wall);
         let Some(super::super::PhotoRender::Rendered(mut artifacts)) =
             super::super::driver::render_working_photo(
@@ -559,8 +565,8 @@ fn edited_photos(engine: &Engine, photos: u64) -> WorkingSet {
             .unwrap();
         for chroma in 0..3 {
             let mut whole = base.clone();
-            whole.exposure = chroma as f32 * 0.1;
-            whole.reconstruction.as_mut().unwrap().chroma = chroma;
+            whole.recipe.exposure = chroma as f32 * 0.1;
+            whole.recipe.reconstruction.as_mut().unwrap().chroma = chroma;
             let mut patch = whole.clone();
             patch.parameters.working_scale = super::super::Scale::NATIVE;
             patch.parameters.preview_region = Some([600, 600, 1200, 900]);
@@ -683,8 +689,8 @@ fn counted_memory_matches_the_process_footprint() {
     ];
     let engine = Engine::new().unwrap();
     let mut working = WorkingSet::new();
-    let mut settings = super::super::Settings::new("Sunlight", "Standard");
-    settings.sharpen_amount = Some(0.75);
+    let mut settings = super::super::RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.sharpen_amount = Some(0.75);
     let mut images = Vec::new();
     let mut baseline = None;
     for (index, name) in photos.iter().enumerate() {

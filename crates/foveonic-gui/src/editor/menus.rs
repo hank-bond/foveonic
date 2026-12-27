@@ -3,7 +3,7 @@
 use super::{Library, Scope};
 use eframe::egui;
 use foveonic::{
-    render::{controls::Entries, Settings},
+    render::{controls::Entries, Recipe},
     source::ProcessingFamily,
 };
 
@@ -244,7 +244,7 @@ pub fn listed(
 }
 
 impl State {
-    pub fn start_save(&mut self, family: ProcessingFamily, scope: Scope, settings: &Settings) {
+    pub fn start_save(&mut self, family: ProcessingFamily, scope: Scope, settings: &Recipe) {
         self.save = Some(Save {
             family,
             scope,

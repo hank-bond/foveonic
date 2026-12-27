@@ -3,7 +3,7 @@
 use super::recipes::quattro::{
     EXPOSURE_RANGE as QUATTRO_EXPOSURE, SHARPENING_RANGE as QUATTRO_SHARPENING,
 };
-use super::{Settings, UniversalSharpening, AS_SHOT};
+use super::{Recipe, UniversalSharpening, AS_SHOT};
 use crate::noise::TextureControls;
 use crate::source::{CameraOffers, MetadataSummary, ProcessingFamily, Result};
 use serde_json::Value as Json;
@@ -55,8 +55,8 @@ impl<const N: usize> Offers<N> {
 #[derive(Clone, Copy)]
 pub enum Automatic {
     Metadata {
-        selected: fn(&Settings) -> bool,
-        amount: fn(&Settings, &MetadataSummary, &Settings) -> Option<f32>,
+        selected: fn(&Recipe) -> bool,
+        amount: fn(&Recipe, &MetadataSummary, &Recipe) -> Option<f32>,
     },
     Graph(&'static str),
 }
@@ -184,6 +184,10 @@ impl Skipped {
 }
 
 const UNLIMITED: f32 = f32::INFINITY;
+// The IDs are also the saved paths in version 1 recipes and presets.
+pub const COLOR_SMOOTH_CRISP: &str = "/reconstruction/detail";
+pub const MONOCHROME_SMOOTH_CRISP: &str = "/monochrome_smoothness";
+
 /// The recipe's one optional part: noise controls, which a recipe may lack.
 /// Classic offers it as a switch. Merrill and Quattro offer only its fields,
 /// and writing one into a recipe without the part fills it first.
@@ -292,10 +296,10 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("mono-noise", "Monochrome noise preset, 0 skips. Selects monochrome").also(MONOCHROME)]),
     control("/monochrome/banding", "monochrome banding", &offered([Merrill], NOISE_LEVEL))
         .flags(&[flag("mono-banding", "Merrill monochrome column correction. Selects monochrome").also(MONOCHROME)]),
-    control("/monochrome_smoothness", "monochrome Smooth/Crisp", &offered([Quattro], Value::Automatic(0., 1.)))
+    control(MONOCHROME_SMOOTH_CRISP, "monochrome Smooth/Crisp", &offered([Quattro], Value::Automatic(0., 1.)))
         .automatic(Automatic::Metadata {
-            selected: |s| s.monochrome_smoothness.is_none(),
-            amount: |_, _, defaults| defaults.monochrome_smoothness,
+            selected: |s| s.monochrome_smooth_crisp.is_none(),
+            amount: |_, _, defaults| defaults.monochrome_smooth_crisp,
         })
         .flags(&[flag("mono-smoothness", "Quattro monochrome Smooth/Crisp. Selects monochrome").also(MONOCHROME)]),
     control("/monochrome/detail_enabled", "monochrome detail", &offered([Merrill], Value::Switch)),
@@ -376,7 +380,7 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("sharpen-threshold", "Universal sharpening threshold")]),
     UniversalSharpening::HALO_SUPPRESSION.on(ALL).named("halo suppression")
         .flags(&[flag("halo-suppression", "Universal sharpening halo suppression")]),
-    control(Settings::SHARPEN_AMOUNT.id, "sharpening", &[
+    control(Recipe::SHARPEN_AMOUNT.id, "sharpening", &[
         (Merrill, Value::Automatic(0., UNLIMITED)),
         (Classic, Value::Automatic(0., UNLIMITED)),
         (Quattro, Value::Automatic(QUATTRO_SHARPENING[0], QUATTRO_SHARPENING[1])),
@@ -393,7 +397,7 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("saturation-section", "Apply the Saturation section")]),
     control("/color_editor_enabled", "Color Range section", &offered(ALL, Value::Switch))
         .flags(&[flag("color-range-section", "Apply the Color Range section")]),
-    control(Settings::SHARPENING_ENABLED.id, "Sharpening section", &offered(ALL, Value::Switch))
+    control(Recipe::SHARPENING_ENABLED.id, "Sharpening section", &offered(ALL, Value::Switch))
         .flags(&[flag("sharpening-section", "Apply the Sharpening section")]),
     control("/corrections_enabled", "Corrections section", &offered(ALL, Value::Switch))
         .flags(&[flag("corrections-section", "Apply the Corrections section")]),
@@ -454,7 +458,7 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("luma-noise", "Luma noise cleanup")]),
     control("/reconstruction/banding", "column noise", &offered([Merrill], NOISE_LEVEL))
         .flags(&[flag("banding-noise", "Column noise cleanup")]),
-    control("/reconstruction/detail", "Smooth/Crisp", &offered([Quattro], Value::Number(0., 1.)))
+    control(COLOR_SMOOTH_CRISP, "Smooth/Crisp", &offered([Quattro], Value::Number(0., 1.)))
         .flags(&[flag("smooth-crisp", "Quattro Smooth/Crisp")]),
     control("/reconstruction/texture/fine", "fine detail", &offered([Merrill], DETAIL))
         .flags(&[flag("fine-detail", "Fine texture restoration")]),
@@ -478,6 +482,12 @@ pub const CONTROLS: &[Control] = &[
     control(CROP, "crop", &offered(ALL, Value::Any)),
     control(ROTATION, "rotation", &offered(ALL, Value::Any)),
 ];
+
+/// Merrill monochrome has its own noise filter outside color reconstruction.
+pub fn noise_amounts_enabled(recipe: &Recipe, family: ProcessingFamily) -> bool {
+    (family == Merrill && recipe.is_monochrome())
+        || recipe.reconstruction.is_none_or(|c| c.noise_enabled)
+}
 
 /// The control with this id.
 pub fn find(id: &str) -> Option<&'static Control> {
@@ -541,9 +551,9 @@ impl Control {
     /// A supported slider can be on Auto while its amount is still pending.
     pub fn automatic_number(
         &self,
-        settings: &Settings,
+        settings: &Recipe,
         record: &MetadataSummary,
-        defaults: Option<&Settings>,
+        defaults: Option<&Recipe>,
     ) -> Option<(bool, Option<f32>)> {
         let Automatic::Metadata { selected, amount } = self.automatic? else {
             return None;
@@ -574,15 +584,15 @@ pub fn number_range(family: ProcessingFamily, id: &str) -> Option<[f32; 2]> {
 
 /// The recipe as JSON, through its text, so a value reads as the saved
 /// recipe writes it: 0.7, not the nearest double to the single-precision 0.7.
-fn recipe(settings: &Settings) -> Json {
+fn recipe(settings: &Recipe) -> Json {
     let text = serde_json::to_string(settings).expect("settings serialize");
     serde_json::from_str(&text).expect("serialized settings read back")
 }
 
-/// The settings `recipe` holds, with `settings`' render parameters, which
-/// the saved recipe does not hold.
-fn read(recipe: Json, settings: &Settings) -> Result<Settings> {
-    settings.with_recipe(serde_json::from_value(recipe)?)
+fn read(value: Json) -> Result<Recipe> {
+    let recipe: Recipe = serde_json::from_value(value)?;
+    recipe.validate_values()?;
+    Ok(recipe)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -609,27 +619,27 @@ pub struct Framing {
 }
 
 impl Framing {
-    pub fn turned(settings: &Settings, clockwise: bool) -> Self {
+    pub fn turned(settings: &Recipe, clockwise: bool) -> Self {
         let mut rotation = settings.rotation;
         let mut crop = settings.crop;
         rotation.turn(clockwise, &mut crop);
         Self { rotation, crop }
     }
 
-    fn from_entries(entries: &Entries, settings: &Settings) -> std::result::Result<Self, Skipped> {
+    fn from_entries(entries: &Entries, settings: &Recipe) -> std::result::Result<Self, Skipped> {
         Ok(Self {
             rotation: decode(entries, ROTATION)?.unwrap_or(settings.rotation),
             crop: decode(entries, CROP)?.unwrap_or(settings.crop),
         })
     }
 
-    pub fn applied_to(self, settings: &Settings) -> (Settings, Vec<Skipped>) {
+    pub fn applied_to(self, settings: &Recipe) -> (Recipe, Vec<Skipped>) {
         let mut result = settings.clone();
         let skipped = self.apply(&mut result).err().into_iter().collect();
         (result, skipped)
     }
 
-    fn apply(self, settings: &mut Settings) -> std::result::Result<(), Skipped> {
+    fn apply(self, settings: &mut Recipe) -> std::result::Result<(), Skipped> {
         self.rotation.validate().map_err(|error| Skipped {
             id: ROTATION.into(),
             value: serde_json::json!(self.rotation),
@@ -657,7 +667,7 @@ enum Exposure {
 impl Exposure {
     fn from_entries(
         entries: &Entries,
-        settings: &Settings,
+        settings: &Recipe,
         record: &MetadataSummary,
     ) -> std::result::Result<Self, Skipped> {
         let amount = decode(entries, EXPOSURE)?;
@@ -674,7 +684,7 @@ impl Exposure {
     /// Validate the complete choice before changing either saved field.
     fn apply(
         self,
-        settings: &mut Settings,
+        settings: &mut Recipe,
         record: &MetadataSummary,
     ) -> std::result::Result<(), Skipped> {
         let ev = match self {
@@ -684,7 +694,7 @@ impl Exposure {
         let value = Json::from(ev);
         let kind = find(EXPOSURE).unwrap().value_for(record.family).unwrap();
         kind.check(&value)
-            .and_then(|()| Settings::validate_exposure(ev).map_err(|e| e.to_string()))
+            .and_then(|()| Recipe::validate_exposure(ev).map_err(|e| e.to_string()))
             .map_err(|why| Skipped {
                 id: EXPOSURE.into(),
                 value,
@@ -725,7 +735,9 @@ impl Control {
             return;
         };
         let value = match kind {
-            Value::Present => Json::Bool(!value.is_null()),
+            // A checkbox already supplies the control value. A stored recipe
+            // represents the same choice by the presence of the group.
+            Value::Present if !value.is_boolean() => Json::Bool(!value.is_null()),
             _ => value.clone(),
         };
         result.insert(self.id.into(), value);
@@ -733,7 +745,7 @@ impl Control {
 }
 
 /// The entries of every control the family offers and the recipe holds.
-pub fn entries(settings: &Settings, family: ProcessingFamily) -> Entries {
+pub fn entries(settings: &Recipe, family: ProcessingFamily) -> Entries {
     let recipe = recipe(settings);
     let mut entries = Entries::new();
     for control in CONTROLS {
@@ -749,9 +761,9 @@ pub fn entries(settings: &Settings, family: ProcessingFamily) -> Entries {
 /// camera option the photo's camera does not offer keeps the photo's own.
 pub fn apply(
     entries: &Entries,
-    settings: &Settings,
+    settings: &Recipe,
     record: &MetadataSummary,
-) -> (Settings, Vec<Skipped>) {
+) -> (Recipe, Vec<Skipped>) {
     let mut applied = settings.clone();
     let mut skipped = Vec::new();
     let mut refuse = |mut skip: Skipped| {
@@ -786,7 +798,7 @@ pub fn apply(
     let family = super::family(record.family);
     let mut recipe = recipe(settings);
     for (id, value) in ordinary.clone() {
-        if let Err(why) = write(&mut recipe, id, value, settings, record, family) {
+        if let Err(why) = write(&mut recipe, id, value, record, family) {
             skipped.push(Skipped {
                 id: id.clone(),
                 value: value.clone(),
@@ -794,7 +806,7 @@ pub fn apply(
             });
         }
     }
-    match read(recipe, settings) {
+    match read(recipe) {
         Ok(applied) => (applied, skipped),
         // Each entry passed its own checks, so only a combination the engine
         // refuses gets here. The photo then keeps its settings, and the
@@ -819,7 +831,6 @@ fn write(
     recipe: &mut Json,
     id: &str,
     value: &Json,
-    settings: &Settings,
     record: &MetadataSummary,
     family: &dyn super::Family,
 ) -> std::result::Result<(), Why> {
@@ -858,7 +869,7 @@ fn write(
     let before = std::mem::replace(slot, written);
     // A whole value is checked by reading the recipe back.
     if matches!(kind, Value::Any) {
-        if let Err(error) = read(recipe.clone(), settings) {
+        if let Err(error) = read(recipe.clone()) {
             *recipe.pointer_mut(id).expect("written above") = before;
             return Err(Why::Invalid(error.to_string()));
         }
@@ -913,7 +924,7 @@ impl Value {
 /// Check `settings` against every control: what `record`'s family offers
 /// takes its values, and what it does not offer keeps the camera's default.
 /// Camera options are checked against the camera where the rendering uses them.
-pub(super) fn validate(settings: &Settings, record: &MetadataSummary) -> Result<()> {
+pub(super) fn validate(settings: &Recipe, record: &MetadataSummary) -> Result<()> {
     let family = super::family(record.family);
     let camera = recipe(&super::camera_settings(record, Some(settings.rendering))?);
     let recipe = recipe(settings);
@@ -1096,13 +1107,11 @@ fn check_somewhere(id: &str, value: &Json) -> std::result::Result<(), String> {
     match control.widest() {
         // A whole value is checked by the recipe's own checks.
         Value::Any => {
-            let mut recipe = recipe(&Settings::default());
+            let mut recipe = recipe(&Recipe::default());
             *recipe
                 .pointer_mut(id)
                 .ok_or_else(|| format!("names no recipe field {id}"))? = value.clone();
-            read(recipe, &Settings::default())
-                .map(drop)
-                .map_err(|error| error.to_string())
+            read(recipe).map(drop).map_err(|error| error.to_string())
         }
         widest => widest.check(value),
     }
@@ -1203,11 +1212,11 @@ fn color_sensitivity(text: &str) -> Result<Given> {
 fn sharpen(text: &str) -> Result<Given> {
     let amount = match text {
         "auto" => None,
-        "off" => return Ok(vec![(Settings::SHARPENING_ENABLED.id, Json::Bool(false))]),
+        "off" => return Ok(vec![(Recipe::SHARPENING_ENABLED.id, Json::Bool(false))]),
         _ => Some(finite(text)?),
     };
     Ok(vec![(
-        Settings::SHARPEN_AMOUNT.id,
+        Recipe::SHARPEN_AMOUNT.id,
         serde_json::to_value(amount)?,
     )])
 }

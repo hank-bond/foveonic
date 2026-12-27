@@ -4,7 +4,7 @@ use super::{App, Smoke};
 use crate::{rendering::worker::RenderResult, viewport::Viewport};
 use eframe::egui;
 use foveonic::render::ProcessingQuality;
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 
 pub(super) const TARGETS: &[&str] = &[
     "preview",
@@ -32,11 +32,11 @@ pub(super) fn check(
     ctx: &egui::Context,
     smoke: &mut Smoke,
     frame: &RenderResult,
-    settings: &Settings,
+    settings: &Recipe,
     viewport: &Viewport,
 ) {
     let target = smoke.targets[smoke.index];
-    assert_eq!(frame.request.settings.rotation, settings.rotation);
+    assert_eq!(frame.request.settings.recipe.rotation, settings.rotation);
     match target {
         "rotate-draft" => {
             assert!(
@@ -272,7 +272,7 @@ impl App {
 pub(super) fn ready(
     ctx: &egui::Context,
     smoke: &Smoke,
-    settings: &Settings,
+    settings: &Recipe,
     current_frame: Option<&RenderResult>,
 ) -> bool {
     smoke.preview_pending()
@@ -297,7 +297,7 @@ pub(super) fn ready(
                 _ => true,
             }
             && current_frame.is_some_and(|f| {
-                crate::rendering::matching::same_authored_edits(&f.request.settings, settings)
+                crate::rendering::matching::same_recipe(&f.request.settings.recipe, settings)
                     && f.request.framing_preview
                         == matches!(
                             smoke.targets[smoke.index],

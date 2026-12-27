@@ -4,12 +4,13 @@ use super::*;
 use crate::editor::Rendition;
 use crate::rendering::request::RequestId;
 use foveonic::render::ProcessingQuality;
-use foveonic::render::Settings;
+use foveonic::render::RenderRequest;
 
-fn request(path: &str, revision: u64, exposure: f32) -> Arc<RenderRequest> {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.exposure = exposure;
-    Arc::new(RenderRequest {
+fn request(path: &str, revision: u64, exposure: f32) -> Arc<PreviewRequest> {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.parameters.processing_quality = ProcessingQuality::Speed;
+    settings.recipe.exposure = exposure;
+    Arc::new(PreviewRequest {
         detail: false,
         framing_preview: false,
         calibration: None,
@@ -18,18 +19,17 @@ fn request(path: &str, revision: u64, exposure: f32) -> Arc<RenderRequest> {
         path: path.into(),
         settings,
         preview_scale: foveonic::render::Scale::new(8).unwrap(),
-        processing_quality: ProcessingQuality::Speed,
         output: "final".into(),
         comparison: false,
     })
 }
-fn desire(coordinator: &mut RenderCoordinator, request: Arc<RenderRequest>) -> Stamp {
+fn desire(coordinator: &mut RenderCoordinator, request: Arc<PreviewRequest>) -> Stamp {
     let target = Target::of(&request);
     coordinator.desire(request, None, Instant::now(), false);
     coordinator.desired(&target).unwrap().stamp.clone()
 }
 
-fn render_result(stamp: Stamp, request: &RenderRequest) -> Reply {
+fn render_result(stamp: Stamp, request: &PreviewRequest) -> Reply {
     Reply {
         handling: None,
         stamp,
@@ -201,8 +201,8 @@ fn crop_and_rotation_keep_pixel_work_but_require_latest_composition_delivery() {
     let old = desire(&mut coordinator, original);
     assert_eq!(next_task(&coordinator.plan()).unwrap().stamp, old);
     let mut composed = Arc::try_unwrap(request("a.x3f", 2, 0.)).ok().unwrap();
-    composed.settings.crop.bounds = [0.1, 0.2, 0.9, 0.8];
-    composed.settings.rotation.turns = 1;
+    composed.settings.recipe.crop.bounds = [0.1, 0.2, 0.9, 0.8];
+    composed.settings.recipe.rotation.turns = 1;
     let latest = desire(&mut coordinator, Arc::new(composed));
     assert_eq!(
         old.id, latest.id,
@@ -212,7 +212,10 @@ fn crop_and_rotation_keep_pixel_work_but_require_latest_composition_delivery() {
     assert!(coordinator.busy(), "the latest view has not been delivered");
     let task = next_task(&coordinator.plan()).unwrap();
     assert_eq!(task.stamp, latest);
-    assert_eq!(task.request.settings.crop.bounds, [0.1, 0.2, 0.9, 0.8]);
+    assert_eq!(
+        task.request.settings.recipe.crop.bounds,
+        [0.1, 0.2, 0.9, 0.8]
+    );
     assert_eq!(coordinator.finish(&latest), Completion::Current);
     assert!(!coordinator.busy());
 }
@@ -238,7 +241,7 @@ fn cached_images_require_the_exact_settled_and_admitted_delivery() {
     assert!(coordinator.is_settled_and_admitted(changed.id, changed.request_id));
 
     let mut composition = (*request("a.x3f", 4, 0.5)).clone();
-    composition.settings.rotation.degrees = 3.;
+    composition.settings.recipe.rotation.degrees = 3.;
     let composition = desire(&mut coordinator, Arc::new(composition));
     assert_eq!(composition.id, changed.id);
     assert!(!coordinator.is_settled_and_admitted(changed.id, changed.request_id));
@@ -527,8 +530,8 @@ fn a_late_image_from_a_replaced_file_does_not_bind_its_origin_to_newer_work() {
     let first = desire(&mut coordinator, request("a.x3f", 1, 0.));
     // A quarter turn reuses the first request's pixel work, so both share a task.
     let mut turned = (*request("a.x3f", 2, 0.)).clone();
-    let crop = &mut turned.settings.crop;
-    turned.settings.rotation.turn(true, crop);
+    let crop = &mut turned.settings.recipe.crop;
+    turned.settings.recipe.rotation.turn(true, crop);
     let second = desire(&mut coordinator, Arc::new(turned));
     assert_eq!(first.id, second.id);
     // The first request's image, from the old file, arrives after the second request.
@@ -601,7 +604,7 @@ fn a_composition_reuse_coarser_than_its_request_leaves_the_finer_grid_outstandin
         let mut request = (*request("a.x3f", revision, 0.)).clone();
         request.preview_scale = Scale::new(divisor).unwrap();
         if cropped {
-            request.settings.crop.bounds = [0.25, 0.25, 0.75, 0.75];
+            request.settings.recipe.crop.bounds = [0.25, 0.25, 0.75, 0.75];
         }
         Arc::new(request)
     };

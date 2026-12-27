@@ -96,10 +96,10 @@ fn the_noise_and_corrections_split_follows_the_family() {
 /// and leave out other sections and the render parameters.
 #[test]
 fn a_scopes_entries_hold_only_its_controls() {
-    let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+    let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
     settings.exposure = 1.;
     settings.saturation = 0.3;
-    settings.parameters.output_size = Some([200, 300]);
+
     let tone = Scope::Tool(Section::Tone).entries(&settings, Merrill);
     assert_eq!(tone["/exposure"], 1.);
     assert!(!tone.contains_key("/saturation"));
@@ -161,7 +161,7 @@ fn adding_to_a_preset_keeps_another_familys_controls() {
     library
         .save("Night", |id| Scope::All.holds(id, Classic), classic)
         .unwrap();
-    let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+    let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
     settings.exposure = -1.;
     let merrill = Scope::All.entries(&settings, Merrill);
     library

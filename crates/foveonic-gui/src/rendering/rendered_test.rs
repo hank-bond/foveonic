@@ -22,12 +22,12 @@ impl Stored for Image {
     fn window(&self) -> [u32; 4] {
         [0, 0, 1, 1]
     }
-    fn supports_regions(&self, _: &Settings) -> bool {
+    fn supports_regions(&self, _: &RenderRequest) -> bool {
         true
     }
 }
 impl Rendered for Image {
-    fn matches(&self, _: &RenderRequest) -> bool {
+    fn matches(&self, _: &PreviewRequest) -> bool {
         true
     }
     fn same_edits(&self, _: &Self) -> bool {
@@ -107,10 +107,10 @@ fn retaining_drops_only_rejected_keys() {
     assert_eq!(images.images().count(), 1);
 }
 
-fn request(revision: u64, exposure: f32) -> RenderRequest {
-    let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-    settings.exposure = exposure;
-    RenderRequest {
+fn request(revision: u64, exposure: f32) -> PreviewRequest {
+    let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.exposure = exposure;
+    PreviewRequest {
         detail: true,
         framing_preview: false,
         calibration: None,
@@ -119,7 +119,6 @@ fn request(revision: u64, exposure: f32) -> RenderRequest {
         path: "photo.x3f".into(),
         settings,
         preview_scale: foveonic::render::Scale::NATIVE,
-        processing_quality: foveonic::render::ProcessingQuality::Quality,
         output: "final".into(),
         comparison: false,
     }

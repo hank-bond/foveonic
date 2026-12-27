@@ -7,7 +7,7 @@ use crate::{
 };
 use eframe::egui;
 use foveonic::{
-    render::{controls::Entries, Settings},
+    render::{controls::Entries, Recipe},
     source::ProcessingFamily,
 };
 
@@ -210,7 +210,7 @@ struct Clipboard {
 /// The clipboard form's version. Another version is refused.
 const CLIPBOARD_VERSION: u32 = 1;
 
-fn clipboard_text(settings: &Settings, family: ProcessingFamily) -> String {
+fn clipboard_text(settings: &Recipe, family: ProcessingFamily) -> String {
     let clipboard = Clipboard {
         foveonic_settings: CLIPBOARD_VERSION,
         entries: foveonic::render::controls::entries(settings, family),
@@ -232,11 +232,11 @@ mod tests {
 
     #[test]
     fn copied_settings_are_the_familys_entries_without_render_parameters() {
-        let mut source = Settings::new("Shade", "Vivid");
+        let mut source = Recipe::new("Shade", "Vivid");
         source.exposure = 0.7;
         source.tone_enabled = false;
         source.merrill_noise_method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
-        source.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
+
         let text = clipboard_text(&source, ProcessingFamily::Quattro);
         let copied = clipboard_entries(&text).unwrap();
         assert_eq!(copied["/exposure"], 0.7);

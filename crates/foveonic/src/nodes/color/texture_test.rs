@@ -171,7 +171,7 @@ fn texture_controls_start_neutral_and_validate() {
     let mut selected = Controls {
         chroma: 0,
         luminance: 4,
-        detail: 0.2,
+        color_smooth_crisp: 0.2,
         banding: 3,
         ..Default::default()
     };

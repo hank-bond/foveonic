@@ -1,9 +1,7 @@
 //! Defines the application settings the app saves and the command line and macOS Finder extensions read: where they are kept, presets, family defaults, recipe sources and preview choices.
 
 use crate::{
-    render::{
-        camera_settings_with, controls::Entries, ProcessingQuality, RecipeDefaults, Settings,
-    },
+    render::{camera_settings_with, controls::Entries, ProcessingQuality, Recipe, RecipeDefaults},
     source::{Metadata, ProcessingFamily, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -141,7 +139,7 @@ impl Library {
         &self,
         source: &RecipeSource,
         family: ProcessingFamily,
-        saved: Option<&Settings>,
+        saved: Option<&Recipe>,
     ) -> Result<Cow<'_, Entries>> {
         Ok(match source {
             RecipeSource::Camera => Cow::Owned(Entries::new()),
@@ -226,7 +224,7 @@ impl SharedSettings {
     }
     /// The settings a Finder preview renders this photograph with, before
     /// preview size and quality. A chosen recipe this camera cannot use is an error.
-    pub fn preview_recipe(&self, metadata: &Metadata) -> Result<Settings> {
+    pub fn preview_recipe(&self, metadata: &Metadata) -> Result<Recipe> {
         let record = &metadata.record;
         let source = match self.preview_choice(record.family) {
             PreviewRecipe::CameraDefaults => RecipeSource::Camera,

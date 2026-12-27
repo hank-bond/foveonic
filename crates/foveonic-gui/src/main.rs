@@ -68,7 +68,7 @@ mod widgets;
 
 use eframe::{egui, egui_wgpu};
 use foveonic::{
-    render::{Engine, Settings},
+    render::{Engine, Recipe},
     source::Metadata,
 };
 use preferences::{FolderMode, Section};
@@ -77,6 +77,21 @@ use std::{path::PathBuf, sync::Arc};
 
 const TOOLS_MIN_WIDTH: f32 = 300.;
 const TOOLS_DEFAULT_WIDTH: f32 = 330.;
+
+fn next_folder(
+    loader: &folder_loader::Loader,
+    edits: &mut sidecars::Session,
+) -> Option<folder_loader::Ready> {
+    // Paste replies still belong to the old folder. The loader keeps the newest scan.
+    if edits.applying() {
+        return None;
+    }
+    let ready = loader.receive()?;
+    if let Ok((_, mode)) = &ready.result {
+        edits.set_memory_only(*mode == FolderMode::Import);
+    }
+    Some(ready)
+}
 
 /// The state id of a workspace panel, which egui keys under the root `Ui`.
 fn panel_id(ctx: &egui::Context, name: &str) -> egui::Id {
@@ -481,7 +496,7 @@ impl App {
             .request(path, folder_loader::Mode::Fixed(mode));
     }
     fn receive_folder(&mut self) {
-        let Some(reply) = self.folder_loader.receive() else {
+        let Some(reply) = next_folder(&self.folder_loader, &mut self.sidecars) else {
             return;
         };
         let path = reply.path.clone();
@@ -496,9 +511,7 @@ impl App {
                     .cache
                     .folder_opened(|path| browser.contains(path));
                 self.previews.invalidate();
-                // The old source-write policy stays in force until discovery succeeds.
                 self.browser.import_mode = mode == FolderMode::Import;
-                self.sidecars.set_memory_only(self.browser.import_mode);
                 // Held photos load their settings again once the new listing has
                 // read their summaries, so loaded settings always have a known
                 // family. This also drops Import review's in-memory edits.
@@ -544,7 +557,7 @@ impl App {
         &self,
         path: &std::path::Path,
         frame: &worker::RenderResult,
-        settings: &Settings,
+        settings: &Recipe,
     ) -> bool {
         frame.request.path == path
             && frame.is_photographic()
@@ -605,7 +618,7 @@ impl App {
         self.selected_settings().is_some()
     }
     /// The selected photo's settings, once loaded.
-    pub(crate) fn selected_settings(&self) -> Option<&Settings> {
+    pub(crate) fn selected_settings(&self) -> Option<&Recipe> {
         self.multi_edit.settings(self.selected.as_deref()?)
     }
     /// The selected photo's camera family, once its summary is read.
@@ -929,8 +942,9 @@ impl App {
                 let [l, t, r, b] = frame
                     .request
                     .settings
+                    .recipe
                     .rotation
-                    .framing_bounds(frame.camera_extent(), frame.request.settings.crop)
+                    .framing_bounds(frame.camera_extent(), frame.request.settings.recipe.crop)
                     .map(|v| v as f32);
                 let framing = egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
                 let visible = self.viewport().visible_uv().intersect(framing);
@@ -1035,7 +1049,7 @@ impl App {
                     .processing_selection(self.selected.as_deref())
                     .as_slice()
                     == self.selected.as_slice();
-                let process_blocker = self.import.process_blocker(&self.browser).or_else(|| {
+                let process_blocker = self.import.process_blocker(&self.browser, &self.sidecars).or_else(|| {
                     (!self.browser.import_mode && only_current && !export_ready).then_some(
                         "Waiting for a valid photo recipe. Check Log for edit or camera-setting errors.",
                     )
@@ -1295,7 +1309,7 @@ impl App {
                             .map(|path| self.browser.summary(path));
                         let metadata = self.selected_metadata();
                         let family = self.selected_family();
-                        let placeholder = Settings::default();
+                        let placeholder = Recipe::default();
                         let settings = self
                             .selected
                             .as_deref()
@@ -1427,7 +1441,7 @@ impl App {
         } else {
             pair_width
         };
-        let placeholder = Settings::default();
+        let placeholder = Recipe::default();
         let settings = self
             .selected
             .as_deref()
@@ -1772,7 +1786,7 @@ impl App {
     }
 }
 impl photo_tools::PickPhotos for App {
-    fn settings(&self, path: &std::path::Path) -> Option<&Settings> {
+    fn settings(&self, path: &std::path::Path) -> Option<&Recipe> {
         self.multi_edit.settings(path)
     }
     fn editing(&self) -> &[PathBuf] {
@@ -1829,16 +1843,16 @@ impl eframe::App for App {
                 self.busy,
             );
         }
-        self.receive_folder();
-        self.import.update(&mut self.browser);
-        photo_tools::source(ctx, self.selected.as_deref());
-        photo_tools::displayed(ctx, &self.viewport_selection);
         self.sidecars.receive();
         let (applied, kept) = self.sidecars.take_applied();
         for path in &applied {
             self.previews.invalidate_path(path);
         }
         self.report_kept(&kept);
+        self.receive_folder();
+        self.import.update(&mut self.browser);
+        photo_tools::source(ctx, self.selected.as_deref());
+        photo_tools::displayed(ctx, &self.viewport_selection);
         if self
             .smoke
             .as_ref()
@@ -2064,7 +2078,9 @@ impl eframe::App for App {
                 "requested_workspace",
                 serde_json::json!({
                     "source":self.selected.as_deref().map(crate::support::path),"revision":self.view_images.last_request_id(),
-                    "settings":self.selected_settings().map(foveonic::support::settings_snapshot),"range_preview":self.range_preview,"quality":self.preferences.value.processing_quality,"output":self.output,
+                    "settings":self.selected.as_deref()
+                        .and_then(|path| self.look_settings(path, crate::editor::Rendition::Current))
+                        .as_ref().map(foveonic::support::settings_snapshot),"range_preview":self.range_preview,"quality":self.preferences.value.processing_quality,"output":self.output,
                 }),
             );
             self.support_context_due = None;
@@ -2116,7 +2132,7 @@ impl DiscardTextures for egui::FullOutput {
 mod tests {
     #[test]
     fn restored_recipes_normalize_unavailable_inspection_before_rendering() {
-        let settings = foveonic::render::Settings::new("Sunlight", "Standard");
+        let settings = foveonic::render::Recipe::new("Sunlight", "Standard");
         let mut output = "noise.layers".to_owned();
         let mut channel = 2;
         super::inspect::normalize(

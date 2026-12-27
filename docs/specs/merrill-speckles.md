@@ -2,12 +2,12 @@
 summary: "Merrill Noise owns reference and Compact speckle detection with shared three-layer Compact repair."
 kind: reference
 status: accepted
-implementation: conforming
+implementation: incomplete
 ---
 
 # Merrill speckles
 
-The Speckles control must move from Corrections into Noise for Merrill Color and Monochrome. Camera-record Bad pixels remains in Corrections. Noise-scoped recipes must copy the speckle enable state and settings. Corrections-scoped recipes must preserve them. Explicit Noise bypass must disable speckle processing while retaining the authored settings. Other camera families retain their existing correction scope.
+For Merrill Color and Monochrome, Noise-scoped recipes must copy the speckle enable state and settings. Explicit Noise bypass must disable speckle processing while retaining the authored settings. Camera-record repair follows the [family control contract](./family-controls.md#requirements).
 
 Reference must remain the default and reproduce the existing detector at native resolution and threshold 1. The threshold control multiplies camera-derived thresholds, with lower values detecting more outliers. The Compact threshold slider must have a lower limit of 0.2. On reduced working grids, both methods must target bright extrema only. Native Reference retains its dark-extremum detector. Threshold tables remain scaled for independent noise in area-averaged samples. Raising every threshold to protect natural dark detail must not replace this distinction, since that can miss genuine bright defects.
 

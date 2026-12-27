@@ -1,6 +1,6 @@
 //! Retains native and reduced working photos in recency order and protects each one while a render holds its guard.
 
-use super::{Engine, NativePhoto, PhotoRender, ReducedPhoto, Settings};
+use super::{Engine, NativePhoto, PhotoRender, ReducedPhoto, RenderRequest};
 use crate::{
     priority::Priority,
     profile::Profile,
@@ -333,7 +333,7 @@ impl WorkingSet {
         drop(guard);
         result.map(Some)
     }
-    pub fn reduced_settings(&self, photo: u64) -> Option<&Settings> {
+    pub fn reduced_settings(&self, photo: u64) -> Option<&RenderRequest> {
         self.reduced(photo)
             .and_then(|session| session.last_settings.as_deref())
     }
@@ -506,7 +506,7 @@ impl WorkingSet {
         engine: &Engine,
         photo: u64,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         purpose: Purpose,
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -533,7 +533,7 @@ impl WorkingSet {
         &mut self,
         engine: &Engine,
         photo: u64,
-        settings: &Settings,
+        settings: &RenderRequest,
         purpose: Purpose,
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -545,7 +545,7 @@ impl WorkingSet {
         &mut self,
         engine: &Engine,
         photo: u64,
-        settings: &Settings,
+        settings: &RenderRequest,
         purpose: Purpose,
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -566,7 +566,7 @@ impl WorkingSet {
         &mut self,
         engine: &Engine,
         photo: u64,
-        settings: &Settings,
+        settings: &RenderRequest,
         purpose: Purpose,
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -834,7 +834,7 @@ mod tests {
         let root = crate::test_originals();
         let engine = Engine::new().unwrap();
         let mut working = WorkingSet::new();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(8).unwrap();
         let mut images = Vec::new();
         for (photo, name) in [(1, "blue-parking-sign.x3f"), (2, "merrill-hazy-coast.x3f")] {
@@ -936,7 +936,7 @@ mod tests {
         ));
         assert!(working.guard(key(1)).is_ok());
         let mut unavailable = settings.clone();
-        unavailable.color_mode = "unavailable-test-color-mode".into();
+        unavailable.recipe.color_mode = "unavailable-test-color-mode".into();
         assert!(working
             .render_reduced(
                 &engine,
@@ -986,7 +986,7 @@ mod tests {
         let source = Arc::new(Source::open(path).unwrap());
         let engine = Engine::new().unwrap();
         let mut working = WorkingSet::new();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(8).unwrap();
         working
             .insert_native(1, NativePhoto::new(source.clone()), &engine, Purpose::Edit)

@@ -7,9 +7,9 @@ use crate::{
     widgets,
 };
 use eframe::egui;
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 
-pub(super) fn show(ui: &mut egui::Ui, settings: &Settings) -> bool {
+pub(super) fn show(ui: &mut egui::Ui, settings: &Recipe) -> bool {
     let mut changed = false;
     widgets::parameter_group(ui, |ui| {
         let column = common::LabelColumn::new(ui);

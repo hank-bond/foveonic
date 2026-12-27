@@ -72,7 +72,7 @@ fn the_release_check_settings_choose_a_merrill_preset_without_color() {
 #[test]
 #[ignore = "gpu originals"]
 fn previews_follow_the_applications_size_and_recipe_choices() {
-    use foveonic::render::{camera_settings, controls, Settings};
+    use foveonic::render::{camera_settings, controls, Recipe};
     use foveonic::shared_settings::{PreviewRecipe, PreviewResolution, SharedSettings};
     use foveonic::source::{ProcessingFamily, Source};
     let path = photograph("blue-parking-sign.x3f");
@@ -85,7 +85,7 @@ fn previews_follow_the_applications_size_and_recipe_choices() {
     );
 
     let metadata = Source::open(&path).unwrap().metadata;
-    let muted = Settings {
+    let muted = Recipe {
         saturation: 0.,
         ..camera_settings(&metadata.record, None).unwrap()
     };

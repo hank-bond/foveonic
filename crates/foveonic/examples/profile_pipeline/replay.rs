@@ -3,7 +3,7 @@
 use foveonic::{
     image::Shown,
     profile::RenderSettingsSnapshot,
-    render::{ProcessingQuality, Scale, Settings},
+    render::{ProcessingQuality, RenderRequest, Scale},
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ pub struct Request {
     pub source: PathBuf,
     pub output: String,
     #[serde(rename = "settings_snapshot", with = "snapshot")]
-    pub settings: Settings,
+    pub settings: RenderRequest,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_grid: Option<Grid>,
 }
@@ -43,7 +43,7 @@ mod snapshot {
     use super::*;
 
     pub fn serialize<S: serde::Serializer>(
-        settings: &Settings,
+        settings: &RenderRequest,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         RenderSettingsSnapshot::from(settings).serialize(serializer)
@@ -51,7 +51,7 @@ mod snapshot {
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Settings, D::Error> {
+    ) -> Result<RenderRequest, D::Error> {
         Ok(RenderSettingsSnapshot::deserialize(deserializer)?.into_settings())
     }
 }
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn replay_preserves_transient_settings_and_rejects_a_legacy_recipe() {
-        let settings = Settings {
+        let settings = RenderRequest {
             parameters: RenderParameters {
                 working_scale: Scale::new(4).unwrap(),
                 processing_quality: ProcessingQuality::Speed,
@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&request).unwrap(), input);
 
         let legacy =
-            serde_json::json!({"label":"quarter","source":"leaves.x3f","settings":settings});
+            serde_json::json!({"label":"quarter","source":"leaves.x3f","settings":settings.recipe});
         assert!(serde_json::from_value::<Request>(legacy).is_err());
     }
 }

@@ -92,7 +92,7 @@ fn preview_storage_policy_avoids_unused_handoffs_and_source_access() {
         processing_version: Some([3, 1, 2, 0]),
         ..Default::default()
     });
-    let mut settings = crate::render::Settings::new("Sunlight", "Standard");
+    let mut settings = crate::render::Recipe::new("Sunlight", "Standard");
     let preview = fixture.write([100; 3]).preview;
     fs::remove_file(&fixture.source).unwrap();
     assert!(!cache.permits_preview_storage(&settings));
@@ -184,7 +184,7 @@ fn separately_prepared_preview_keeps_container_bytes_and_revalidates_publication
     let prepared = crate::decode_pool::cpu(|| prepare(fixture.write([1, 2, 3]))).unwrap();
     sidecar::save(
         &fixture.source,
-        &crate::render::Settings {
+        &crate::render::Recipe {
             exposure: 0.5,
             ..Default::default()
         },
@@ -226,7 +226,7 @@ fn preview_reuses_only_the_same_source_and_recipe_and_obeys_policy() {
     assert!(cache.preview(&other).is_none());
     sidecar::save(
         &fixture.source,
-        &crate::render::Settings::new("Sunlight", "Standard"),
+        &crate::render::Recipe::new("Sunlight", "Standard"),
     )
     .unwrap();
     assert!(cache.preview(&fixture.source).is_none());
@@ -281,7 +281,7 @@ fn an_outside_recipe_edit_stops_an_older_preview_beside_a_selection_record() {
     assert!(cache.preview(&fixture.source).is_some());
     sidecar::save(
         &fixture.source,
-        &crate::render::Settings::new("Shade", "Vivid"),
+        &crate::render::Recipe::new("Shade", "Vivid"),
     )
     .unwrap();
     assert!(cache.selection(&fixture.source).is_some());
@@ -304,7 +304,7 @@ fn stale_recipe_jobs_cannot_replace_rendered_previews() {
     let stale = fixture.write([200, 50, 10]);
     sidecar::save(
         &fixture.source,
-        &crate::render::Settings::new("Shade", "Vivid"),
+        &crate::render::Recipe::new("Shade", "Vivid"),
     )
     .unwrap();
     write_checked(&root, stale, &Settings::default(), &|| true).unwrap();
@@ -357,8 +357,9 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
     let cache = Cache::at(fixture.root.join("cache"));
     cache.control.lock().unwrap().settings = Settings::default();
     let activity = cache.priority().demand(crate::priority::Priority::Viewport);
-    let settings = crate::render::Settings::new("Sunlight", "Standard");
-    sidecar::save(&fixture.source, &settings).unwrap();
+    // An earlier Quattro sidecar can leave the capture's noise implicit.
+    let saved = crate::render::Recipe::default();
+    sidecar::save(&fixture.source, &saved).unwrap();
     let mut metadata = Metadata::synthetic(
         crate::source::ProcessingFamily::Quattro,
         [8, 6],
@@ -373,6 +374,11 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
         ..Default::default()
     });
     metadata.record.extent.orientation = 90;
+    let (settings, skipped) = crate::render::RecipeDefaults::default()
+        .open(Some(&saved), &metadata.record)
+        .unwrap();
+    assert!(skipped.is_empty());
+    assert!(settings.reconstruction.is_some());
     let mut edited = settings.clone();
     edited.exposure = 1.;
     cache

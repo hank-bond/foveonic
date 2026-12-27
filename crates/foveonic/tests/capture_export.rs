@@ -4,7 +4,7 @@ use foveonic::{
     importing::ConflictPolicy,
     output::{EncodingOptions, Format},
     render::read_summary,
-    render::{Engine, Settings},
+    render::{Engine, RenderRequest},
     source::Source,
 };
 use serde_json::{json, Value};
@@ -95,9 +95,9 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
     );
     // Export must use loaded metadata even after the source path disappears.
     fs::remove_file(&local).unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.rotation.turns = 1;
-    settings.crop.bounds = [0.25, 0.25, 0.75, 0.75];
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.rotation.turns = 1;
+    settings.recipe.crop.bounds = [0.25, 0.25, 0.75, 0.75];
     settings.parameters.output_size = Some(OUTPUT_SIZE);
     let engine = Engine::new().unwrap();
     let destination = directory
@@ -112,13 +112,17 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
                 jxl_effort: 1,
                 ..Default::default()
             },
-            tiff_color_space: None,
             conflict: ConflictPolicy::Rename,
-            sections: Default::default(),
         },
     };
-    let export =
-        foveonic::export::Export::plan(&settings, &source.metadata, &local, &output).unwrap();
+    let export = foveonic::export::Export::plan(
+        &settings.recipe,
+        &settings.parameters,
+        &source.metadata,
+        &local,
+        &output,
+    )
+    .unwrap();
     let source = std::sync::Arc::new(source);
     foveonic::export::Exporter::new(engine).run(
         &[export],

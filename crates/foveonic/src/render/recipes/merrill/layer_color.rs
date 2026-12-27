@@ -83,16 +83,16 @@ pub(super) fn prepare_color_field(
 #[cfg(test)]
 pub(crate) fn test_color_field(
     metadata: &Metadata,
-    settings: &crate::render::Settings,
+    settings: &crate::render::RenderRequest,
 ) -> color_field::Prepared {
-    let repair = super::repair::prepare(metadata, settings.repair.unwrap()).unwrap();
+    let repair = super::repair::prepare(metadata, settings.recipe.repair.unwrap()).unwrap();
     prepare_color_field(
         metadata,
-        &settings.white_balance,
-        gains(metadata, &settings.white_balance).unwrap(),
+        &settings.recipe.white_balance,
+        gains(metadata, &settings.recipe.white_balance).unwrap(),
         None,
         Some(repair.recorded_pixels()),
-        settings.color_field,
+        settings.recipe.color_field,
     )
     .unwrap()
 }

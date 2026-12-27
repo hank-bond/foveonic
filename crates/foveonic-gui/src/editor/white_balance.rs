@@ -5,14 +5,14 @@ use crate::{
     rendering::worker::{ColorPickReply, ColorPickRequest, ColorPickTool},
 };
 use eframe::egui;
-use foveonic::render::{Settings, WhiteBalanceBias};
+use foveonic::render::{Recipe, WhiteBalanceBias};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Pending {
     token: u64,
     path: PathBuf,
-    expected: Settings,
+    expected: Recipe,
     result: Option<Result<WhiteBalanceBias, String>>,
 }
 
@@ -117,7 +117,7 @@ pub fn photo(
     response: &egui::Response,
     uv: Option<[f32; 2]>,
     path: &Path,
-    settings: &Settings,
+    settings: &Recipe,
     allowed: bool,
 ) -> (Option<WhiteBalanceBias>, Option<ColorPickRequest>) {
     let mut s = state(ui.ctx());
@@ -167,7 +167,7 @@ pub fn photo(
                 tool: ColorPickTool::WhiteBalance,
                 token: s.token,
                 path: path.to_owned(),
-                settings: settings.clone(),
+                recipe: settings.clone(),
                 uv,
             });
             photo_tools::release(ui.ctx(), Tool::WhiteBalance);
@@ -189,7 +189,7 @@ mod tests {
         s.pending = Some(Pending {
             token: s.token,
             path: "photo.x3f".into(),
-            expected: Settings::default(),
+            expected: Recipe::default(),
             result: None,
         });
         let token = s.token;
@@ -215,9 +215,9 @@ mod tests {
         for stale in [false, true] {
             let ctx = egui::Context::default();
             toggle(&ctx);
-            let mut settings = Settings::default();
+            let mut settings = Recipe::default();
             let mut tick = 0.;
-            let mut frame = |settings: &mut Settings, events: Vec<egui::Event>| {
+            let mut frame = |settings: &mut Recipe, events: Vec<egui::Event>| {
                 tick += 0.1;
                 let mut result = (false, None);
                 let _ = ctx

@@ -24,9 +24,9 @@ fn wait_for(mut predicate: impl FnMut() -> bool) {
 
 #[test]
 fn settings_snapshot_preserves_transient_inputs_without_changing_sidecars() {
-    use crate::render::{ProcessingQuality, Scale, Settings};
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.exposure = -0.75;
+    use crate::render::{ProcessingQuality, RenderRequest, Scale};
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.exposure = -0.75;
     settings.parameters.dehaze_estimate = true;
     settings.parameters.processing_sections.noise = false;
     settings.parameters.working_scale = Scale::new(8).unwrap();
@@ -35,7 +35,7 @@ fn settings_snapshot_preserves_transient_inputs_without_changing_sidecars() {
     settings.parameters.color_range_preview = Some(2);
     settings.parameters.adaptive_tone_tuning.natural.blacks = 0.2;
     let before = settings.clone();
-    let authored = serde_json::to_value(&settings).unwrap();
+    let authored = serde_json::to_value(&settings.recipe).unwrap();
     let snapshot = settings_snapshot(&settings);
     let transient = json!({
         "dehaze_estimate":true,
@@ -57,8 +57,8 @@ fn settings_snapshot_preserves_transient_inputs_without_changing_sidecars() {
         .extend(transient.as_object().unwrap().clone());
     assert_eq!(snapshot, expected);
     assert_eq!(settings, before);
-    assert_eq!(serde_json::to_value(&settings).unwrap(), authored);
-    settings.exposure = 1.;
+    assert_eq!(serde_json::to_value(&settings.recipe).unwrap(), authored);
+    settings.recipe.exposure = 1.;
     settings.parameters.processing_quality = ProcessingQuality::Quality;
     settings.parameters.working_scale = Scale::NATIVE;
     settings.parameters.preview_region = None;
@@ -69,8 +69,12 @@ fn settings_snapshot_preserves_transient_inputs_without_changing_sidecars() {
 
 #[test]
 fn requested_and_effective_export_snapshots_keep_distinct_frozen_policies() {
-    use crate::render::{ProcessingQuality, Scale, Settings};
-    let requested = Settings {
+    use crate::render::{ProcessingQuality, RenderRequest, Scale};
+    let requested = RenderRequest {
+        recipe: crate::render::Recipe {
+            exposure: 0.75,
+            ..Default::default()
+        },
         parameters: crate::render::RenderParameters {
             working_scale: Scale::new(8).unwrap(),
             processing_quality: ProcessingQuality::Speed,
@@ -79,12 +83,10 @@ fn requested_and_effective_export_snapshots_keep_distinct_frozen_policies() {
             dehaze_estimate: true,
             ..Default::default()
         },
-        exposure: 0.75,
-        ..Default::default()
     };
     let mut effective = requested.for_export();
     effective.parameters.processing_sections.noise = false;
-    effective.white_balance = "Sunlight".into();
+    effective.recipe.white_balance = "Sunlight".into();
     let context = json!({"requested":settings_snapshot(&requested),"effective":settings_snapshot(&effective)});
     assert_eq!(context["requested"]["working_scale"], 8);
     assert_eq!(context["requested"]["processing_quality"], "speed");
@@ -102,7 +104,7 @@ fn requested_and_effective_export_snapshots_keep_distinct_frozen_policies() {
     assert_eq!(context["effective"]["dehaze_estimate"], false);
     assert_eq!(context["effective"]["processing_sections"]["noise"], false);
     assert_eq!(context["effective"]["white_balance"], "Sunlight");
-    effective.exposure = -1.;
+    effective.recipe.exposure = -1.;
     effective.parameters.processing_sections.noise = true;
     assert_eq!(context["effective"]["exposure"], 0.75);
     assert_eq!(context["effective"]["processing_sections"]["noise"], false);

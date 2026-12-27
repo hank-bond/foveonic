@@ -6,21 +6,21 @@ use crate::{
     interactive::Execution,
     nodes::color::color_mode,
     profile::Profile,
-    render::{Engine, Settings},
+    render::{Engine, RenderRequest},
     source::{Result, Source},
 };
 
 pub(super) fn build(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
     // Reject an unknown selected look before running the unselected technical recipe.
-    if !settings.is_monochrome() {
+    if !settings.recipe.is_monochrome() {
         profile.measure("prepare DNG presentation mode", || {
-            color_mode::prepare(&source.metadata, &settings.color_mode)
+            color_mode::prepare(&source.metadata, &settings.recipe.color_mode)
         })?;
     }
     match technical::build(

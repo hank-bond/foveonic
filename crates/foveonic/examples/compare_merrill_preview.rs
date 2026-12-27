@@ -4,7 +4,7 @@ use foveonic::{
     image::RenderedImage,
     inspection::Content,
     profile::{Mode, Profile},
-    render::{Engine, NativePhoto, Scale, Settings, TiffColorSpace},
+    render::{Engine, NativePhoto, RenderRequest, Scale, TiffColorSpace},
     source::{Result, Source},
 };
 use image::ImageEncoder;
@@ -25,14 +25,14 @@ const SCENES: [&str; 6] = [
 const ROUNDS: usize = 4;
 const JPEG_QUALITY: u8 = 100;
 
-fn settings(variant: &str) -> Settings {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
+fn settings(variant: &str) -> RenderRequest {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = Some(Default::default());
     settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     if variant != "full" {
         settings.parameters.working_scale = Scale::new(2).unwrap();
     }
-    settings.despeckle = variant != "skip-speckle";
+    settings.recipe.despeckle = variant != "skip-speckle";
     settings
 }
 
@@ -53,7 +53,7 @@ fn complete(
 fn session_image(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Result<RenderedImage> {
     let artifact = engine
         .render_native_photo(
@@ -123,7 +123,7 @@ fn main() -> Result<()> {
                 let before = engine.gpu_activity();
                 let (image, milliseconds) =
                     complete(&engine, || engine.render(&source, &settings, &mut profile))?;
-                runs.push(json!({"variant":variant,"round":round,"warmup":round==0,"milliseconds":milliseconds,"profile":profile,"activity":engine.gpu_activity().since(before),"settings":settings}));
+                runs.push(json!({"variant":variant,"round":round,"warmup":round==0,"milliseconds":milliseconds,"profile":profile,"activity":engine.gpu_activity().since(before),"settings":settings.recipe}));
                 if round == ROUNDS - 1 {
                     assets.insert(variant.into(), asset(&engine, &image, &directory, variant)?);
                 }
@@ -135,10 +135,10 @@ fn main() -> Result<()> {
             let mut session = NativePhoto::new(source.clone());
             let mut selected = settings(variant);
             let (_, first) = complete(&engine, || session_image(&engine, &mut session, &selected))?;
-            selected.exposure = 0.5;
+            selected.recipe.exposure = 0.5;
             let (_, edit) = complete(&engine, || session_image(&engine, &mut session, &selected))?;
             let mut full = settings("full");
-            full.exposure = selected.exposure;
+            full.recipe.exposure = selected.recipe.exposure;
             let (_, refinement) =
                 complete(&engine, || session_image(&engine, &mut session, &full))?;
             sessions.push(json!({"variant":variant,"first_ms":first,"exposure_edit_ms":edit,"full_refinement_ms":refinement}));

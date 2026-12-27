@@ -2,12 +2,12 @@
 summary: "Merrill GPU reconstruction separates noise cleanup from independently sized Fine and Coarse brightness detail."
 kind: reference
 status: accepted
-implementation: conforming
+implementation: incomplete
 ---
 
 # Detail and noise processing
 
-This specification describes Merrill color reconstruction. [Monochrome rendering](./monochrome-rendering.md) and Quattro retain their own algorithms and settings. The [family control requirements](./family-controls.md#requirements) describe how Merrill Fine Detail spans modes. The owner accepted the neutral portrait rendering and selected this approach to replace the earlier reference residual-gain restoration.
+This specification describes Merrill color reconstruction. [Monochrome rendering](./monochrome-rendering.md) and Quattro retain their own algorithms and mode-specific settings. The [family control requirements](./family-controls.md#requirements) describe the planned sharing of the Merrill Detail switch, amounts and sizes across modes. The owner accepted the neutral portrait rendering and selected this approach to replace the earlier reference residual-gain restoration.
 
 ## Requirements
 
@@ -31,7 +31,7 @@ With Fine Amount away from one and Coarse Amount at one, restoration and inspect
 
 Both detail amounts start at one. At those values, the bands recombine neutrally and the spatial pyramid is skipped, including for the neutral change map. One effective-control resolver treats disabled and neutral detail identically for recipe construction, inspection availability and GPU preparation. Saved enable choices and sizes remain unchanged. With Noise off and Detail neutral, the recipe bypasses the entire optional filtering foundation. When luminance cleanup is zero, photographic texture processing must not depend on luminance diffusion or pattern conditioning. Explicit inspection of those stages may still run them. Column-only cleanup must not require the filtered base. Lower amounts deliberately soften their bands. These frequency bands cannot distinguish hair from pores at the same scale.
 
-Restoration stays in calibrated sensor tiles. The tiles are stitched into one layer image before camera color conversion and ColorDQ, which each run once on that image. ColorDQ uses its camera-derived amount with the middle-preset cap unless manually set. [Final sharpening](./native-sharpening.md) remains a separate edit using the actual reconstructed RGB. Merrill color Auto sharpening uses the camera noise-table base. Manual sharpening retains its meaning.
+Restoration stays in calibrated sensor tiles. The tiles are stitched into one layer image before camera color conversion and ColorDQ, which each run once on that image. ColorDQ uses its camera-derived amount with the middle-preset cap. [Final sharpening](./native-sharpening.md) remains a separate edit using the actual reconstructed RGB. Merrill color Auto sharpening uses the camera noise-table base. Manual sharpening retains its meaning.
 
 ### Weak-reference chroma safeguard
 
@@ -45,9 +45,9 @@ The safeguard must share GUI, CLI, TIFF, DNG, native, reduced and regional proce
 
 ## Controls and inspection
 
-`Settings::reconstruction` stores shared `noise::Controls`. Merrill has independent Noise and Detail section checkboxes, styled with the same subdued text as other section headings. Noise contains a Method dropdown followed by Chroma, Luma and Banding rows. Reference remains the default method. The optional [multiscale methods](./merrill-multiscale-noise.md) add joint layer filtering with Rows or Rows + Columns shield correction through the same Noise section. Detail contains Fine and Coarse amounts, each paired with a Size row inside its linked group without additional indentation. Unchecked sections keep their controls visible but disabled so the layout remains stable. Each section sizes its own compact label column. Slider tracks and numeric fields remain aligned within each section. Numeric fields should fit normal signed values without an extra em of unused width. ColorDQ gain remains under Noise → Advanced with its existing automatic/manual toggle.
+`Recipe::reconstruction` stores shared `noise::Controls`. Merrill has independent Noise and Detail section checkboxes, styled with the same subdued text as other section headings. Noise contains a Method dropdown followed by Chroma, Luma and Banding rows. Reference remains the default method. The optional [multiscale methods](./merrill-multiscale-noise.md) add joint layer filtering with Rows or Rows + Columns shield correction through the same Noise section. Detail contains Fine and Coarse amounts, each paired with a Size row inside its linked group without additional indentation. Unchecked sections keep their controls visible but disabled so the layout remains stable. Each section sizes its own compact label column. Slider tracks and numeric fields remain aligned within each section. Numeric fields should fit normal signed values without an extra em of unused width. The pipeline owns ColorDQ gain. It has no recipe field, widget or command-line option.
 
-Disabling a section must preserve all its values. Disabled Detail uses unit Fine/Coarse amounts and skips the spatial detail pyramid. Disabled Noise bypasses chroma/luma cleanup and column correction. Detail can still use the filtered sensor base to separate its frequency bands. Disabling both groups bypasses their tile processing. An enabled neutral Detail section with Noise off takes the same bypass. Automatic ColorDQ follows Noise independently of Detail. Explicit ColorDQ gain remains authoritative, including zero. Shared sensor corrections remain independently selectable. Reduced overviews honor both groups and ColorDQ under either processing-quality policy.
+Disabling a section must preserve all its values. Disabled Detail uses unit Fine/Coarse amounts and skips the spatial detail pyramid. Disabled Noise bypasses chroma/luma cleanup and column correction. Detail can still use the filtered sensor base to separate its frequency bands. Disabling both groups bypasses their tile processing. An enabled neutral Detail section with Noise off takes the same bypass. Automatic ColorDQ follows Noise independently of Detail. Camera-record repair remains active when Noise is disabled. Reduced overviews honor both groups and ColorDQ under either processing-quality policy.
 
 CLI controls are `--reconstruction` and `--no-reconstruction`, `--noise` and `--no-noise`, `--detail-restoration` and `--no-detail-restoration`, `--merrill-noise-method`, `--chroma-noise`, `--luma-noise`, `--banding-noise`, `--fine-detail`, `--coarse-detail`, `--fine-size`, and `--coarse-size`. Any of them except `--no-reconstruction` enables reconstruction, starting from the camera family's defaults. `--no-reconstruction` turns Classic processing off. Merrill and Quattro turn noise and detail off with `--no-noise` and `--no-detail-restoration`, and refuse `--no-reconstruction`. `--smooth-crisp` belongs to Quattro. They come from the engine's [control table](../../crates/foveonic/src/render/controls.rs).
 
@@ -79,4 +79,4 @@ Checks cover fixed camera-base parameters, independent cleanup endpoints, signed
 
 Weak-reference checks cover false-color repair, noisy but correct color, supported detail, active bounds, zero cleanup, nonneutral texture, matrix neutrality and cache dependencies. Seven Merrill photographs across all five Chroma choices compare the fused output with the approved standalone correction. Final photographic continuation is checked separately. Completed texture timings compare the fused pass with the pre-adoption baseline. Appearance-cache revision changes invalidate older rendered previews without discarding decoded source bundles.
 
-Merrill speckle controls belong to Noise as specified in [Merrill speckles](./merrill-speckles.md). Camera-record pixel repair retains its Corrections scope.
+Merrill speckle controls belong to Noise as specified in [Merrill speckles](./merrill-speckles.md). The camera pipeline owns camera-record pixel repair.

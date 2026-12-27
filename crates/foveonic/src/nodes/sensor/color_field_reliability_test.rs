@@ -100,11 +100,11 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     use crate::{
         inspection::Content,
         profile::Profile,
-        render::{Engine, Settings},
+        render::{Engine, RenderRequest},
         source::Source,
     };
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let engine = Engine::new().unwrap();
     let values = engine
         .render_artifacts(

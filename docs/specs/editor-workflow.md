@@ -11,7 +11,17 @@ On-image eyedroppers must be one-shot. A patch or range click must disarm its pi
 
 A recipe that cannot render must leave its editing controls usable, at every processing quality and after reopening the photo from its saved recipe, so the person can repair it. The render's error is reported and the last good image stays.
 
-Each editing section must offer a reset arrow and a preset menu. Tone, Saturation and Color Range have independent scopes, including their methods, amounts and enable switches. Ordinary reset restores that section from the user's configured defaults. Option/Alt-click restores its camera-as-shot baseline instead. Matching controls at the top of Editing apply to the whole photographic recipe. Section actions must leave other sections and workspace state unchanged.
+## Resetting adjustments
+
+Each photograph’s default recipe is its camera recipe with the user’s saved overrides for that camera family applied. This is the starting point for a photograph without saved edits. Reopening an edited photograph leaves its saved recipe separate from the reset baseline.
+
+Double-clicking an adjustment restores just that setting from the default recipe. Option/Alt-double-click uses the camera recipe alone. Each editing section offers a reset arrow with the same choice on click or Option/Alt-click, plus a preset menu. The reset arrow at the top of Editing applies to the whole photographic recipe. Individual and section resets preserve the current color or monochrome rendering and leave unrelated settings and workspace state alone. Tone, Saturation and Color Range have independent section scopes, including their methods, amounts and enable switches.
+
+The GUI resolves the chosen recipe for [each participating photograph](./multi-edit.md#editing-behavior) and submits ordinary edits. A reset restores the recipe’s choice of Auto or a manual value. The recommendation shown by the slider can change without changing that choice. Respect limits imposed by other settings on the same photograph. A shorter displayed track does not truncate a valid saved amount. A reset works while the recommendation is pending because it needs no numeric starting value.
+
+A slider can address one field within a structured control. For a user-created Advanced Color range, restore the adjustment’s neutral value. Double-clicking Saturation preserves the range selection, name, other adjustments and neighboring ranges. A range at the same list position in a different recipe is unrelated.
+
+## Editing menus and layout
 
 Editing and browser popup menus must use adjacent rows with shared font-based padding. Separate meaningful groups once, without empty groups or consecutive separators. Menus must size to their longest label plus shared padding. Shared row measurement must ignore provisional popup width during sizing passes, then fill the measured width when displayed. Dropdown labels and menu rows must use the same intrinsic text measurement. Open dropdowns must account for their own frame padding so ordinary options stay within the closed control’s width. Exclusive choice groups must remain in the same popup, with a non-selectable heading aligned to ordinary items and only their options indented. Choosing an option, clicking outside or pressing Escape dismisses the menu. Clicking a heading must not select anything or dismiss it.
 
@@ -37,14 +47,14 @@ The camera-as-shot baseline resolves the file's recorded WB, color mode and capt
 
 ## Automatic rows
 
-Exposure, Sharpen, ColorDQ and the highlight correction threshold are automatic rows. Auto lives inside the row without a separate button, so automatic rows **must** have the same slider width and alignment as other rows. Their slider and value **must** stay editable while Auto is on.
+Exposure, Sharpen and the highlight correction threshold are automatic rows. Auto lives inside the row without a separate button, so automatic rows **must** have the same slider width and alignment as other rows. Their slider and value **must** stay editable while Auto is on.
 
 - In Auto, the value box **must** use the shared blue selected styling and read `auto`. The slider handle **must** sit on the photo's automatic value and also be blue. Blue styling reflects only the Auto mode. A manual value that equals the automatic value, including a saved default with that number, **must** keep the ordinary styling and stay manual.
 - A small blue vertical mark on the slider track **must** show the automatic value whenever it is known, in Auto and in manual. The slider **must not** snap to it.
-- Command-click on macOS, or Ctrl-click elsewhere, anywhere on the slider (handle or track) or on the value box turns Auto on. The modifier-click **must not** also move the value. A plain click or drag on the slider still sets a manual value. Typing `auto` or `a` in any letter case and pressing Enter also turns it on. Only these two routes turn Auto on. Dragging onto the mark, typing the same number, resetting to a manual default or pasting a manual value **must not**.
+- Command-click on macOS, or Ctrl-click elsewhere, anywhere on the slider (handle or track) or on the value box turns Auto on. The modifier-click **must not** also move the value. A plain click or drag on the slider still sets a manual value. Typing `auto` or `a` in any letter case and pressing Enter also turns it on. A recipe can also restore Auto when applied or reset. Dragging onto the mark, typing the same number, resetting to a manual default or pasting a manual value **must not**.
 - Dragging the slider or value, or typing a number, makes the row manual. The modifier-click on the slider or value box while in Auto keeps the exact automatic value as the manual value, so the modifier-click toggles.
 - Show metadata-derived marks as soon as the metadata and recipe are ready, even if rendering fails. While a recommendation is pending or unavailable, omit its mark and leave a request to turn Auto on unapplied. Exposure without the selected recorded compensation has no mark. An existing Auto exposure then starts a drag at 0 EV.
-- Double-clicking the slider resets the row to its default, as for other rows.
+- Double-clicking follows the [adjustment reset rules](#resetting-adjustments), including when the recipe specifies Auto.
 - With several photos, consider only those [offering the control](./multi-edit.md#editing-behavior). Each follows its own automatic value and an edit moves each from its own value. Differing values read `Multi`. The mark appears only when every photo's automatic value is known and equal. The value box reads `auto` when every photo is in Auto. Turning Auto on needs every photo's automatic value.
 
 The modifier follows the existing navigator convention: ⌘ in help on macOS and Ctrl elsewhere.
@@ -53,4 +63,4 @@ The modifier follows the existing navigator convention: ⌘ in help on macOS and
 
 Automated checks cover scoped copying, independent Noise/Detail resets, preset replacement and persistence, family defaults, preview invalidation, reset modifiers and shortcut routing. Original-file GPU checks cover shared WB and chromatic DNG reprojection on Classic, Merrill, Quattro and Quattro H. Native checks exercise camera/default comparisons, unchanged authored recipes, retained viewport coordinates, reuse of the current GPU image and exclusion of Before frames from photographic preview publication.
 
-Corrections must have an enable checkbox across camera families. Bypass disables its controls and optional Dehaze, highlight restoration and bad-pixel corrections while retaining their saved values. It must stop automatic Dehaze estimation and pending picker edits. Merrill Noise-owned speckles and mandatory camera calibration remain in their own scopes. Corrections presets/defaults/reset include its enable state.
+The [recipe groups](./family-controls.md#requirements) replace the Corrections section. Dehaze and Highlight Recovery remain independently editable. Camera-record repair is automatic. Speckles and shadow neutralisation belong to Noise where available.

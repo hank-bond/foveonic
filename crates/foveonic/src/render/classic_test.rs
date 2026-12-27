@@ -7,11 +7,11 @@ use crate::{inspection::Content, source::Source};
 #[ignore = "gpu originals"]
 fn classic_original_inspection_session_and_tiff() {
     let source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = Some(Default::default());
     settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     // The recovered neutral request adds one unit of signed root-space detail.
-    settings.sharpen_amount = Some(1.);
+    settings.recipe.sharpen_amount = Some(1.);
     let engine = Engine::test_executor();
     let mut profile = Profile::default();
     let names = [
@@ -57,7 +57,7 @@ fn classic_original_inspection_session_and_tiff() {
     };
     let first_bytes = engine.readback_image(&first).unwrap();
     let activity = engine.gpu_activity();
-    settings.exposure = 0.5;
+    settings.recipe.exposure = 0.5;
     let second = engine
         .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
         .unwrap()
@@ -103,7 +103,7 @@ fn classic_calibration_inspection_defers_color_selection() {
     let mut profile = Profile::default();
     // As Shot names the recorded mode; only the final image needs a usable one.
     for (mode, final_renders) in [(crate::render::AS_SHOT, true), ("unavailable", false)] {
-        let settings = Settings::new("Sunlight", mode);
+        let settings = RenderRequest::new("Sunlight", mode);
         let artifacts = engine
             .render_artifacts(&source, &settings, &["calibration.layers"], &mut profile)
             .unwrap();
@@ -131,7 +131,7 @@ fn classic_calibration_inspection_defers_color_selection() {
         .truncate(1);
     metadata.redescribe();
     for mode in ["", "unavailable", "Standard"] {
-        let settings = Settings::new("Sunlight", mode);
+        let settings = RenderRequest::new("Sunlight", mode);
         let artifacts = engine
             .render_artifacts(&source, &settings, &["calibration.layers"], &mut profile)
             .unwrap();
@@ -161,8 +161,8 @@ fn classic_gain_inspection_stops_before_root_detail() {
     );
     metadata.redescribe();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.reconstruction = None;
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = None;
     for divisor in [1, 4] {
         settings.parameters.working_scale = Scale::new(divisor).unwrap();
         let gained = engine
@@ -201,9 +201,9 @@ fn classic_low_iso_filter_toggle_preserves_photographic_and_dng_brightness() {
     let engine = Engine::test_executor();
     let mut means = Vec::new();
     for enabled in [false, true] {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = enabled.then(Default::default);
-        settings.sharpen_amount = Some(0.);
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = enabled.then(Default::default);
+        settings.recipe.sharpen_amount = Some(0.);
         let mut profile = Profile::default();
         let photograph = engine
             .render_artifacts(&source, &settings, &["final"], &mut profile)
@@ -244,10 +244,10 @@ fn classic_low_iso_filter_toggle_preserves_photographic_and_dng_brightness() {
 fn classic_monochrome_original_renders_and_ignores_color_wb() {
     let source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Auto", "Standard");
-    settings.rendering = Rendering::Monochrome;
-    settings.reconstruction = Some(Default::default());
-    settings.sharpen_amount = Some(1.);
+    let mut settings = RenderRequest::new("Auto", "Standard");
+    settings.recipe.rendering = Rendering::Monochrome;
+    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.sharpen_amount = Some(1.);
     settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     let high_iso = source.metadata.scalar("CaptureISO").unwrap() >= 400.;
     let codes_name = if high_iso {
@@ -285,7 +285,7 @@ fn classic_monochrome_original_renders_and_ignores_color_wb() {
             .iter()
             .all(|x| x.is_finite()));
     }
-    settings.white_balance = "Incandescent".into();
+    settings.recipe.white_balance = "Incandescent".into();
     let again = engine
         .render_artifacts(&source, &settings, &["final"], &mut Profile::default())
         .unwrap();
@@ -359,12 +359,12 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
         });
         source.validate().unwrap();
         let cap = crate::render::family_of(&source.metadata).unwrap();
-        let mut settings = Settings::new(
+        let mut settings = RenderRequest::new(
             cap.default_white_balance(&source.metadata).unwrap(),
             cap.default_color_mode(&source.metadata),
         );
         for rendering in [Rendering::Color, Rendering::Monochrome] {
-            settings.rendering = rendering;
+            settings.recipe.rendering = rendering;
             let image = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();

@@ -29,28 +29,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Freeze the complete processing request without changing photo-sidecar serialization.
-pub fn settings_snapshot(settings: &crate::render::Settings) -> Value {
+pub fn settings_snapshot(settings: &crate::render::RenderRequest) -> Value {
+    settings_snapshot_from_parts(&settings.recipe, &settings.parameters)
+}
+
+/// Record a frozen batch photo even if planning fails before a request exists.
+pub fn settings_snapshot_from_parts(
+    recipe: &crate::render::Recipe,
+    parameters: &crate::render::RenderParameters,
+) -> Value {
     #[derive(Serialize)]
     struct SettingsSnapshot<'a> {
         #[serde(flatten)]
-        authored: &'a crate::render::Settings,
-        dehaze_estimate: bool,
-        processing_sections: crate::render::ProcessingSections,
-        working_scale: crate::render::Scale,
-        processing_quality: crate::render::ProcessingQuality,
-        preview_region: Option<[u32; 4]>,
-        color_range_preview: Option<usize>,
-        adaptive_tone_tuning: crate::render::AdaptiveToneTuning,
+        authored: &'a crate::render::Recipe,
+        #[serde(flatten)]
+        parameters: &'a crate::render::RenderParameters,
     }
     serde_json::to_value(SettingsSnapshot {
-        authored: settings,
-        dehaze_estimate: settings.parameters.dehaze_estimate,
-        processing_sections: settings.parameters.processing_sections,
-        working_scale: settings.parameters.working_scale,
-        processing_quality: settings.parameters.processing_quality,
-        preview_region: settings.parameters.preview_region,
-        color_range_preview: settings.parameters.color_range_preview,
-        adaptive_tone_tuning: settings.parameters.adaptive_tone_tuning,
+        authored: recipe,
+        parameters,
     })
     .unwrap_or_else(|error| {
         serde_json::json!({"status":"unavailable","reason":format!("Settings snapshot failed: {error}")})

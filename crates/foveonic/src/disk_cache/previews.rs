@@ -50,7 +50,7 @@ impl Key {
             source,
             default_recipe: None,
             recipe: sidecar::load(path)?
-                .settings()
+                .recipe()
                 .as_ref()
                 .map(sidecar::encode)
                 .transpose()?,
@@ -157,21 +157,21 @@ impl Cache {
     }
 
     /// Check storage policy without reading a source or recipe. Publication still verifies both.
-    pub fn permits_preview_storage(&self, settings: &crate::render::Settings) -> bool {
+    pub fn permits_preview_storage(&self, settings: &crate::render::Recipe) -> bool {
         // Shared Adaptive tuning has no persistent preview identity yet.
-        if settings.adaptive_tone_active() {
+        if settings.adaptive_tone_selected() {
             return false;
         }
         let control = self.control.lock().unwrap();
         control.settings.active() && !control.clear
     }
 
-    /// Queue the newest whole-photo RGB16 display preview with its declared primaries. Recipe checks happen on
+    /// Queue the newest whole-photo RGB16 display preview with its declared primaries. Settings checks happen on
     /// the caller's background thread, never in the UI or main render worker.
     pub fn save_preview(
         &self,
         path: &Path,
-        settings: &crate::render::Settings,
+        settings: &crate::render::Recipe,
         metadata: &Metadata,
         preview: Preview,
         calibration: Option<&str>,
@@ -187,12 +187,15 @@ impl Cache {
             return Ok(());
         }
 
-        let expected = match &key.recipe {
-            Some(bytes) => sidecar::decode(bytes)?,
-            None => match &key.default_recipe {
-                Some(bytes) => sidecar::decode(bytes)?,
-                None => crate::render::camera_settings(&metadata.record, None)?,
-            },
+        // Keep the saved bytes for stale-write checks. Compare the render to
+        // the recipe as opened, including camera values omitted on disk.
+        let expected = if let Some(bytes) = &key.default_recipe {
+            sidecar::decode(bytes)?
+        } else {
+            let saved = key.recipe.as_deref().map(sidecar::decode).transpose()?;
+            crate::render::RecipeDefaults::default()
+                .open(saved.as_ref(), &metadata.record)?
+                .0
         };
         if sidecar::encode(&expected)? != sidecar::encode(settings)? {
             return Ok(()); // An unsaved or superseded render cannot label the disk recipe.

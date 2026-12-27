@@ -10,7 +10,7 @@ use crate::{
 };
 use eframe::egui;
 use foveonic::render::ProcessingQuality;
-use foveonic::render::{BaseResponse, PhotographicMethod, Scale, Settings};
+use foveonic::render::{BaseResponse, PhotographicMethod, Recipe, Scale};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -73,7 +73,7 @@ struct Saved {
     limit: usize,
     options: Options,
     organizer: crate::preferences::Organizer,
-    settings: Vec<(PathBuf, Settings)>,
+    settings: Vec<(PathBuf, Recipe)>,
 }
 
 pub(super) struct Driver {
@@ -82,7 +82,7 @@ pub(super) struct Driver {
     target: Option<PathBuf>,
     expected_active: Option<PathBuf>,
     expected_editing: Vec<PathBuf>,
-    transient_settings: Option<Settings>,
+    transient_settings: Option<Recipe>,
     transient_extent: Option<[u32; 2]>,
     single_whole: bool,
     main: Vec<(PathBuf, Option<ImageId>)>,
@@ -278,7 +278,7 @@ impl Driver {
         let Some(frame) = frame else {
             return Ok(None);
         };
-        if !matching::same_authored_edits(&frame.request.settings, &effective) {
+        if !matching::same_preview_content(&frame.request.settings, &effective) {
             return Ok(None);
         }
         if frame.request.path != self.target()
@@ -311,7 +311,7 @@ impl Driver {
         let region = frame.detail_region();
         if !contains(region, required) {
             if let Some(base) = app.current_image(self.target()).filter(|base| {
-                matching::same_authored_edits(&base.request.settings, &effective)
+                matching::same_preview_content(&base.request.settings, &effective)
                     && contains(base.detail_region(), required)
             }) {
                 if app.loupe_image(self.target(), required).map(image_id) != Some(image_id(base)) {
@@ -421,7 +421,10 @@ impl Driver {
                         **path != active
                             && app.current_image(path).is_some_and(|frame| {
                                 app.multi_edit.settings(path).is_some_and(|settings| {
-                                    settings.regional_preview_available(&frame.artifact.metadata)
+                                    app.preferences
+                                        .value
+                                        .with_workspace_settings(settings)
+                                        .regional_preview_available(&frame.artifact.metadata)
                                 })
                             })
                     })
@@ -622,7 +625,7 @@ impl Driver {
                     return Ok(false);
                 }
                 let Some(frame) = app.current_image(self.target()).filter(|frame| {
-                    matching::same_authored_edits(
+                    app.preferences.value.renders_edits(
                         &frame.request.settings,
                         self.transient_settings.as_ref().unwrap(),
                     )
@@ -679,7 +682,7 @@ impl Driver {
                 if !app
                     .multi_edit
                     .settings(self.target())
-                    .is_some_and(|settings| matching::same_authored_edits(settings, expected))
+                    .is_some_and(|settings| matching::same_recipe(settings, expected))
                 {
                     return Err("transient loupe borrowed the active photo's settings".into());
                 }
@@ -723,7 +726,7 @@ impl Driver {
                     self.target = Some(target.clone());
                     let mut settings = app.multi_edit.settings(target).unwrap().clone();
                     settings.tone_enabled = true;
-                    settings.parameters.processing_sections.tone = true;
+
                     settings.photographic.tone_method = PhotographicMethod::Universal;
                     settings.photographic.base_response = BaseResponse::Natural;
                     app.smoke_paste(std::slice::from_ref(target), &settings);
@@ -795,7 +798,7 @@ impl Driver {
                     == Scale::NATIVE
                     && frame.artifact.settings.parameters.output_size.is_none()
                     && frame.comparison.is_none()
-                    && matching::same_authored_edits(&frame.request.settings, &effective))
+                    && matching::same_preview_content(&frame.request.settings, &effective))
                     || !effective.regional_preview_available(&frame.artifact.metadata);
                 self.target = Some(path);
                 self.snapshot_main(app, paths);
@@ -1022,9 +1025,9 @@ impl Driver {
                     || app.selected.as_ref() != Some(&saved.active)
                     || app.edit_selection.paths() != saved.editing
                     || saved.settings.iter().any(|(path, expected)| {
-                        !app.multi_edit.settings(path).is_some_and(|settings| {
-                            matching::same_authored_edits(settings, expected)
-                        })
+                        !app.multi_edit
+                            .settings(path)
+                            .is_some_and(|settings| matching::same_recipe(settings, expected))
                     })
                 {
                     return Ok(false);
@@ -1088,7 +1091,12 @@ impl Driver {
 }
 
 fn focus_uv(frame: &worker::RenderResult, focus: [f32; 2]) -> [f32; 2] {
-    let window = frame.request.settings.crop.pixels(frame.uncropped_extent());
+    let window = frame
+        .request
+        .settings
+        .recipe
+        .crop
+        .pixels(frame.uncropped_extent());
     [
         (focus[0] - window[0] as f32) / (window[2] - window[0]) as f32,
         (focus[1] - window[1] as f32) / (window[3] - window[1]) as f32,
@@ -1098,7 +1106,7 @@ fn focus_uv(frame: &worker::RenderResult, focus: [f32; 2]) -> [f32; 2] {
 fn thumb_ready(app: &App, path: &Path) -> bool {
     app.current_image(path).is_some_and(|frame| {
         app.multi_edit.settings(path).is_some_and(|settings| {
-            matching::same_authored_edits(
+            matching::same_preview_content(
                 &frame.request.settings,
                 &app.preferences.value.with_workspace_settings(settings),
             )
@@ -1125,7 +1133,12 @@ fn footprint(
     gesture: &loupe_tool::Gesture,
     pixels_per_point: f32,
 ) -> ([f32; 2], [u32; 4]) {
-    let window = frame.request.settings.crop.pixels(frame.uncropped_extent());
+    let window = frame
+        .request
+        .settings
+        .recipe
+        .crop
+        .pixels(frame.uncropped_extent());
     let focus = [
         window[0] as f32 + gesture.focus_uv[0] * (window[2] - window[0]) as f32,
         window[1] as f32 + gesture.focus_uv[1] * (window[3] - window[1]) as f32,

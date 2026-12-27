@@ -34,7 +34,7 @@ fn shown(app: &App, path: &Path) -> Option<(u64, f32)> {
     app.active_image()
         .filter(|frame| frame.request.path == path)
         .or_else(|| app.photo_layers(path)[0])
-        .map(|frame| (frame.request.id.0, frame.artifact.settings.exposure))
+        .map(|frame| (frame.request.id.0, frame.artifact.settings.recipe.exposure))
 }
 
 impl BackgroundEdit {
@@ -102,7 +102,7 @@ impl BackgroundEdit {
                 self.phase = Phase::Scan;
             }
             Phase::Scan => {
-                if app.import.ready(&app.browser) {
+                if app.import.ready(&app.browser, &app.sidecars) {
                     let Some(exposure) = crate::automation::snapshot().and_then(|snapshot| {
                         snapshot
                             .controls

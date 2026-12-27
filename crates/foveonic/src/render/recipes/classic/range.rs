@@ -5,7 +5,7 @@ use super::reference::*;
 use super::prepare::{self, ColorInput};
 use crate::{
     nodes::color::range_reconstruction::Controls,
-    render::Settings,
+    render::RenderRequest,
     source::{Metadata, Result},
 };
 
@@ -72,12 +72,13 @@ fn working_matrix(camera: [f64; 9], digital_gain: f32) -> Result<[f64; 9]> {
 pub(super) fn controls(
     m: &Metadata,
     input: &ColorInput,
-    settings: &Settings,
+    settings: &RenderRequest,
     unselected: bool,
 ) -> Result<Controls> {
     let iso = prepare::capture_iso(m)? as f32;
     let incandescent = !input.monochrome
         && settings
+            .recipe
             .white_balance
             .trim()
             .eq_ignore_ascii_case("Incandescent");
@@ -144,7 +145,8 @@ pub(super) fn controls(
     // Each inline fallback below is the reference descriptor default for the
     // adjacent CAMF name. Numerical modes remain independent of camera identity.
     Ok(Controls {
-        enabled: settings.parameters.processing_sections.noise && settings.reconstruction.is_some(),
+        enabled: settings.parameters.processing_sections.noise
+            && settings.recipe.reconstruction.is_some(),
         downsample: scalar(
             m,
             "DownSampleFactor",
@@ -185,7 +187,7 @@ pub(super) fn controls(
         matrix: color_matrix(
             m,
             input,
-            (!unselected).then_some(settings.color_mode.as_str()),
+            (!unselected).then_some(settings.recipe.color_mode.as_str()),
         )?,
         channel_noise,
         digital_gain: input.digital_gain,

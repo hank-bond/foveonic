@@ -47,10 +47,13 @@ fn input(iso: f32) -> ColorInput {
         alternate_matrix: None,
     }
 }
-fn settings() -> Settings {
-    Settings {
-        reconstruction: Some(crate::noise::Controls::default()),
-        ..Settings::new("Sunlight", "Standard")
+fn settings() -> RenderRequest {
+    RenderRequest {
+        recipe: crate::render::Recipe {
+            reconstruction: Some(crate::noise::Controls::default()),
+            ..crate::render::Recipe::new("Sunlight", "Standard")
+        },
+        ..Default::default()
     }
 }
 
@@ -81,7 +84,7 @@ fn neutral_controls_preserve_noise_model_and_diffusion_roles() {
     assert_eq!(c.luma_weights, [1. / 12., 1. / 6., 1. / 18.]);
     assert_eq!(c.channel_noise, [5.2, 5.2, 23.400000000000002]);
     let mut off = settings();
-    off.reconstruction = None;
+    off.recipe.reconstruction = None;
     assert!(!controls(&m, &input(400.), &off, true).unwrap().enabled);
 }
 
@@ -103,7 +106,7 @@ fn iso_and_incandescent_defaults_keep_diffusion_families_distinct() {
         assert_eq!(c.intensity_noise, [8. * scale, 0.02 * scale]);
     }
     let mut incandescent = settings();
-    incandescent.white_balance = "Incandescent".into();
+    incandescent.recipe.white_balance = "Incandescent".into();
     let c = controls(&metadata(400.), &input(400.), &incandescent, true).unwrap();
     assert_eq!(
         (c.diffusion_iterations, c.constant_iterations, c.downsample),

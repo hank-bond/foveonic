@@ -1,7 +1,7 @@
 //! Renders X3F space-bar previews for the macOS Quick Look extension through a C interface.
 
 use foveonic::profile::Profile;
-use foveonic::render::{camera_settings, EncodedImage, Engine, Scale, Settings};
+use foveonic::render::{camera_settings, EncodedImage, Engine, RenderRequest, Scale};
 use foveonic::shared_settings::{self, PreviewResolution, SharedSettings};
 use foveonic::source::{Result, Source};
 use std::ffi::{c_char, CStr};
@@ -87,13 +87,18 @@ fn preview_settings(
     metadata: &foveonic::source::Metadata,
     shared: &SharedSettings,
     native: [u32; 2],
-) -> Result<Settings> {
-    let mut settings = shared
+) -> Result<RenderRequest> {
+    let recipe = shared
         .preview_recipe(metadata)
         .or_else(|_| camera_settings(&metadata.record, None))?;
-    settings.parameters.processing_quality = shared.finder_preview.quality;
-    settings.parameters.working_scale = preview_scale(shared.finder_preview.resolution, native)?;
-    Ok(settings)
+    Ok(RenderRequest {
+        recipe,
+        parameters: foveonic::render::RenderParameters {
+            processing_quality: shared.finder_preview.quality,
+            working_scale: preview_scale(shared.finder_preview.resolution, native)?,
+            ..Default::default()
+        },
+    })
 }
 
 /// Render as `shared` asks.
@@ -412,7 +417,10 @@ mod tests {
         let recipes = &mut shared.finder_preview.recipes;
         recipes.insert(Merrill, PreviewRecipe::FamilyDefault);
         let settings = preview_settings(&metadata, &shared, MERRILL_HIGH).unwrap();
-        assert_eq!(settings.saturation, 1.3, "the family default is in use");
+        assert_eq!(
+            settings.recipe.saturation, 1.3,
+            "the family default is in use"
+        );
         assert_eq!(
             settings.parameters.processing_quality,
             ProcessingQuality::Speed

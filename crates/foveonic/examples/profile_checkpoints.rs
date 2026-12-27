@@ -4,7 +4,7 @@ use foveonic::{
     image::RenderedImage,
     inspection::Content,
     profile::{self, Mode, Profile, RenderSettingsSnapshot},
-    render::{Engine, NativePhoto, Scale, Settings},
+    render::{Engine, NativePhoto, RenderRequest, Scale},
     source::Source,
 };
 use serde::Deserialize;
@@ -62,17 +62,20 @@ fn merge(target: &mut Value, patch: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn patch_settings(settings: &Settings, patch: &Value) -> Result<Settings> {
-    let mut snapshot = serde_json::to_value(RenderSettingsSnapshot::from(settings))?;
-    merge(&mut snapshot["settings"], patch)?;
-    Ok(serde_json::from_value::<RenderSettingsSnapshot>(snapshot)?.into_settings())
+fn patch_settings(settings: &RenderRequest, patch: &Value) -> Result<RenderRequest> {
+    let mut recipe = serde_json::to_value(&settings.recipe)?;
+    merge(&mut recipe, patch)?;
+    Ok(RenderRequest {
+        recipe: serde_json::from_value(recipe)?,
+        parameters: settings.parameters.clone(),
+    })
 }
 fn request_settings(
-    mut settings: Settings,
+    mut settings: RenderRequest,
     source: &Source,
     scale: Scale,
     region: Option<[u32; 4]>,
-) -> Result<Settings> {
+) -> Result<RenderRequest> {
     // Validate authored choices before applying the transient view request.
     settings.validate_for_camera(&source.metadata)?;
     settings.parameters.working_scale = scale;
@@ -87,7 +90,7 @@ fn image_data(image: &RenderedImage) -> Value {
 fn render(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> Result<RenderedImage> {
     let mut artifacts = engine
@@ -165,9 +168,10 @@ fn main() -> Result<()> {
         }
         selected += 1;
         let source = Arc::new(Source::open(&case.source)?);
-        let mut initial = foveonic::render::camera_settings(&source.metadata.record, None)?;
-        initial.white_balance = "Sunlight".into();
-        initial.color_mode = "Standard".into();
+        let mut initial =
+            foveonic::render::camera_settings(&source.metadata.record, None)?.into_request();
+        initial.recipe.white_balance = "Sunlight".into();
+        initial.recipe.color_mode = "Standard".into();
         initial.parameters.processing_quality = processing_quality;
         let authored = patch_settings(&initial, &case.settings)?;
         let region = if regional {
@@ -293,15 +297,13 @@ mod tests {
     use super::*;
     #[test]
     fn patch_preserves_transients_and_rejects_unknown_keys() {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.working_scale = Scale::new(4).unwrap();
-        settings.processing_quality = foveonic::render::ProcessingQuality::Speed;
-        settings.preview_region = Some([1, 2, 10, 12]);
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        settings.parameters.processing_quality = foveonic::render::ProcessingQuality::Speed;
+        settings.parameters.preview_region = Some([1, 2, 10, 12]);
         let changed = patch_settings(&settings, &json!({"exposure":0.25})).unwrap();
-        assert_eq!(changed.exposure, 0.25);
-        assert_eq!(changed.working_scale, settings.working_scale);
-        assert_eq!(changed.processing_quality, settings.processing_quality);
-        assert_eq!(changed.preview_region, settings.preview_region);
+        assert_eq!(changed.recipe.exposure, 0.25);
+        assert_eq!(changed.parameters, settings.parameters);
         assert!(patch_settings(&settings, &json!({"exposuer":1})).is_err());
         assert!(patch_settings(&settings, &json!({"tone":{"unknown":1}})).is_err());
         assert!(patch_settings(&settings, &json!({"preview_region":null})).is_err());

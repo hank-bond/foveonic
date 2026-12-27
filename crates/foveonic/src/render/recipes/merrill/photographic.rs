@@ -9,7 +9,7 @@ use crate::{
     nodes::color::color_mode,
     profile::Profile,
     recipe::Shared,
-    render::{Engine, Keep, Settings},
+    render::{Engine, Keep, RenderRequest},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -22,7 +22,7 @@ const CLASSIFIER_CODE_UNIT: f32 = 4096.;
 pub(super) fn build(
     engine: &Engine,
     source: super::super::RecipeInput<'_>,
-    settings: &Settings,
+    settings: &RenderRequest,
     names: &[&str],
     profile: &mut Profile,
     execution: &mut Execution<'_>,
@@ -32,7 +32,7 @@ pub(super) fn build(
         source,
         settings,
         names,
-        Some(&settings.color_mode),
+        Some(&settings.recipe.color_mode),
         profile,
         execution,
     )? {
@@ -70,7 +70,7 @@ pub(super) fn build(
 struct ToneResponse<'a> {
     engine: &'a Engine,
     metadata: &'a Arc<Metadata>,
-    settings: &'a Settings,
+    settings: &'a RenderRequest,
     mode: color_mode::Settings,
     curve: Option<Shared<f32>>,
 }
@@ -82,8 +82,8 @@ impl ToneResponse<'_> {
                 self.engine,
                 self.metadata,
                 &self.mode,
-                self.settings.tone,
-                self.settings.is_monochrome(),
+                self.settings.recipe.tone,
+                self.settings.recipe.is_monochrome(),
                 Keep::Recent,
             )
         })
@@ -94,7 +94,7 @@ impl Response for ToneResponse<'_> {
     fn camera_matrix(&self) -> Result<[f64; 9]> {
         let rows = crate::nodes::sensor::calibration::color(
             self.metadata,
-            &self.settings.white_balance,
+            &self.settings.recipe.white_balance,
             &self.mode,
         )?
         .matrix;
@@ -107,7 +107,7 @@ impl Response for ToneResponse<'_> {
             self.metadata,
             &self.mode,
             Default::default(),
-            self.settings.is_monochrome(),
+            self.settings.recipe.is_monochrome(),
             Keep::ForPhoto,
         )
     }
@@ -115,7 +115,8 @@ impl Response for ToneResponse<'_> {
     fn pivot(&mut self, _white: f32, profile: &mut Profile) -> Result<f32> {
         // The tone table's own domain sets the pivot, not the image's white.
         let curve = self.curve(profile)?;
-        let pivot = crate::nodes::finish::tone_equalizer::pivot(&curve, self.settings.exposure)?;
+        let pivot =
+            crate::nodes::finish::tone_equalizer::pivot(&curve, self.settings.recipe.exposure)?;
         self.curve = Some(curve);
         Ok(pivot)
     }
@@ -132,7 +133,7 @@ impl Response for ToneResponse<'_> {
         };
         let tone = crate::nodes::finish::tone::Tone {
             curve,
-            exposure: self.settings.exposure.exp2(),
+            exposure: self.settings.recipe.exposure.exp2(),
             space,
         };
         let node = recipe

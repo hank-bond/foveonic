@@ -18,7 +18,7 @@ fn classic_metadata() -> Metadata {
 
 #[test]
 fn numeric_snapshots_leave_authored_automatic_choices_unchanged() {
-    let settings = Settings {
+    let settings = Recipe {
         exposure_auto: true,
         exposure: 0.123,
         sharpening_enabled: false,
@@ -32,7 +32,7 @@ fn numeric_snapshots_leave_authored_automatic_choices_unchanged() {
     assert_eq!(numeric.exposure, 1.5);
     assert!(numeric.exposure_auto);
     assert_eq!(numeric.sharpen_amount, Some(1.));
-    assert!(numeric.reconstruction.is_some());
+    assert!(numeric.reconstruction.is_none(), "Classic stays off");
     assert_eq!(reset.sharpen_amount, Some(1.));
     assert!(settings.sharpen_amount.is_none());
     assert!(settings.reconstruction.is_none());
@@ -40,13 +40,13 @@ fn numeric_snapshots_leave_authored_automatic_choices_unchanged() {
 
 #[test]
 fn explicit_numeric_values_do_not_become_reset_values() {
-    let mut settings = Settings {
+    let mut settings = Recipe {
         exposure: -0.712345,
         reconstruction: Some(Default::default()),
         sharpen_amount: Some(0.37),
         highlight_threshold_ev: Some(0.8),
         highlight_amount: Some(0.42),
-        monochrome_smoothness: Some(0.23),
+        monochrome_smooth_crisp: Some(0.23),
         ..Default::default()
     };
     settings.dehaze.shadow = Some([0.1, 0.2, 0.3]);
@@ -57,7 +57,7 @@ fn explicit_numeric_values_do_not_become_reset_values() {
     assert_eq!(reset.sharpen_amount, Some(1.));
     assert_eq!(reset.highlight_threshold_ev, Some(0.));
     assert_eq!(reset.highlight_amount, Some(1.));
-    assert_eq!(reset.monochrome_smoothness, Some(0.5));
+    assert_eq!(reset.monochrome_smooth_crisp, Some(0.5));
     assert!(reset.dehaze.shadow.is_none());
 }
 
@@ -125,10 +125,10 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
         &["Standard", "Vivid"],
     ));
     let camera = camera_settings(&metadata.record, None).unwrap();
-    let saved = Settings {
+    let saved = Recipe {
         white_balance: "Tungsten".into(),
         exposure: 0.5,
-        monochrome_smoothness: Some(0.25),
+        monochrome_smooth_crisp: Some(0.25),
         ..camera.clone()
     };
     assert!(saved.validate_for_camera(&metadata).is_err());
@@ -138,7 +138,10 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
     taken.validate_for_camera(&metadata).unwrap();
     assert_eq!(taken.exposure, 0.5);
     assert_eq!(taken.white_balance, camera.white_balance);
-    assert_eq!(taken.monochrome_smoothness, camera.monochrome_smoothness);
+    assert_eq!(
+        taken.monochrome_smooth_crisp,
+        camera.monochrome_smooth_crisp
+    );
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert_eq!(
         RecipeDefaults::default()
@@ -151,7 +154,7 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
 #[test]
 fn recommendations_follow_camera_support_and_remain_visible_in_manual_mode() {
     let metadata = classic_metadata();
-    let settings = Settings {
+    let settings = Recipe {
         sharpen_amount: Some(0.37),
         ..Default::default()
     };
@@ -189,13 +192,13 @@ fn control_sources_cover_implicit_numbers_and_the_requested_graph_output() {
         shadow.automatic,
         Some(Automatic::Graph("dehaze.analysis"))
     ));
-    let mut settings = Settings::default();
+    let mut settings = crate::render::RenderRequest::default();
     settings.request_editing_feedback();
     assert!(!settings.parameters.dehaze_estimate);
-    settings.dehaze.shadow = None;
+    settings.recipe.dehaze.shadow = None;
     settings.request_editing_feedback();
     assert!(settings.parameters.dehaze_estimate);
-    settings.corrections_enabled = false;
+    settings.recipe.corrections_enabled = false;
     settings.request_editing_feedback();
     assert!(!settings.parameters.dehaze_estimate);
 }

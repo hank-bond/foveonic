@@ -1,7 +1,7 @@
 //! Draws mixed-value controls and prepares per-photo assignments for the shared recipe writer.
 
 use eframe::egui;
-use foveonic::render::{controls, Settings};
+use foveonic::render::{controls, Recipe};
 use foveonic::source::{Metadata, MetadataSummary};
 use serde::Serialize;
 use serde_json::Value;
@@ -12,7 +12,6 @@ pub enum NumberChange {
     Drag { start: Arc<[f64]>, offset: f64 },
     Relative(f64),
     Set(f64),
-    Reset(f64),
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub enum Mapping {
@@ -40,6 +39,10 @@ impl Mapping {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
+    Reset {
+        pointer: String,
+        camera: bool,
+    },
     Optional {
         pointer: String,
         enabled: bool,
@@ -93,6 +96,7 @@ impl Edit {
     pub fn pointer(&self) -> &str {
         match self {
             Self::Number { pointer, .. }
+            | Self::Reset { pointer, .. }
             | Self::Assign { pointer, .. }
             | Self::Optional { pointer, .. } => pointer,
         }
@@ -117,7 +121,7 @@ pub mod field {
     pub const TONE_ENABLED: Field<bool> = Field::new("/tone_enabled");
     pub const SATURATION_ENABLED: Field<bool> = Field::new("/saturation_enabled");
     pub const COLOR_EDITOR_ENABLED: Field<bool> = Field::new("/color_editor_enabled");
-    pub const SHARPENING_ENABLED: Field<bool> = Field::new(super::Settings::SHARPENING_ENABLED.id);
+    pub const SHARPENING_ENABLED: Field<bool> = Field::new(super::Recipe::SHARPENING_ENABLED.id);
     pub const CORRECTIONS_ENABLED: Field<bool> = Field::new("/corrections_enabled");
     pub const DESPECKLE: Field<bool> = Field::new("/despeckle");
     pub const HIGHLIGHT_RESTORATION: Field<bool> = Field::new("/highlight_restoration");
@@ -130,8 +134,11 @@ pub fn assignments(
     mut encoded: Value,
     edits: &[Edit],
     index: usize,
-    family: foveonic::source::ProcessingFamily,
-) -> controls::Entries {
+    settings: &Recipe,
+    record: &MetadataSummary,
+    defaults: &foveonic::render::RecipeDefaults,
+) -> Result<controls::Entries, controls::Skipped> {
+    let mut exposure_auto = None;
     for edit in edits {
         if let Edit::Assign { pointer, value } = edit {
             if encoded.pointer(pointer).is_none() {
@@ -147,6 +154,41 @@ pub fn assignments(
             continue;
         };
         let next = match edit {
+            Edit::Reset { pointer, camera } => {
+                let recipe = crate::editor::reset_recipe(
+                    record,
+                    settings,
+                    false,
+                    (!camera).then_some(defaults),
+                )
+                .map_err(|error| controls::Skipped {
+                    id: pointer.clone(),
+                    value: Value::Null,
+                    why: controls::Why::Invalid(error.to_string()),
+                })?;
+                if pointer == field::EXPOSURE.id() {
+                    exposure_auto = Some(recipe.exposure_auto);
+                }
+                let mut recipe = serde_json::to_value(recipe).expect("a recipe serializes");
+                let Some(value) = recipe.pointer_mut(pointer) else {
+                    continue;
+                };
+                // Related controls can narrow the legal range independently on each photo.
+                if let (Some(amount), Some(bounds)) = (
+                    value.as_f64(),
+                    crate::multi_edit_runtime::dependent_range(pointer, settings),
+                ) {
+                    let limited = amount.clamp(bounds[0], bounds[1]);
+                    if limited != amount {
+                        *value = if slot.is_u64() {
+                            Value::from(limited as u64)
+                        } else {
+                            Value::from(limited)
+                        };
+                    }
+                }
+                value.take()
+            }
             Edit::Optional { enabled: false, .. } => Value::Null,
             Edit::Optional { enabled: true, .. } => continue,
             Edit::Assign { value, .. } => value.clone(),
@@ -154,10 +196,21 @@ pub fn assignments(
                 change,
                 range,
                 mapping,
-                ..
+                pointer,
             } => {
                 let Some(old) = slot.as_f64() else { continue };
-                let value = change.applied(index, mapping.control(old), *range);
+                let start = match change {
+                    NumberChange::Drag { start, .. } => start[index],
+                    _ => old,
+                };
+                let bounds = crate::multi_edit_runtime::control_range(
+                    pointer,
+                    settings,
+                    record,
+                    Some(start),
+                )
+                .unwrap_or(*range);
+                let value = change.applied(index, mapping.control(old), bounds);
                 let value = mapping.stored(value);
                 if !value.is_finite() {
                     continue;
@@ -173,7 +226,12 @@ pub fn assignments(
         };
         *slot = next;
     }
-    controls::assignments(&encoded, family, edits.iter().map(Edit::pointer))
+    let mut entries =
+        controls::assignments(&encoded, record.family, edits.iter().map(Edit::pointer));
+    if let Some(on) = exposure_auto {
+        entries.insert(field::EXPOSURE_AUTO.id().into(), Value::Bool(on));
+    }
+    Ok(entries)
 }
 
 #[derive(Clone)]
@@ -197,8 +255,8 @@ impl Camera {
 
 /// Keep each photo's inputs together when a row edits part of the selection.
 pub struct Target {
-    path: PathBuf,
-    pub settings: Settings,
+    pub path: PathBuf,
+    pub settings: Recipe,
     values: Value,
     numeric: Value,
     pub camera: Option<Camera>,
@@ -211,7 +269,7 @@ impl Target {
         self.numeric.pointer(pointer)?.as_f64()
     }
 
-    pub fn new(path: PathBuf, settings: Settings, numeric: &Settings) -> Self {
+    pub fn new(path: PathBuf, settings: Recipe, numeric: &Recipe) -> Self {
         Self {
             path,
             values: serde_json::to_value(&settings).expect("a recipe serializes"),
@@ -249,14 +307,12 @@ impl Targets {
         )
     }
 
-    pub fn matching(&self, accepts: impl Fn(&Settings) -> bool) -> Self {
-        Self(
-            self.0
-                .iter()
-                .filter(|t| accepts(&t.settings))
-                .cloned()
-                .collect(),
-        )
+    pub fn matching(&self, accepts: impl Fn(&Recipe) -> bool) -> Self {
+        self.filter(|target| accepts(&target.settings))
+    }
+
+    pub fn filter(&self, accepts: impl Fn(&Target) -> bool) -> Self {
+        Self(self.0.iter().filter(|t| accepts(t)).cloned().collect())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -265,6 +321,14 @@ impl Targets {
 
     pub fn len(&self) -> usize {
         self.0.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Target> {
+        self.0.iter().map(AsRef::as_ref)
+    }
+
+    pub fn subset(&self, indices: &[usize]) -> Self {
+        Self(indices.iter().map(|&i| self.0[i].clone()).collect())
     }
 
     pub fn first(&self) -> Option<&Target> {
@@ -320,7 +384,7 @@ pub fn begin(ctx: &egui::Context, targets: Vec<Arc<Target>>, selected: Option<&s
 }
 
 #[cfg(test)]
-pub fn begin_with_numeric(ctx: &egui::Context, authored: Vec<Settings>, numeric: Vec<Settings>) {
+pub fn begin_with_numeric(ctx: &egui::Context, authored: Vec<Recipe>, numeric: Vec<Recipe>) {
     let targets = authored
         .into_iter()
         .zip(numeric)
@@ -469,13 +533,13 @@ pub fn choice_clicked(ctx: &egui::Context) {
 /// A recipe with every optional group present, as JSON, so any path a
 /// control may use resolves in it.
 static EVERY_FIELD: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-    let mut recipe = Settings {
+    let mut recipe = Recipe {
         reconstruction: Some(Default::default()),
         highlight_amount: Some(0.),
         highlight_threshold_ev: Some(0.),
         color_dq_gain: Some(0.),
         sharpen_amount: Some(0.),
-        monochrome_smoothness: Some(0.),
+        monochrome_smooth_crisp: Some(0.),
         ..Default::default()
     };
     recipe.dehaze.shadow = Some([0.; 3]);
@@ -683,6 +747,15 @@ pub fn optional(ctx: &egui::Context, pointer: impl Into<String>, enabled: bool) 
 pub fn set<T: Serialize>(ctx: &egui::Context, field: Field<T>, value: &T) {
     push(ctx, Edit::set(field, value));
 }
+pub fn reset(ctx: &egui::Context, pointer: impl Into<String>) {
+    push(
+        ctx,
+        Edit::Reset {
+            pointer: pointer.into(),
+            camera: ctx.input(|i| i.modifiers.alt),
+        },
+    );
+}
 pub fn assign(ctx: &egui::Context, pointer: impl Into<String>, value: impl Serialize) {
     if let Ok(value) = serde_json::to_value(value) {
         push(
@@ -755,8 +828,11 @@ pub fn slider<T: egui::emath::Numeric>(
     step: Option<f64>,
     automatic: Option<AutomaticMark>,
 ) -> (egui::Response, bool) {
-    let values =
-        numeric_values(ui.ctx()).map_or_else(|| vec![value.to_f64()], |(_, numbers)| numbers);
+    let values = match numeric_values(ui.ctx()) {
+        Some((_, numbers)) => numbers,
+        None if active(ui.ctx()) && property(ui.ctx()).is_some() => Vec::new(),
+        None => vec![value.to_f64()],
+    };
     let bounds = [range.start().to_f64(), range.end().to_f64()];
     let step = step.or(T::INTEGRAL.then_some(1.));
     let (mut response, change, command_pressed) =
@@ -777,7 +853,6 @@ impl NumberChange {
             Self::Drag { start, offset } => start[index] + offset,
             Self::Relative(delta) => value + delta,
             Self::Set(value) => return *value,
-            Self::Reset(value) => *value,
         }
         .clamp(bounds[0], bounds[1])
     }
@@ -833,7 +908,9 @@ fn selection_slider(
         bounds
     };
     let span = bounds[1] - bounds[0];
-    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), low, ""));
+    if !values.is_empty() {
+        response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), low, ""));
+    }
     let track = egui::Rect::from_center_size(
         rect.center(),
         egui::vec2((rect.width() - 2. * HANDLE_RADIUS).max(1.), TRACK_HEIGHT),
@@ -853,14 +930,16 @@ fn selection_slider(
         rounding,
         crate::widgets::slider_track_fill(ui.visuals()),
     );
-    ui.painter().rect_filled(
-        egui::Rect::from_min_max(
-            egui::pos2(x(low), track.top()),
-            egui::pos2(x(high), track.bottom()),
-        ),
-        rounding,
-        ui.visuals().selection.bg_fill,
-    );
+    if !values.is_empty() {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x(low), track.top()),
+                egui::pos2(x(high), track.bottom()),
+            ),
+            rounding,
+            ui.visuals().selection.bg_fill,
+        );
+    }
     let selected = ui.visuals().selection;
     if let Some(v) = mark.value {
         let x = x(v);
@@ -875,7 +954,9 @@ fn selection_slider(
     } else {
         (ui.visuals().widgets.inactive.bg_fill, color)
     };
-    let handles: &[f64] = if x(low) == x(high) {
+    let handles: &[f64] = if values.is_empty() {
+        &[]
+    } else if x(low) == x(high) {
         &[low]
     } else {
         &[low, high]
@@ -901,7 +982,18 @@ fn selection_slider(
     let change = if command_pressed {
         None
     } else if double_clicked && !command {
-        Some(NumberChange::Reset(default))
+        if let Some(p) =
+            property(ui.ctx()).filter(|p| !p.pointer.starts_with(field::COLOR_RANGES.id()))
+        {
+            reset(ui.ctx(), p.pointer);
+            None
+        } else {
+            // User-created ranges have no corresponding range in a fresh recipe.
+            Some(NumberChange::Set(default))
+        }
+    } else if values.is_empty() {
+        // A recipe reset needs no starting amount. Relative edits do.
+        None
     } else if response.drag_started() {
         response.interact_pointer_pos().and_then(|pos| {
             let jump = if pos.x < x(low) - HANDLE_RADIUS || pos.x > x(high) + HANDLE_RADIUS {
@@ -952,12 +1044,12 @@ fn selection_slider(
 }
 
 #[cfg(test)]
-pub fn apply(settings: &mut Settings, edits: &[Edit]) -> bool {
+pub fn apply(settings: &mut Recipe, edits: &[Edit]) -> bool {
     apply_at(settings, edits, 0)
 }
 
 #[cfg(test)]
-pub fn apply_at(settings: &mut Settings, edits: &[Edit], index: usize) -> bool {
+pub fn apply_at(settings: &mut Recipe, edits: &[Edit], index: usize) -> bool {
     let record =
         crate::metadata::test_metadata([("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into())
             .calibrated(foveonic::source::Calibration::offering(
@@ -969,8 +1061,11 @@ pub fn apply_at(settings: &mut Settings, edits: &[Edit], index: usize) -> bool {
         serde_json::to_value(&*settings).unwrap(),
         edits,
         index,
-        record.family,
-    );
+        settings,
+        &record,
+        &Default::default(),
+    )
+    .unwrap();
     let (result, skipped) = controls::apply(&entries, settings, &record);
     assert!(skipped.is_empty(), "{skipped:?}");
     let changed = result != *settings;
@@ -1011,7 +1106,7 @@ mod tests {
 
     #[test]
     fn every_named_field_sets_its_recipe_value() {
-        let mut settings = Settings::default();
+        let mut settings = Recipe::default();
         settings.white_balance_bias.warmth = 0.3;
         settings.dehaze.shadow = Some([0.1, 0.2, 0.3]);
         settings
@@ -1041,14 +1136,14 @@ mod tests {
             ),
         ];
         for edit in &edits {
-            let mut edited = Settings::default();
+            let mut edited = Recipe::default();
             assert!(
                 apply(&mut edited, std::slice::from_ref(edit)),
                 "{}",
                 edit.pointer()
             );
         }
-        let mut edited = Settings::default();
+        let mut edited = Recipe::default();
         assert!(apply(&mut edited, &edits));
         assert_eq!(edited, settings);
     }
@@ -1209,33 +1304,31 @@ mod tests {
         slider_frame(&ctx, &[0.7], vec![button(point, false)]);
         slider_frame(&ctx, &[0.7], vec![button(point, true)]);
         let (_, change) = slider_frame(&ctx, &[0.7], vec![button(point, false)]);
-        assert!(matches!(change, Some(NumberChange::Reset(v)) if v == 0.5));
+        assert!(matches!(change, Some(NumberChange::Set(v)) if v == 0.5));
     }
 
     #[test]
     fn relative_edits_compress_at_limits_and_preserve_unrelated_settings() {
-        let mut a = Settings::new("Sunlight", "Standard");
+        let mut a = Recipe::new("Sunlight", "Standard");
         let mut b = a.clone();
-        a.exposure = 3.;
+        a.exposure = 4.;
         b.exposure = 1.;
         b.saturation = 0.4;
         let edit = Edit::Number {
             pointer: "/exposure".into(),
             change: NumberChange::Relative(1.),
-            range: [-3., 3.],
+            range: [-4., 4.],
             mapping: Mapping::Identity,
         };
         assert!(!apply(&mut a, std::slice::from_ref(&edit)));
         assert!(apply(&mut b, std::slice::from_ref(&edit)));
-        assert_eq!((a.exposure, b.exposure), (3., 2.));
+        assert_eq!((a.exposure, b.exposure), (4., 2.));
         assert_eq!(b.saturation, 0.4);
         apply(
             &mut b,
-            &[Edit::Number {
+            &[Edit::Reset {
                 pointer: "/exposure".into(),
-                change: NumberChange::Reset(0.),
-                range: [-3., 3.],
-                mapping: Mapping::Identity,
+                camera: false,
             }],
         );
         assert_eq!(b.exposure, 0.);
@@ -1260,28 +1353,28 @@ mod tests {
             ..Default::default()
         };
         for parameters in [reduced, regional, export] {
-            let mut s = Settings::new("Sunlight", "Standard");
+            let mut s = foveonic::render::RenderRequest::new("Sunlight", "Standard");
             s.parameters = parameters.clone();
             assert!(apply(
-                &mut s,
+                &mut s.recipe,
                 &[Edit::Assign {
                     pointer: "/color_mode".into(),
                     value: Value::from("Vivid")
                 }]
             ));
-            assert_eq!(s.color_mode, "Vivid");
+            assert_eq!(s.recipe.color_mode, "Vivid");
             assert_eq!(s.parameters, parameters);
         }
     }
     #[test]
     fn live_group_drag_moves_other_photos_when_active_is_already_at_limit() {
         let ctx = egui::Context::default();
-        let mut a = Settings::new("Sunlight", "Standard");
+        let mut a = Recipe::new("Sunlight", "Standard");
         a.exposure = 4.;
         let mut b = a.clone();
         b.exposure = 1.;
         b.saturation = 0.3;
-        let draw = |time: f64, events: Vec<egui::Event>, a: &Settings, b: &Settings| {
+        let draw = |time: f64, events: Vec<egui::Event>, a: &Recipe, b: &Recipe| {
             let mut edits = Vec::new();
             let mut value = a.exposure;
             let _ = ctx
@@ -1370,11 +1463,11 @@ mod tests {
     fn stepped_group_drag_accumulates_small_movements_and_reverses() {
         let ctx = egui::Context::default();
         let mut photos = [
-            Settings::new("Sunlight", "Standard"),
-            Settings::new("Sunlight", "Standard"),
+            Recipe::new("Sunlight", "Standard"),
+            Recipe::new("Sunlight", "Standard"),
         ];
         photos[1].exposure = -1.;
-        let frame = |time: f64, events: Vec<egui::Event>, photos: &mut [Settings; 2]| {
+        let frame = |time: f64, events: Vec<egui::Event>, photos: &mut [Recipe; 2]| {
             let mut edits = Vec::new();
             let mut value = photos[0].exposure;
             let _ = ctx
@@ -1442,16 +1535,14 @@ mod tests {
     }
     #[test]
     fn group_reset_and_explicit_assignment_share_values_without_overwriting_other_edits() {
-        let mut a = Settings::new("Sunlight", "Standard");
+        let mut a = Recipe::new("Sunlight", "Standard");
         let mut b = a.clone();
         a.exposure = -2.;
         b.exposure = 3.;
         b.tone.contrast = 0.4;
-        let reset = Edit::Number {
+        let reset = Edit::Reset {
             pointer: "/exposure".into(),
-            change: NumberChange::Reset(0.),
-            range: [-4., 4.],
-            mapping: Mapping::Identity,
+            camera: false,
         };
         for s in [&mut a, &mut b] {
             assert!(apply(s, std::slice::from_ref(&reset)));
@@ -1471,7 +1562,7 @@ mod tests {
     }
     #[test]
     fn optional_range_names_insert_and_clear_without_copying_adjustments() {
-        let mut source = Settings::new("Sunlight", "Standard");
+        let mut source = Recipe::new("Sunlight", "Standard");
         source
             .photographic
             .color_editor
@@ -1507,8 +1598,7 @@ mod tests {
             value: Value::from(""),
         };
         assert!(apply(&mut target, std::slice::from_ref(&clear)));
-        let saved: Settings =
-            serde_json::from_value(serde_json::to_value(&target).unwrap()).unwrap();
+        let saved: Recipe = serde_json::from_value(serde_json::to_value(&target).unwrap()).unwrap();
         assert_eq!(
             saved.photographic.color_editor.advanced,
             target.photographic.color_editor.advanced

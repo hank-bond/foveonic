@@ -1,9 +1,8 @@
 //! Describes photo render requests and resolves their purpose and preview geometry independently of execution.
 
 use crate::editor::Rendition;
-use foveonic::render::ProcessingQuality;
 use foveonic::{
-    render::{Scale, Settings},
+    render::{RenderRequest, Scale},
     source::{Metadata, Result},
 };
 use std::{path::PathBuf, sync::Arc};
@@ -24,7 +23,7 @@ impl std::fmt::Display for RequestId {
 }
 
 #[derive(Clone)]
-pub struct RenderRequest {
+pub struct PreviewRequest {
     /// Native inspection pixels are independent of the main preview, including Whole fallback.
     pub detail: bool,
     pub framing_preview: bool,
@@ -32,10 +31,8 @@ pub struct RenderRequest {
     pub rendition: Rendition,
     pub id: RequestId,
     pub path: PathBuf,
-    pub settings: Settings,
+    pub settings: RenderRequest,
     pub preview_scale: Scale,
-    /// Processing policy, independent of preview resolution and refinement passes.
-    pub processing_quality: ProcessingQuality,
     pub output: String,
     pub comparison: bool,
 }
@@ -47,7 +44,7 @@ pub enum Purpose {
     Defaults,
     Inspection(String, bool),
 }
-impl RenderRequest {
+impl PreviewRequest {
     /// Consumer identity, independent of the processing grid used to produce it.
     pub fn purpose(&self) -> Purpose {
         match self.rendition {
@@ -83,7 +80,7 @@ impl RenderRequest {
 
     /// Apply processing geometry to camera-resolved settings without changing
     /// authored controls or the workspace preview policy.
-    pub fn apply_preview(&self, settings: &mut Settings, metadata: &Metadata) -> Result<()> {
+    pub fn apply_preview(&self, settings: &mut RenderRequest, metadata: &Metadata) -> Result<()> {
         settings.parameters.working_scale = self.nominal_working_scale();
         if settings.parameters.working_scale.is_reduced() {
             settings.parameters.working_scale = camera_preview_scale(self.preview_scale, metadata)?;

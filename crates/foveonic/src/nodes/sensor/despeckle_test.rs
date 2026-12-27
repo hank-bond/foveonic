@@ -228,15 +228,21 @@ fn original_presets_share_calibration_factors_with_despeckle_thresholds() {
 
 #[test]
 fn corrections_are_independent_and_enabled_by_default() {
-    let mut s = crate::render::Settings::new("Sunlight", "Standard");
-    assert!(s.despeckle && matches!(s.repair, Some(crate::render::RepairThreshold::Camera)));
-    s.repair = None;
-    assert!(s.despeckle);
+    let mut s = crate::render::RenderRequest::new("Sunlight", "Standard");
+    assert!(
+        s.recipe.despeckle
+            && matches!(
+                s.recipe.repair,
+                Some(crate::render::RepairThreshold::Camera)
+            )
+    );
+    s.recipe.repair = None;
+    assert!(s.recipe.despeckle);
     assert!(
         crate::inspection::output_names(&s, crate::source::ProcessingFamily::Merrill, None)
             .contains(&"despeckle.layers")
     );
-    s.despeckle = false;
+    s.recipe.despeckle = false;
     assert!(
         !crate::inspection::output_names(&s, crate::source::ProcessingFamily::Merrill, None)
             .contains(&"despeckle.layers")
@@ -375,7 +381,7 @@ fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects(
 fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() {
     use crate::{
         inspection::Content,
-        render::{Engine, Settings},
+        render::{Engine, RenderRequest},
         source::Source,
     };
     let root = crate::test_originals();
@@ -387,7 +393,7 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
         gpu.executor().adapter_name.clone(),
     )
     .unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     let artifacts = engine
         .render_artifacts(
             &source,
@@ -411,7 +417,8 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
     let after = bytemuck::cast_slice::<u8, f32>(&after);
     // Protect the graph's parameter handoff, not just the preparation helper:
     // the rendered stage must use the actual calibration factors on its input.
-    let factors = crate::render::merrill_gains(&source.metadata, &settings.white_balance).unwrap();
+    let factors =
+        crate::render::merrill_gains(&source.metadata, &settings.recipe.white_balance).unwrap();
     let prepared = prepare(&source.metadata, factors, 1.)
         .unwrap()
         .on_grid(None);
@@ -430,8 +437,8 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
         );
         assert_eq!(&before[i + 1..i + 3], &after[i + 1..i + 3]);
     }
-    settings.despeckle = false;
-    assert!(artifacts[1].settings.despeckle);
+    settings.recipe.despeckle = false;
+    assert!(artifacts[1].settings.recipe.despeckle);
     let again = engine
         .render_artifacts(
             &source,
@@ -922,11 +929,11 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
 fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
     // Full sensors span many detector blocks and banks with camera thresholds,
     // which the small synthetic chains above cannot reach.
-    use crate::{inspection::Content, render::Settings, source::Source};
+    use crate::{inspection::Content, render::RenderRequest, source::Source};
     let root = crate::test_originals();
     let engine = crate::render::Engine::new().unwrap();
     let gpu = engine.test_gpu();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     for name in [
         "blue-parking-sign",
         "glossy-leaves-and-buds",
@@ -951,7 +958,7 @@ fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
         let couplings = crate::noise::couplings(
             &source.metadata,
             "Sunlight",
-            settings.sensor_noise_controls(),
+            settings.recipe.sensor_noise_controls(),
         )
         .unwrap();
         for threshold in [1., 0.2] {
@@ -1026,11 +1033,12 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
         for divisor in [2, 4, 8] {
             let mut settings = family
                 .editing_defaults(&source.metadata.record, Rendering::Color)
-                .unwrap();
-            settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = family.default_color_mode(&source.metadata);
+                .unwrap()
+                .into_request();
+            settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+            settings.recipe.color_mode = family.default_color_mode(&source.metadata);
             settings.parameters.working_scale = Scale::new(divisor).unwrap();
-            settings.merrill_speckles.method = method;
+            settings.recipe.merrill_speckles.method = method;
             let artifacts = engine
                 .render_artifacts(
                     &source,
@@ -1139,7 +1147,7 @@ fn reduced_detection_repairs_bright_masks_and_preserves_dark_structure() {
 fn reduced_flower_repair_preserves_yellow_detail() {
     use crate::{
         inspection::Content,
-        render::{Engine, MerrillSpeckleMethod, Scale, Settings},
+        render::{Engine, MerrillSpeckleMethod, RenderRequest, Scale},
         source::Source,
     };
     let root = crate::test_originals();
@@ -1149,10 +1157,10 @@ fn reduced_flower_repair_preserves_yellow_detail() {
         MerrillSpeckleMethod::Reference,
         MerrillSpeckleMethod::Compact,
     ] {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
         settings.parameters.working_scale = Scale::new(8).unwrap();
-        settings.merrill_speckles.method = method;
+        settings.recipe.merrill_speckles.method = method;
         let artifact = engine
             .render_artifacts(&source, &settings, &["final"], &mut Profile::default())
             .unwrap()

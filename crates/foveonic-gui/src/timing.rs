@@ -173,19 +173,14 @@ pub fn selection_ready(revision: u64, path: &std::path::Path, began: Instant) {
         fields.str("source", &path.to_string_lossy());
     });
 }
-pub fn requested(
-    revision: u64,
-    path: &std::path::Path,
-    output: &str,
-    settings: &foveonic::render::Settings,
-) {
+pub fn requested(revision: u64, request: &crate::rendering::request::PreviewRequest) {
     trace::event(trace::Category::Ui, "request", |fields| {
         fields.u64("revision", revision);
-        fields.str("source", &path.to_string_lossy());
-        fields.str("output", output);
+        fields.str("source", &request.path.to_string_lossy());
+        fields.str("output", &request.output);
         fields.str(
             "settings",
-            &serde_json::to_string(settings).unwrap_or_default(),
+            &serde_json::to_string(&request.settings.recipe).unwrap_or_default(),
         );
     });
 }

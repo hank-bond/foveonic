@@ -2,11 +2,11 @@
 
 use super::*;
 use crate::rendering::coordinator::Task;
-use crate::rendering::request::{RenderRequest, RequestId};
+use crate::rendering::request::{PreviewRequest, RequestId};
 use crate::rendering::view_plan::ImageState;
 use crate::rendering::worker;
 use foveonic::render::ProcessingQuality;
-use foveonic::render::Settings;
+use foveonic::render::RenderRequest;
 use std::{path::PathBuf, time::Duration};
 
 const SLOTS: usize = crate::rendering::REPLY_SLOTS;
@@ -45,7 +45,7 @@ impl Rig {
         }
     }
     /// Publish these viewport photos' whole images, all to be rendered.
-    fn requests(&self, requests: Vec<RenderRequest>) {
+    fn requests(&self, requests: Vec<PreviewRequest>) {
         let photos = requests
             .iter()
             .map(|request| request.path.clone())
@@ -89,10 +89,11 @@ fn wait(mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn request(path: &str, revision: u64, exposure: f32) -> RenderRequest {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.exposure = exposure;
-    RenderRequest {
+fn request(path: &str, revision: u64, exposure: f32) -> PreviewRequest {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.parameters.processing_quality = ProcessingQuality::Speed;
+    settings.recipe.exposure = exposure;
+    PreviewRequest {
         detail: false,
         path: path.into(),
         id: RequestId(revision),
@@ -101,7 +102,6 @@ fn request(path: &str, revision: u64, exposure: f32) -> RenderRequest {
         calibration: None,
         rendition: Default::default(),
         preview_scale: foveonic::render::Scale::new(8).unwrap(),
-        processing_quality: ProcessingQuality::Speed,
         output: "final".into(),
         comparison: false,
     }
@@ -135,7 +135,7 @@ fn coordinator_replaces_each_photo_and_keeps_siblings_without_ui_receipt() {
     assert_eq!(tasks.len(), 8);
     assert!(tasks
         .iter()
-        .all(|task| task.request.settings.exposure == 12.));
+        .all(|task| task.request.settings.recipe.exposure == 12.));
     let loading = Photos {
         loading: vec!["0.x3f".into()],
         ..Default::default()

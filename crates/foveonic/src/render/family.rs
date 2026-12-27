@@ -1,6 +1,6 @@
 //! Declares what the editor, shared rendering and the disk cache ask of a camera family.
 
-use super::{Rendering, Settings, AS_SHOT};
+use super::{Recipe, Rendering, AS_SHOT};
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};
 
 /// The camera's normal color look.
@@ -51,18 +51,15 @@ pub trait Family {
 
     /// Initialize a new photo before applying saved edits or explicit overrides.
     /// Existing editing settings must not be passed to this initializer.
-    fn apply_capture_defaults(
-        &self,
-        settings: &mut Settings,
-        record: &MetadataSummary,
-    ) -> Result<()>;
+    fn apply_capture_defaults(&self, settings: &mut Recipe, record: &MetadataSummary)
+        -> Result<()>;
 
     /// Resolve display and reset values without changing an existing editing recipe.
     /// Source-following options become concrete values in this snapshot only.
-    fn editing_defaults(&self, record: &MetadataSummary, rendering: Rendering) -> Result<Settings> {
-        let mut defaults = Settings {
+    fn editing_defaults(&self, record: &MetadataSummary, rendering: Rendering) -> Result<Recipe> {
+        let mut defaults = Recipe {
             rendering,
-            ..Settings::default()
+            ..Recipe::default()
         };
         self.apply_capture_defaults(&mut defaults, record)?;
         Ok(defaults)
@@ -73,13 +70,13 @@ pub trait Family {
     fn editing_available(&self, metadata: Option<&Metadata>) -> bool;
 
     /// Inactive white balance remains stored while the recipe selects its own calibration.
-    fn white_balance_active(&self, settings: &Settings) -> bool;
+    fn white_balance_active(&self, settings: &Recipe) -> bool;
 
     /// An inactive color mode remains stored while the recipe selects its own appearance.
-    fn color_mode_active(&self, settings: &Settings) -> bool;
+    fn color_mode_active(&self, settings: &Recipe) -> bool;
 
     /// Whether highlight reconstruction applies to these settings.
-    fn highlights_active(&self, settings: &Settings) -> bool;
+    fn highlights_active(&self, settings: &Recipe) -> bool;
 
     /// Whether the Noise section holds the speckle, row and shadow-neutralizing
     /// controls, which otherwise sit under Corrections.
@@ -89,7 +86,7 @@ pub trait Family {
     /// full metadata, only what decoding establishes.
     fn inspection_outputs(
         &self,
-        settings: &Settings,
+        settings: &crate::render::RenderRequest,
         metadata: Option<&Metadata>,
     ) -> Vec<&'static str>;
 
@@ -98,7 +95,7 @@ pub trait Family {
     /// without it.
     fn inspection_comparison(
         &self,
-        settings: &Settings,
+        settings: &crate::render::RenderRequest,
         output: &str,
         metadata: Option<&Metadata>,
     ) -> Option<&'static str>;
@@ -106,7 +103,7 @@ pub trait Family {
     /// Restore unsupported saved adjustments to their supported defaults, and
     /// report whether anything changed. Preserve effect on/off selections and
     /// photographic edits.
-    fn normalize(&self, settings: &mut Settings) -> bool;
+    fn normalize(&self, settings: &mut Recipe) -> bool;
 }
 
 /// The family with this saved identity.
@@ -134,7 +131,7 @@ pub fn standard_replaces_recorded_color_mode(record: &MetadataSummary) -> bool {
 /// does not use stays as it is.
 pub(super) fn unoffered_choice(
     record: &MetadataSummary,
-    settings: &Settings,
+    settings: &Recipe,
 ) -> Option<(&'static str, String)> {
     let family = family(record.family);
     [
@@ -170,7 +167,7 @@ pub fn option_label(option: &str) -> &str {
 }
 
 /// The requests every family rejects.
-pub(super) fn validate_shared(settings: &Settings) -> Result<()> {
+pub(super) fn validate_shared(settings: &crate::render::RenderRequest) -> Result<()> {
     if settings.adaptive_tone_active() && settings.parameters.preview_region.is_some() {
         return Err("adaptive base responses require whole-photo processing".into());
     }

@@ -151,7 +151,7 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
     use crate::{
         inspection::Content,
         profile::Profile,
-        render::{Engine, Settings},
+        render::{Engine, RenderRequest},
         source::Source,
     };
     let path = crate::test_originals().join("glossy-leaves-and-buds.x3f");
@@ -163,9 +163,14 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
         gpu.executor().adapter_name.clone(),
     )
     .unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     assert_eq!(
-        settings.repair.unwrap().resolve(&source.metadata).unwrap(),
+        settings
+            .recipe
+            .repair
+            .unwrap()
+            .resolve(&source.metadata)
+            .unwrap(),
         2
     );
     let artifacts = engine
@@ -203,8 +208,8 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
         assert_eq!(&samples[1][p..p + 3], &samples[2][p..p + 3]);
     }
     let mut off = settings.clone();
-    off.repair = None;
-    off.despeckle = false;
+    off.recipe.repair = None;
+    off.recipe.despeckle = false;
     let again = engine
         .render_artifacts(
             &source,

@@ -55,7 +55,7 @@ The chain is recomputed by the photographic build, the DNG appearance, the DNG b
 
 ### Rule
 
-One function resolves a recipe for a family and an export kind, and every site reads its result. It returns the camera-side and shared-side settings, because a family builds without the shared edits that run after it. The result stays `Settings` until the step-organised recipe (item 2) gives resolved values their own type.
+One function resolves a recipe for a family and an export kind, and every site reads its result. It returns the camera-side and shared-side settings, because a family builds without the shared edits that run after it. Each result pairs its effective recipe with the parameters for this render in a `RenderRequest`.
 
 `execution_settings` stays separate. It decides the render request (scale and region), not what the recipe means.
 
@@ -66,7 +66,7 @@ The resolution must keep every side effect exactly:
 
 ## Section coverage
 
-Copying edits between photos (`render::edits::Scope::apply`) lists each section's fields by hand, and nothing checks that every field belongs somewhere: `prevent_color_clipping` is copied by no section. A test states that each field of `Settings` belongs to exactly one section or is named as belonging to none. The table of sections keyed by step belongs to items 2 and 3.
+Copying edits between photos (`render::edits::Scope::apply`) lists each section's fields by hand, and nothing checks that every field belongs somewhere: `prevent_color_clipping` is copied by no section. A test states that each field of `Recipe` belongs to exactly one section or is named as belonging to none. The table of sections keyed by step belongs to items 2 and 3.
 
 ## Deferred
 

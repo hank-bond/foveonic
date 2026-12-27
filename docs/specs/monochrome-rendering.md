@@ -2,7 +2,7 @@
 summary: "Merrill monochrome rendering mixes calibrated sensor layers before dedicated GPU filtering and exports editable linear monochrome DNG samples."
 kind: reference
 status: accepted
-implementation: conforming
+implementation: incomplete
 ---
 
 # Monochrome rendering
@@ -12,7 +12,7 @@ This specification describes the Merrill monochrome recipe. Classic uses its [re
 ## Processing
 
 - Color and Monochrome must select distinct authored GPU recipes using the original Merrill X3F. Monochrome must mix calibrated sensor layers before its dedicated noise, column, despeckle, and detail operations. It must not desaturate the color reconstruction.
-- Shared calibration, camera repairs, highlight correction, speckle correction, and row correction retain their independent controls and immutable original provenance.
+- Preserve immutable original provenance through shared calibration, camera repairs, highlight correction, speckle correction and row correction. Apply camera repairs automatically and keep highlight, speckle and row correction independently adjustable.
 - The monochrome route must implement reference-style directional filtering, column-offset correction, histogram filtering, mono despeckling, signed detail, gain application, final mono sharpening, and mono tone. ColorDQ, color residual reconstruction and saturation must not affect its technical base. The monochrome pipeline applies Fine and Coarse Detail to the cleaned monochrome signal, with a separate size for each band. Neutral amounts bypass their spatial filters.
 - Mixing must support the entire nonnegative R/G/B triangle, including isolated layers. Barycentric coordinates represent actual proportions and sum to one. White-balance gain normalization must account for gains already applied to the layers. Original reference sequential weight normalization is not required.
 - Photographic arithmetic must remain on GPU. Host code may resolve camera parameters and prepare filter/tone tables. Necessary numerical or scheduling departures must be documented and tested against independently evaluated arithmetic.
@@ -22,9 +22,9 @@ This specification describes the Merrill monochrome recipe. Classic uses its [re
 
 - A Merrill or Quattro capture shot in the camera's monochrome mode must initially open with Monochrome rendering. Its As Shot color mode resolves to the color mode it recorded when the camera offers that mode for Color, and otherwise to Standard, the camera's normal look; this holds for the GUI, CLI and exports, so switching it to Color with As Shot renders. Capture mode must not disable saturation when Color rendering is selected. Saved edits and explicit color-look choices remain authoritative. Classic files carry no monochrome mark.
 - A Color/Monochrome toggle must switch pipelines. Inactive mode-specific settings must survive switching, sidecar saving, and reopening.
-- Monochrome must provide a Color Mix selector with labeled layer proportions, pure-layer corners, and reset to an equal mix. The [chromaticity mixer](./chromaticity-mixer.md) defines its presentation.
+- Monochrome must provide a Color Mix selector with labeled layer proportions and pure-layer corners. The Merrill camera recipe starts with equal proportions. The [adjustment reset rules](./editor-workflow.md#resetting-adjustments) also honor any saved family override. The [chromaticity mixer](./chromaticity-mixer.md) defines its presentation.
 - Monochrome must support the shared native [multiscale noise](./merrill-multiscale-noise.md) and [banding](./merrill-banding.md) selections independently of its dedicated brightness noise amount.
-- Show only controls relevant to the selected mode. Hide color mode, saturation, chroma reconstruction and ColorDQ controls in Monochrome. Fine and Coarse Detail amounts and sizes remain available. See [family editing controls](./family-controls.md#requirements) for the shared Fine Detail amount. Hide the layer mixer and mono noise/column-banding controls in Color. Preserve all hidden values. White balance, exposure, tone, corrections, output sizing, and sharpening remain available in both modes.
+- Show only controls relevant to the selected mode. Hide color mode, saturation and chroma reconstruction controls in Monochrome. Fine and Coarse Detail amounts and sizes remain available. See [family editing controls](./family-controls.md#requirements) for the planned sharing of the Detail switch, amounts and sizes. Hide the layer mixer and mono noise/column-banding controls in Color. Preserve all hidden values. White balance, exposure, tone, corrections, output sizing, and sharpening remain available in both modes.
 - GUI, CLI, sidecars, inspection, interactive caching, TIFF, and DNG must use the same interpretation. Mode/mix changes must invalidate the appropriate cached stages without overwriting retained images. Inspection must list only supported outputs for the selected mode.
 
 ## Shared finishing

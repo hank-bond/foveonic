@@ -185,7 +185,7 @@ fn saving_merges_into_a_preset_of_the_same_name() {
 fn each_recipe_source_gives_its_own_entries() {
     let library = settings_with_two_looks().editor;
     let family = ProcessingFamily::Merrill;
-    let saturation = |source: &RecipeSource, saved: Option<&Settings>| {
+    let saturation = |source: &RecipeSource, saved: Option<&Recipe>| {
         let entries = library.entries(source, family, saved).unwrap();
         camera_settings_with(&entries, &merrill().record)
             .unwrap()
@@ -199,7 +199,7 @@ fn each_recipe_source_gives_its_own_entries() {
         .is_empty());
     assert_eq!(saturation(&RecipeSource::Defaults, None), 1.3);
     assert_eq!(saturation(&RecipeSource::Preset("Muted".into()), None), 0.4);
-    let saved = Settings {
+    let saved = Recipe {
         saturation: 0.8,
         ..camera.clone()
     };

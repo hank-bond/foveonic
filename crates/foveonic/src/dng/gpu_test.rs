@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     dng::appearance::Matrix,
     image::{ColorSpace, Description, View},
-    render::Settings,
+    render::RenderRequest,
     source::Source,
 };
 #[test]
@@ -12,7 +12,7 @@ use crate::{
 fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
     let engine = Engine::test_executor();
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let mut prepared = Prepared::new(&source.metadata, &settings).unwrap();
     prepared.mapping = Matrix::diagonal([1. / 4095.; 3]);
     prepared.neutral = [0.5, 1., 0.25];
@@ -57,7 +57,7 @@ fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
         .to_vec();
     assert_eq!(actual, expected);
     let mut cropped = base.clone();
-    cropped.settings.crop.bounds = [0.5, 0., 1., 1.];
+    cropped.settings.recipe.crop.bounds = [0.5, 0., 1., 1.];
     let (packed, scale) = engine
         .encode_dng_base(&cropped, &prepared, &mut Profile::default())
         .unwrap();
@@ -93,7 +93,7 @@ fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
 fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
     let engine = Engine::test_executor();
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let mut prepared = Prepared::new(&source.metadata, &settings).unwrap();
     prepared.mapping = Matrix::diagonal([1.; 3]);
     prepared.neutral = [1.; 3];
@@ -127,10 +127,10 @@ fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
         owner: engine.owner.clone(),
         regional: None,
     };
-    image.settings.crop.bounds = [0.1, 0.1, 0.9, 0.9];
+    image.settings.recipe.crop.bounds = [0.1, 0.1, 0.9, 0.9];
     for turns in 0..4 {
         for degrees in [0., 13., -17.] {
-            image.settings.rotation = crate::rotation::Rotation { turns, degrees };
+            image.settings.recipe.rotation = crate::rotation::Rotation { turns, degrees };
             for output in [None, Some([9, 7])] {
                 image.settings.parameters.output_size = output;
                 let extent = image.view().extent;
@@ -172,7 +172,7 @@ fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
 fn dng_dense_camera_encoding_full_frame() {
     let engine = Engine::test_executor();
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let mut prepared = Prepared::new(&source.metadata, &settings).unwrap();
     prepared.mapping = Matrix([
         0.00024, -0.000013, 0.000021, 0.000009, 0.00023, -0.000017, -0.000012, 0.000019, 0.00025,

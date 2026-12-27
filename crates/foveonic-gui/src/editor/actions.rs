@@ -135,11 +135,29 @@ impl App {
 pub(crate) fn set_default(
     defaults: &mut Entries,
     scope: Scope,
-    settings: &foveonic::render::Settings,
+    settings: &foveonic::render::Recipe,
     family: foveonic::source::ProcessingFamily,
 ) {
     defaults.retain(|id, _| !scope.holds(id, family));
     defaults.extend(scope.entries(settings, family));
+}
+
+/// Individual adjustments and sections keep the active rendering. Only
+/// resetting the entire editor may switch between color and monochrome.
+pub(crate) fn reset_recipe(
+    record: &foveonic::source::MetadataSummary,
+    current: &foveonic::render::Recipe,
+    whole: bool,
+    defaults: Option<&foveonic::render::RecipeDefaults>,
+) -> foveonic::source::Result<foveonic::render::Recipe> {
+    let mut entries = defaults.map_or_else(Entries::new, |defaults| {
+        defaults.entries(record.family).clone()
+    });
+    if !whole {
+        entries.insert("/rendering".into(), serde_json::json!(current.rendering));
+    }
+    let (recipe, _) = camera_settings_with(&entries, record)?;
+    Ok(recipe)
 }
 
 /// Each photo's reset baseline as entries: its own camera values, under the
@@ -158,13 +176,11 @@ fn reset_baselines(
             return Ok(Vec::new());
         };
         let record = &metadata.record;
-        let mut entries = defaults.map_or_else(Entries::new, |defaults| {
-            defaults.entries(record.family).clone()
-        });
-        if scope != Scope::All {
-            entries.insert("/rendering".into(), serde_json::json!(settings.rendering));
+        if !scope.applies_to(settings) {
+            baselines.push(Entries::new());
+            continue;
         }
-        let (baseline, _) = camera_settings_with(&entries, record)?;
+        let baseline = reset_recipe(record, settings, scope == Scope::All, defaults)?;
         baselines.push(scope.entries(&baseline, record.family));
     }
     Ok(baselines)

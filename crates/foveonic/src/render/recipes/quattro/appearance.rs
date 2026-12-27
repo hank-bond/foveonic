@@ -394,17 +394,17 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn warm_edits_reuse_photo_preparation_and_one_adaptive_basis() {
-        use crate::render::{BaseResponse, PhotographicMethod, Scale, Settings};
+        use crate::render::{BaseResponse, PhotographicMethod, RenderRequest, Scale};
         let source =
             crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
         let metadata = &source.metadata;
         let engine = Engine::test_executor();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(4).unwrap();
-        settings.photographic.tone_method = PhotographicMethod::Universal;
-        settings.photographic.base_response = BaseResponse::Natural;
+        settings.recipe.photographic.tone_method = PhotographicMethod::Universal;
+        settings.recipe.photographic.base_response = BaseResponse::Natural;
         assert!(settings.adaptive_tone_active());
-        let render = |settings: &Settings| {
+        let render = |settings: &RenderRequest| {
             engine
                 .render(&source, settings, &mut crate::profile::Profile::default())
                 .unwrap();
@@ -413,7 +413,7 @@ mod tests {
         let bytes = engine.cached_preparation_bytes();
         render(&settings);
         assert_eq!(engine.cached_preparation_bytes(), bytes);
-        settings.exposure = 0.5;
+        settings.recipe.exposure = 0.5;
         render(&settings);
         fn stored<T>(what: &str) -> Result<T> {
             panic!("{what} was not kept")

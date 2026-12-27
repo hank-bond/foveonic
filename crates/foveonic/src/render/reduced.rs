@@ -1,6 +1,6 @@
 //! Prepares sensor data downsampled to the working scale and renders reduced working photos.
 
-use super::{recipes, Engine, PhotoRender, Scale, Settings};
+use super::{recipes, Engine, PhotoRender, RenderRequest, Scale};
 use crate::{
     interactive::{Cache, Execution, Superseded},
     profile::Profile,
@@ -12,7 +12,7 @@ fn failure(
     error: Box<dyn std::error::Error + Send + Sync>,
     phase: &str,
     metadata: &Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Box<dyn std::error::Error + Send + Sync> {
     super::execute::report_failure(
         error,
@@ -44,7 +44,7 @@ pub struct ReducedPhoto {
     pub(super) cache: Cache,
     pub(super) preparation: super::source_preparation::SourcePreparation,
     metadata_bytes: u64,
-    pub(super) last_settings: Option<Box<Settings>>,
+    pub(super) last_settings: Option<Box<RenderRequest>>,
 }
 
 /// Parameter allocations attributed once to their earliest retained output version.
@@ -115,9 +115,9 @@ impl ReducedPhoto {
             + self.origin.allocated_bytes() as u64
             + std::mem::size_of::<Self>() as u64
             + self.last_settings.as_ref().map_or(0, |settings| {
-                std::mem::size_of::<Settings>()
-                    + settings.white_balance.capacity()
-                    + settings.color_mode.capacity()
+                std::mem::size_of::<RenderRequest>()
+                    + settings.recipe.white_balance.capacity()
+                    + settings.recipe.color_mode.capacity()
             }) as u64
     }
     pub(super) fn buffers(&self) -> impl Iterator<Item = &crate::gpu::ReadGuard> {
@@ -143,7 +143,7 @@ impl Engine {
         cache: &mut Cache,
         source: &Source,
         preparation: &super::source_preparation::SourcePreparation,
-        settings: &Settings,
+        settings: &RenderRequest,
         cancel: &dyn Fn() -> bool,
         profile: &mut Profile,
     ) -> Result<bool> {
@@ -189,7 +189,7 @@ impl Engine {
     pub fn prepare_reduced_photo(
         &self,
         source: impl Into<Arc<Source>>,
-        settings: &Settings,
+        settings: &RenderRequest,
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
     ) -> Result<ReducedPreparation> {
@@ -253,7 +253,7 @@ impl Engine {
         &self,
         session: &mut ReducedPhoto,
         source: &Source,
-        settings: &Settings,
+        settings: &RenderRequest,
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
     ) -> Result<Option<()>> {
@@ -309,7 +309,7 @@ impl Engine {
     pub fn render_reduced_photo(
         &self,
         session: &mut ReducedPhoto,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -320,7 +320,7 @@ impl Engine {
     pub fn render_reduced_photo_with_progress(
         &self,
         session: &mut ReducedPhoto,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -339,7 +339,7 @@ impl Engine {
     pub(super) fn render_reduced_photo_observed(
         &self,
         session: &mut ReducedPhoto,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         cancel: impl Fn() -> bool,
         profile: &mut Profile,
@@ -370,7 +370,7 @@ impl Engine {
                 preparation: &session.preparation,
             },
             settings,
-            recipes::Recipe::Photographic(names),
+            recipes::RequestedOutputs::Photographic(names),
             profile,
             &mut execution,
         );

@@ -1,19 +1,20 @@
 //! Reframes one immutable whole-image result without reopening sources or running photographic nodes.
 
 use super::Comparison;
-use crate::rendering::request::RenderRequest;
+use crate::rendering::request::PreviewRequest;
 #[cfg(test)]
 use crate::rendering::request::RequestId;
 use crate::{
     editor::Rendition,
     rendering::matching::{same_calibration_snapshot, same_pixel_settings},
 };
+#[cfg(test)]
 use foveonic::render::ProcessingQuality;
 use foveonic::{
     disk_cache::Cache as DecodeCache,
     image::{ImageTexture, RenderedImage},
     inspection::{Artifact, Content},
-    render::{Scale, Settings},
+    render::{RenderRequest, Scale},
     source::{Metadata, Result, SourceOrigin},
 };
 use std::{path::PathBuf, sync::Arc};
@@ -26,10 +27,10 @@ struct Image {
     image: RenderedImage,
 }
 impl Image {
-    fn compose(&self, settings: &Settings) -> Result<Artifact> {
+    fn compose(&self, settings: &RenderRequest) -> Result<Artifact> {
         let image = self
             .image
-            .with_composition(settings.crop, settings.rotation)?;
+            .with_composition(settings.recipe.crop, settings.recipe.rotation)?;
         Ok(Artifact {
             name: self.name,
             dehaze_estimate: self.dehaze_estimate,
@@ -52,8 +53,7 @@ struct Whole {
     rendition: Rendition,
     comparison: bool,
     calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
-    policy: ProcessingQuality,
-    settings: Settings,
+    settings: RenderRequest,
     framing: bool,
     identity: SourceOrigin,
     images: Vec<Image>,
@@ -79,7 +79,7 @@ impl Snapshot {
     pub fn origin(&self) -> &SourceOrigin {
         &self.0.identity
     }
-    pub fn from_frame(frame: &super::RenderResult, request: &RenderRequest) -> Option<Self> {
+    pub fn from_frame(frame: &super::RenderResult, request: &PreviewRequest) -> Option<Self> {
         if request.detail
             || request.comparison
             || frame.artifact.settings.parameters.preview_region.is_some()
@@ -96,7 +96,6 @@ impl Snapshot {
             rendition: frame.request.rendition,
             comparison: false,
             calibration: request.calibration.clone(),
-            policy: request.processing_quality,
             settings: frame.artifact.settings.clone(),
             framing: frame.request.framing_preview,
             identity: frame.origin.clone(),
@@ -144,7 +143,7 @@ impl Presentation {
     /// render, using the existing working grid rather than a new framing policy.
     pub fn quality_for_view_change(
         &self,
-        request: &RenderRequest,
+        request: &PreviewRequest,
         cache: &DecodeCache,
     ) -> Option<Scale> {
         if request.detail {
@@ -159,8 +158,8 @@ impl Presentation {
         }
         let settings = &request.settings;
         let changed = whole.framing != request.framing_preview
-            || whole.settings.crop != settings.crop
-            || whole.settings.rotation != settings.rotation;
+            || whole.settings.recipe.crop != settings.recipe.crop
+            || whole.settings.recipe.rotation != settings.recipe.rotation;
         if !changed
             && !request
                 .accepts_scale(
@@ -178,17 +177,18 @@ impl Presentation {
             && whole.root == request.output
             && whole.rendition == request.rendition
             && whole.comparison == request.comparison
-            && whole.policy == request.processing_quality
+            && whole.settings.parameters.processing_quality
+                == request.settings.parameters.processing_quality
             && same_calibration_snapshot(&whole.calibration, &request.calibration)
             && ((whole.framing && request.framing_preview)
                 || whole.framing != request.framing_preview
-                || whole.settings.crop != request.settings.crop
-                || whole.settings.rotation != request.settings.rotation))
+                || whole.settings.recipe.crop != request.settings.recipe.crop
+                || whole.settings.recipe.rotation != request.settings.recipe.rotation))
             .then_some(whole.images[0].image.settings().parameters.working_scale)
     }
     pub fn prepare(
         &self,
-        request: &RenderRequest,
+        request: &PreviewRequest,
         cache: &DecodeCache,
     ) -> Result<Option<Prepared>> {
         let Some(whole) = &self.whole else {
@@ -200,7 +200,6 @@ impl Presentation {
             || whole.root != request.output
             || whole.rendition != request.rendition
             || whole.comparison != request.comparison
-            || whole.policy != request.processing_quality
             || !same_calibration_snapshot(&whole.calibration, &request.calibration)
         {
             return Ok(None);
@@ -216,8 +215,8 @@ impl Presentation {
             return Ok(None);
         }
         let changed = whole.framing != request.framing_preview
-            || whole.settings.crop != settings.crop
-            || whole.settings.rotation != settings.rotation;
+            || whole.settings.recipe.crop != settings.recipe.crop
+            || whole.settings.recipe.rotation != settings.recipe.rotation;
         // Display demand can increase without changing photographic controls.
         // Composition shows the already rendered grid at once; the coordinator
         // then refines a grid coarser than the request.
@@ -235,8 +234,8 @@ impl Presentation {
             .filter(|display| {
                 (display.framing && request.framing_preview)
                     || (display.framing == request.framing_preview
-                        && whole.settings.crop.bounds == settings.crop.bounds
-                        && whole.settings.rotation == settings.rotation)
+                        && whole.settings.recipe.crop.bounds == settings.recipe.crop.bounds
+                        && whole.settings.recipe.rotation == settings.recipe.rotation)
             })
             .cloned();
         Ok(Some(Prepared {
@@ -255,8 +254,8 @@ impl Presentation {
     /// regional Smart reply never replaces coverage with a partial buffer.
     pub fn retain(
         &mut self,
-        request: &RenderRequest,
-        settings: &Settings,
+        request: &PreviewRequest,
+        settings: &RenderRequest,
         artifacts: &[Artifact],
         origin: &SourceOrigin,
     ) -> bool {
@@ -291,7 +290,6 @@ impl Presentation {
             rendition: request.rendition,
             comparison: request.comparison,
             calibration: request.calibration.clone(),
-            policy: request.processing_quality,
             settings: settings.clone(),
             framing: request.framing_preview,
             identity: origin.clone(),
@@ -329,13 +327,13 @@ mod tests {
         revision: u64,
         pass: Scale,
         policy: ProcessingQuality,
-        settings: &Settings,
+        settings: &RenderRequest,
         framing: bool,
-    ) -> RenderRequest {
-        RenderRequest {
+    ) -> PreviewRequest {
+        PreviewRequest {
             path: path.to_owned(),
             id: RequestId(revision),
-            settings: Settings {
+            settings: RenderRequest {
                 parameters: foveonic::render::RenderParameters {
                     processing_quality: policy,
                     ..settings.parameters.clone()
@@ -343,7 +341,6 @@ mod tests {
                 ..settings.clone()
             },
             preview_scale: pass,
-            processing_quality: policy,
             detail: settings.parameters.preview_region.is_some(),
             framing_preview: framing,
             calibration: None,
@@ -395,7 +392,7 @@ mod tests {
             1,
             Scale::new(8).unwrap(),
             ProcessingQuality::Speed,
-            &Settings::new("Sunlight", "Standard"),
+            &RenderRequest::new("Sunlight", "Standard"),
             false,
         );
         worker.submit(request.clone());
@@ -476,7 +473,7 @@ mod tests {
         engine: &Engine,
         frame: &RenderResult,
         path: &std::path::Path,
-        settings: &Settings,
+        settings: &RenderRequest,
     ) {
         let mut settings = settings.clone();
         settings.parameters.working_scale = frame.artifact.settings.parameters.working_scale;
@@ -508,7 +505,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         for (index, quality) in [
             Scale::new(8).unwrap(),
             Scale::new(4).unwrap(),
@@ -541,7 +538,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         worker.submit(request(
             &path,
             1,
@@ -552,8 +549,8 @@ mod tests {
         ));
         let base = receive(&worker, 1);
         assert!(base.artifact.settings.parameters.working_scale.is_reduced());
-        settings.crop.bounds = [0.1, 0.1, 0.9, 0.9];
-        settings.rotation.turns = 1;
+        settings.recipe.crop.bounds = [0.1, 0.1, 0.9, 0.9];
+        settings.recipe.rotation.turns = 1;
         let mut detail = request(
             &path,
             2,
@@ -600,8 +597,8 @@ mod tests {
             let engine = Engine::new().unwrap();
             let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
-            let mut settings = Settings::new("Sunlight", "Standard");
-            settings.reconstruction = Some(Default::default());
+            let mut settings = RenderRequest::new("Sunlight", "Standard");
+            settings.recipe.reconstruction = Some(Default::default());
             worker.submit(request(
                 &path,
                 1,
@@ -644,8 +641,8 @@ mod tests {
             );
             assert!(plane.artifact.settings.parameters.preview_region.is_none());
             assert_eq!(dispatches(&worker, 3), 0);
-            settings.crop.bounds = [0.1, 0.15, 0.9, 0.85];
-            settings.rotation = foveonic::rotation::Rotation {
+            settings.recipe.crop.bounds = [0.1, 0.15, 0.9, 0.85];
+            settings.recipe.rotation = foveonic::rotation::Rotation {
                 turns: 1,
                 degrees: 7.,
             };
@@ -683,7 +680,7 @@ mod tests {
                 Scale::NATIVE
             );
             assert_eq!(dispatches(&worker, 7), 0);
-            settings.rotation.degrees = -4.;
+            settings.recipe.rotation.degrees = -4.;
             worker.submit(request(&path, 8, Scale::NATIVE, policy, &settings, false));
             let full_composed = receive(&worker, 8);
             assert_eq!(
@@ -705,7 +702,7 @@ mod tests {
     fn a_new_full_zoom_pass_while_framing_is_active_is_numerical() {
         let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(Engine::new().unwrap(), egui::Context::default());
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         worker.submit(request(
             &path,
             1,
@@ -752,8 +749,8 @@ mod tests {
             let engine = Engine::new().unwrap();
             let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
-            let mut settings = Settings::new("Sunlight", "Standard");
-            settings.reconstruction = Some(Default::default());
+            let mut settings = RenderRequest::new("Sunlight", "Standard");
+            settings.recipe.reconstruction = Some(Default::default());
             // Holding the first delivery queues both edits, so the worker
             // sees only revision 3.
             let hold = worker.hold_delivery(path.clone(), 1);
@@ -767,7 +764,7 @@ mod tests {
             ));
             hold.reached.recv().unwrap();
             let loads = worker.checks.source_loads.load(Ordering::Relaxed);
-            settings.exposure = 0.5;
+            settings.recipe.exposure = 0.5;
             worker.submit(request(
                 &path,
                 2,
@@ -776,8 +773,8 @@ mod tests {
                 &settings,
                 initially_framing,
             ));
-            settings.crop.bounds = [0.2, 0.1, 0.8, 0.9];
-            settings.rotation.degrees = 5.;
+            settings.recipe.crop.bounds = [0.2, 0.1, 0.8, 0.9];
+            settings.recipe.rotation.degrees = 5.;
             worker.submit(request(
                 &path,
                 3,
@@ -793,7 +790,7 @@ mod tests {
                 .parameters
                 .working_scale;
             let frame = receive(&worker, 3);
-            assert_eq!(frame.artifact.settings.exposure, 0.5);
+            assert_eq!(frame.artifact.settings.recipe.exposure, 0.5);
             assert_eq!(
                 frame.artifact.settings.parameters.working_scale, quality,
                 "composition must retain the working grid of pending pixel edits"
@@ -864,8 +861,8 @@ mod tests {
         let engine = Engine::new().unwrap();
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
         worker.submit(request(
             &path,
             1,
@@ -928,22 +925,21 @@ mod completed_sampling_tests {
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
         );
-        let first = RenderRequest {
+        let first = PreviewRequest {
             detail: false,
             framing_preview: false,
             calibration: None,
             rendition: Rendition::Current,
             id: RequestId(1),
             path: path.clone(),
-            settings: Settings {
+            settings: RenderRequest {
                 parameters: foveonic::render::RenderParameters {
                     processing_quality: ProcessingQuality::Speed,
                     ..Default::default()
                 },
-                ..Settings::new("Sunlight", "Standard")
+                ..RenderRequest::new("Sunlight", "Standard")
             },
             preview_scale: Scale::new(4).unwrap(),
-            processing_quality: ProcessingQuality::Speed,
             output: "final".into(),
             comparison: false,
         };
@@ -951,7 +947,7 @@ mod completed_sampling_tests {
         let frame: RenderResult = super::super::tests::receive(&worker)
             .result
             .unwrap_rendered();
-        let seeded = |next: RenderRequest, origin: SourceOrigin| {
+        let seeded = |next: PreviewRequest, origin: SourceOrigin| {
             let mut coordinator = RenderCoordinator::default();
             let target = Target::of(&first);
             coordinator.desire(
@@ -995,9 +991,8 @@ mod completed_sampling_tests {
         ] {
             let mut next = coarser.clone();
             next.preview_scale = scale;
-            next.processing_quality = policy;
             next.settings.parameters.processing_quality = policy;
-            next.settings.exposure = exposure;
+            next.settings.recipe.exposure = exposure;
             let (_, task) = seeded(next, frame.origin.clone());
             let mut presenter = Presentation::default();
             presenter.seed(task.seed.as_deref().unwrap());

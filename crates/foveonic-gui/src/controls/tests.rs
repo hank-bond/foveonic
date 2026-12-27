@@ -30,7 +30,7 @@ const PHOTO: &str = "photo.x3f";
 /// photo.
 pub(super) fn begin(
     ctx: &egui::Context,
-    settings: &Settings,
+    settings: &Recipe,
     metadata: Option<&Metadata>,
 ) -> Runtime {
     let rendered = metadata.cloned().unwrap_or_else(|| {
@@ -38,7 +38,7 @@ pub(super) fn begin(
     });
     let numeric = foveonic::render::editing_defaults(settings, &rendered).map_or_else(
         // Without camera tables, a render's generic values.
-        |_| Settings {
+        |_| Recipe {
             reconstruction: settings.reconstruction.or(Some(foveonic::noise::Controls {
                 noise_enabled: false,
                 detail_enabled: false,
@@ -46,7 +46,7 @@ pub(super) fn begin(
             })),
             highlight_threshold_ev: settings.highlight_threshold_ev.or(Some(0.)),
             highlight_amount: settings.highlight_amount.or(Some(1.)),
-            monochrome_smoothness: settings.monochrome_smoothness.or(Some(0.5)),
+            monochrome_smooth_crisp: settings.monochrome_smooth_crisp.or(Some(0.5)),
             ..settings.clone()
         },
         |defaults| {
@@ -66,9 +66,9 @@ pub(super) fn begin(
 /// Draw controls for `settings` and apply their edits to it as the app does.
 fn edited<R>(
     ui: &mut egui::Ui,
-    settings: &mut Settings,
+    settings: &mut Recipe,
     metadata: Option<&Metadata>,
-    draw: impl FnOnce(&mut egui::Ui, &Settings) -> R,
+    draw: impl FnOnce(&mut egui::Ui, &Recipe) -> R,
 ) -> R {
     let mut runtime = begin(ui.ctx(), settings, metadata);
     let result = draw(ui, settings);
@@ -90,9 +90,9 @@ fn edited<R>(
 /// Draw controls for `settings` and check that drawing pushes no edit.
 pub(super) fn unedited<R>(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     metadata: Option<&Metadata>,
-    draw: impl FnOnce(&mut egui::Ui, &Settings) -> R,
+    draw: impl FnOnce(&mut egui::Ui, &Recipe) -> R,
 ) -> R {
     begin(ui.ctx(), settings, metadata);
     let result = draw(ui, settings);
@@ -103,7 +103,7 @@ pub(super) fn unedited<R>(
 
 // The summary comes from the fixture's metadata, as in the app. Summary-only
 // and unidentified states are checked separately.
-fn processing(ui: &mut egui::Ui, settings: &mut Settings, metadata: Option<&Metadata>) -> bool {
+fn processing(ui: &mut egui::Ui, settings: &mut Recipe, metadata: Option<&Metadata>) -> bool {
     let mut properties = metadata.map_or_else(Default::default, |m| m.record.properties.clone());
     properties
         .entry("CAMMODEL".into())
@@ -131,7 +131,7 @@ fn processing(ui: &mut egui::Ui, settings: &mut Settings, metadata: Option<&Meta
 
 fn processing_expanded(
     ui: &mut egui::Ui,
-    settings: &mut Settings,
+    settings: &mut Recipe,
     metadata: Option<&Metadata>,
 ) -> bool {
     // Use egui's test visibility switch for expanded control fixtures.
@@ -217,7 +217,7 @@ fn automatic_marks(output: &egui::FullOutput) -> Vec<egui::Pos2> {
 fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values() {
     for rotation in [0_u32, 90, 180, 270] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
         settings.reconstruction = Some(Default::default());
         settings.merrill_banding.enabled = true;
@@ -301,7 +301,7 @@ fn banding_methods_are_independent_and_preserve_off_and_monochrome_edits() {
                 (MerrillBandingMethod::Directional, true, false),
             ] {
                 let ctx = egui::Context::default();
-                let mut settings = Settings::new("Sunlight", "Standard");
+                let mut settings = Recipe::new("Sunlight", "Standard");
                 settings.merrill_noise_method = denoiser;
                 settings.rendering = rendering;
                 settings.reconstruction = Some(foveonic::noise::Controls {
@@ -429,14 +429,14 @@ fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_change
         ),
     ] {
         for noise_enabled in [false, true] {
-            let mut settings = Settings {
+            let mut settings = Recipe {
                 merrill_noise_method: method,
                 reconstruction: Some(foveonic::noise::Controls {
                     noise_enabled,
                     chroma: 3,
                     ..Default::default()
                 }),
-                ..Settings::new("Sunlight", "Standard")
+                ..Recipe::new("Sunlight", "Standard")
             };
             for rendering in [Rendering::Color, Rendering::Monochrome, Rendering::Color] {
                 settings.rendering = rendering;
@@ -468,7 +468,7 @@ fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_change
 
 #[test]
 fn saved_reference_methods_load_unchanged_and_display_camera() {
-    let stored = serde_json::to_value(Settings::new("Sunlight", "Standard")).unwrap();
+    let stored = serde_json::to_value(Recipe::new("Sunlight", "Standard")).unwrap();
     for pointer in [
         "/photographic/tone_method",
         "/photographic/saturation_method",
@@ -479,7 +479,7 @@ fn saved_reference_methods_load_unchanged_and_display_camera() {
     ] {
         assert_eq!(stored.pointer(pointer).unwrap(), "reference", "{pointer}");
     }
-    let mut settings: Settings = serde_json::from_value(stored.clone()).unwrap();
+    let mut settings: Recipe = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(serde_json::to_value(&settings).unwrap(), stored);
     let ctx = egui::Context::default();
     let output = ctx
@@ -505,8 +505,9 @@ fn saved_reference_methods_load_unchanged_and_display_camera() {
 #[test]
 fn editing_hides_export_controls_and_preserves_the_selected_tiff_space() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
     settings.parameters.tiff_color_space = Some(foveonic::render::TiffColorSpace::ProPhotoRgb);
+
     let before = settings.clone();
     let output = ctx
         .run_ui(
@@ -519,7 +520,7 @@ fn editing_hides_export_controls_and_preserves_the_selected_tiff_space() {
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    assert!(!processing(ui, &mut settings, None));
+                    assert!(!processing(ui, &mut settings.recipe, None));
                 });
             },
         )
@@ -533,12 +534,12 @@ fn editing_hides_export_controls_and_preserves_the_selected_tiff_space() {
 #[test]
 fn rendering_toggle_keeps_both_modes_and_hides_irrelevant_controls() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Vivid");
+    let mut settings = Recipe::new("Sunlight", "Vivid");
     settings.saturation = 1.4;
     settings.reconstruction = Some(foveonic::noise::Controls {
         chroma: 4,
         luminance: 1,
-        detail: 1.3,
+        color_smooth_crisp: 1.3,
         ..Default::default()
     });
     let saved = settings.clone();
@@ -629,7 +630,7 @@ fn rendering_toggle_keeps_both_modes_and_hides_irrelevant_controls() {
 fn expanded_editing_shows_only_the_active_modes_controls_without_resetting_values() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Vivid");
+        let mut settings = Recipe::new("Sunlight", "Vivid");
         settings.rendering = rendering;
         settings.saturation = 1.4;
         settings.reconstruction = Some(Default::default());
@@ -707,7 +708,7 @@ fn expanded_editing_shows_only_the_active_modes_controls_without_resetting_value
 #[test]
 fn advanced_disclosures_are_independent_and_preserve_corrections() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     let defaults = settings.clone();
     let mut frame = |time, events| {
@@ -877,7 +878,7 @@ fn classic_choices_use_profile_catalogues_and_fixed_standard_mode() {
     assert_eq!(metadata.record.offers.white_balances, ["Sunlight", "Shade"]);
     assert_eq!(metadata.record.offers.color_modes, ["Standard"]);
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     let before = settings.clone();
     let output = ctx
         .run_ui(egui::RawInput::default(), |ui| {
@@ -910,7 +911,7 @@ fn classic_metadata_restores_intrinsic_correction_contract() {
             [1, 1],
             [("CAMMODEL".into(), model.into())].into(),
         );
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.row_correction = false;
         settings.highlight_restoration = false;
         settings.reconstruction = None;
@@ -960,23 +961,23 @@ fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() 
     });
     let empty_metadata = metadata.clone().calibrated(Default::default());
     for initial in [
-        Settings::new("", ""),
-        Settings::new("Sunlight", "Standard"),
-        Settings {
+        Recipe::new("", ""),
+        Recipe::new("Sunlight", "Standard"),
+        Recipe {
             white_balance_bias: foveonic::render::WhiteBalanceBias {
                 neutral: Some([1.1, 1., 0.7]),
                 warmth: 0.3,
                 tint: -0.2,
             },
-            ..Settings::new("Sunlight", "Standard")
+            ..Recipe::new("Sunlight", "Standard")
         },
-        Settings {
+        Recipe {
             rendering: Rendering::Monochrome,
-            ..Settings::new("", "")
+            ..Recipe::new("", "")
         },
-        Settings {
+        Recipe {
             rendering: Rendering::Monochrome,
-            ..Settings::new("Sunlight", "Standard")
+            ..Recipe::new("Sunlight", "Standard")
         },
     ] {
         let ctx = egui::Context::default();
@@ -1075,7 +1076,7 @@ fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() 
 #[test]
 fn all_visible_editing_controls_have_explanations() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     settings.color_dq_gain = Some(1.);
     settings.repair = Some(RepairThreshold::Camera);
@@ -1156,7 +1157,7 @@ fn three_highlight_choices_preserve_selectivity_threshold_and_enable_state() {
         HIGHLIGHT_METHODS.map(|(_, label)| label),
         ["Classic", "Color Field: Local", "Color Field: Global"]
     );
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.highlight_restoration = false;
     settings.highlight_threshold_ev = Some(1.25);
     settings.color_field.selectivity = 0.5;
@@ -1191,7 +1192,7 @@ fn color_field_controls_preserve_edits_and_remain_distinct_from_stock_threshold(
     for mode in [HighlightMode::Classic, HighlightMode::ColorField] {
         for enabled in [false, true] {
             let ctx = egui::Context::default();
-            let mut settings = Settings::new("Sunlight", "Standard");
+            let mut settings = Recipe::new("Sunlight", "Standard");
             settings.highlight_mode = mode;
             settings.highlight_restoration = enabled;
             settings.highlight_threshold_ev = Some(1.25);
@@ -1249,10 +1250,10 @@ fn color_field_controls_preserve_edits_and_remain_distinct_from_stock_threshold(
 }
 
 #[test]
-fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
+fn highlight_methods_restore_their_recipe_choice_and_respect_bypass() {
     for ((mode, approach), label) in HIGHLIGHT_METHODS {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.highlight_mode = mode;
         settings.color_field.approach = approach;
         settings.highlight_threshold_ev = (mode != HighlightMode::Classic).then_some(1.25);
@@ -1261,7 +1262,7 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
         } else {
             0.
         };
-        let amount = |s: &Settings| {
+        let amount = |s: &Recipe| {
             if mode == HighlightMode::Classic {
                 s.highlight_threshold_ev
             } else {
@@ -1269,7 +1270,7 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
             }
         };
         let reset = 0.;
-        let frame = |time: f64, events: Vec<egui::Event>, settings: &mut Settings| {
+        let frame = |time: f64, events: Vec<egui::Event>, settings: &mut Recipe| {
             let mut changed = false;
             let output = ctx
                 .run_ui(
@@ -1350,19 +1351,21 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
             );
         }
         let pos = egui::pos2(350., y);
+        let expected = (mode != HighlightMode::Classic).then_some(reset);
         let mut reset_requested = false;
         for (time, pressed) in [(2., true), (2.1, false), (2.2, true), (2.3, false)] {
-            let (_, changed) = frame(
+            let before = amount(&settings);
+            frame(
                 time,
                 vec![egui::Event::PointerMoved(pos), pointer_button(pos, pressed)],
                 &mut settings,
             );
-            reset_requested |= changed && amount(&settings) == Some(reset);
+            reset_requested |= before != expected && amount(&settings) == expected;
         }
         assert_eq!(
             amount(&settings),
-            Some(reset),
-            "double-click resets the manual value"
+            expected,
+            "the camera threshold follows Auto, Color Field restores its manual value"
         );
         assert!(reset_requested);
         if let Some(auto) = auto {
@@ -1378,8 +1381,8 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
             }
             assert_eq!(
                 amount(&settings),
-                None,
-                "a modifier-click restores automatic behavior"
+                Some(0.),
+                "a modifier-click leaves the restored Auto at its current value"
             );
         }
         settings.highlight_restoration = false;
@@ -1436,7 +1439,7 @@ fn colordq_stays_inside_collapsed_noise_advanced_and_repair_has_no_parameter_row
     for reconstruction in [false, true] {
         for manual_gain in [None, Some(1.2)] {
             let ctx = egui::Context::default();
-            let mut settings = Settings::new("Sunlight", "Standard");
+            let mut settings = Recipe::new("Sunlight", "Standard");
             settings.reconstruction = reconstruction.then(Default::default);
             settings.color_dq_gain = manual_gain;
             let before = settings.clone();
@@ -1521,7 +1524,7 @@ fn colordq_stays_inside_collapsed_noise_advanced_and_repair_has_no_parameter_row
 fn automatic_rows_replace_checkboxes_and_noise_explanation_is_not_inline() {
     for manual in [false, true] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         if manual {
             settings.color_dq_gain = Some(1.);
@@ -1577,7 +1580,7 @@ fn automatic_store(
     calculated: Option<f32>,
 ) {
     let with = |value: Option<f32>| {
-        let mut settings = serde_json::to_value(Settings::new("Sunlight", "Standard")).unwrap();
+        let mut settings = serde_json::to_value(Recipe::new("Sunlight", "Standard")).unwrap();
         *settings.pointer_mut(pointer).unwrap() = serde_json::json!(value);
         serde_json::from_value(settings).unwrap()
     };
@@ -1946,7 +1949,7 @@ fn automatic_rows_share_the_slider_width_of_ordinary_rows() {
 fn correction_groups_align_checkboxes_and_keep_highlights_inline() {
     for width in [320., 600.] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.highlight_threshold_ev = Some(1.25);
         let output = ctx
             .run_ui(
@@ -2020,7 +2023,7 @@ fn correction_groups_align_checkboxes_and_keep_highlights_inline() {
 #[test]
 fn tone_and_correction_highlights_have_independent_controls() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.photographic.tone_method = foveonic::render::PhotographicMethod::Universal;
     let mut frame = |time, events| {
         let mut changed = false;
@@ -2133,7 +2136,7 @@ fn tone_and_correction_highlights_have_independent_controls() {
 fn tone_methods_show_only_their_active_controls_and_preserve_edits() {
     use foveonic::render::PhotographicMethod;
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.tone.shadows = 0.4;
     settings.tone.highlights = -0.3;
     settings.tonal_ranges.shadows = 0.6;
@@ -2185,13 +2188,13 @@ fn tone_methods_show_only_their_active_controls_and_preserve_edits() {
 
 #[test]
 fn tone_and_saturation_have_separate_rows_and_visible_tonal_group() {
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.photographic.tone_method = foveonic::render::PhotographicMethod::Universal;
     settings.photographic.saturation_method = foveonic::render::PhotographicMethod::Universal;
     settings.photographic.perceptual.saturation = 0.014;
     settings.photographic.perceptual.contrast = 0.123456;
     let before = settings.clone();
-    let draw = |settings: &mut Settings, saturation: bool| {
+    let draw = |settings: &mut Recipe, saturation: bool| {
         egui::Context::default()
             .run_ui(
                 egui::RawInput {
@@ -2325,7 +2328,18 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
                                 )
                             });
                         });
-                        crate::multi_edit_controls::finish(ui.ctx());
+                        let edits = crate::multi_edit_controls::finish(ui.ctx());
+                        if edits
+                            .iter()
+                            .any(|e| matches!(e, crate::multi_edit_controls::Edit::Reset { .. }))
+                        {
+                            let mut settings = Recipe {
+                                highlight_threshold_ev: manual,
+                                ..Default::default()
+                            };
+                            crate::multi_edit_controls::apply(&mut settings, &edits);
+                            manual = settings.highlight_threshold_ev;
+                        }
                     },
                 )
                 .discard_textures();
@@ -2414,11 +2428,7 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
             )
             .3;
         }
-        assert_eq!(
-            value,
-            Some(0.),
-            "double-click resets manual EV, not the enable switch"
-        );
+        assert_eq!(value, None, "the default recipe follows Auto");
         let field = egui::pos2(362., 18.);
         frame(
             11.,
@@ -2448,7 +2458,7 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
 #[test]
 fn bad_pixel_repair_checkbox_disables_and_restores_camera_selection() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     let mut time = 0.;
     let mut render = |events| {
         time += 0.25;
@@ -2645,7 +2655,7 @@ fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_contr
         for initially_enabled in [true, false] {
             for interactive in [true, false] {
                 let ctx = egui::Context::default();
-                let mut settings = Settings::new("Sunlight", "Standard");
+                let mut settings = Recipe::new("Sunlight", "Standard");
                 match label {
                     "Bad pixels" => {
                         settings.repair = initially_enabled.then_some(RepairThreshold::Camera)
@@ -2735,7 +2745,7 @@ fn correction_checkboxes_start_enabled_and_toggle_independently() {
         "Correct row offsets",
     ] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         let mut time = 0.;
         let mut render = |events| {
@@ -2818,7 +2828,7 @@ fn correction_checkboxes_start_enabled_and_toggle_independently() {
 #[test]
 fn noise_checkbox_enables_only_noise_and_preserves_inactive_settings() {
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     // Noise and detail switched off, as the app saves them.
     settings.reconstruction = Some(foveonic::noise::Controls {
         noise_enabled: false,
@@ -3379,7 +3389,7 @@ fn family_panels_show_supported_controls_without_mutating_edits() {
         "SIGMA DP2 Merrill",
     ] {
         let metadata = family_metadata(model);
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         settings.exposure = 0.7;
         let before = settings.clone();
@@ -3445,7 +3455,7 @@ fn family_panels_show_supported_controls_without_mutating_edits() {
 fn classic_reconstruction_toggle_preserves_other_edits() {
     let metadata = family_metadata("SIGMA SD14");
     let context = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     settings.exposure = 0.7;
     settings.sharpen_amount = Some(0.4);
@@ -3502,7 +3512,7 @@ fn classic_reconstruction_toggle_preserves_other_edits() {
 fn family_metadata_changes_normalize_only_incompatible_settings() {
     let classic = family_metadata("SIGMA SD14");
     let merrill = family_metadata("SIGMA DP2 Merrill");
-    let mut settings = Settings::new("Shade", "Standard");
+    let mut settings = Recipe::new("Shade", "Standard");
     settings.rendering = Rendering::Monochrome;
     settings.exposure = 1.2;
     settings.highlight_restoration = false;
@@ -3531,7 +3541,7 @@ fn a_read_summary_selects_the_family_panel_and_anything_else_gives_a_notice() {
         Default::default(),
     )
     .unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.rendering = Rendering::Monochrome;
     assert!(!foveonic::render::family(capture.family).normalize(&mut settings));
     assert_eq!(settings.rendering, Rendering::Monochrome);
@@ -3607,7 +3617,7 @@ fn classic_monochrome_keeps_color_modes_and_preserves_disabled_preferences() {
     );
     let metadata = described(metadata);
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.rendering = Rendering::Monochrome;
     let initial = settings.clone();
     let mut frame = |events| {
@@ -3673,7 +3683,7 @@ fn classic_monochrome_keeps_color_modes_and_preserves_disabled_preferences() {
 #[test]
 fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
     let ctx = egui::Context::default();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = Recipe::new("Sunlight", "Standard");
     let expected = settings.clone();
     let capture: std::collections::BTreeMap<String, String> =
         [("CAMMODEL".into(), "SIGMA sd Quattro H".into())].into();
@@ -3749,8 +3759,7 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
                 Default::default(),
             )
             .unwrap();
-            let mut settings = Settings::new("Sunlight", "Standard");
-            settings.rendering = rendering;
+            let settings = foveonic::render::camera_settings(&capture, Some(rendering)).unwrap();
             let before = settings.clone();
             let output = ctx
                 .run_ui(
@@ -3843,7 +3852,9 @@ pub(crate) fn quattro_panel_metadata() -> Metadata {
 fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
     let metadata = quattro_panel_metadata();
     let ctx = egui::Context::default();
-    let mut settings = Settings::new("Shade", "Standard");
+    let mut settings = foveonic::render::camera_settings(&metadata.record, None).unwrap();
+    settings.white_balance = "Shade".into();
+    settings.color_mode = "Standard".into();
     settings.exposure = 0.7;
     settings.tone.shadows = -0.4;
     let before = settings.clone();
@@ -3908,10 +3919,10 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
 
     assert_eq!(text_centers(&output, "Saturation").len(), 2);
     settings.rendering = Rendering::Monochrome;
-    settings.monochrome_smoothness = Some(1. / 6.);
+    settings.monochrome_smooth_crisp = Some(1. / 6.);
     settings.reconstruction = Some(foveonic::noise::Controls {
         chroma: 4,
-        detail: 1.,
+        color_smooth_crisp: 1.,
         ..Default::default()
     });
     let before = settings.clone();
@@ -3996,15 +4007,28 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
     }
     let metadata = described(metadata);
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.rendering = rendering;
-        settings.sharpen_amount = None;
+        let summary =
+            foveonic::source::MetadataSummary::new(capture.clone(), Default::default()).unwrap();
+        let saved = Recipe {
+            rendering,
+            ..Recipe::new("Sunlight", "Standard")
+        };
+        let (mut settings, _) = foveonic::render::RecipeDefaults::default()
+            .open(Some(&saved), &summary)
+            .unwrap();
         // Beyond Quattro's exposure range, so drawing must not clamp it.
         settings.exposure = 5.;
         let before = settings.clone();
         let mut values = Vec::new();
         for full in [None, Some(&metadata)] {
             let ctx = egui::Context::default();
+            let path = std::path::Path::new(PHOTO);
+            let mut runtime =
+                Runtime::rendered([(path.into(), settings.clone(), settings.clone(), None)]);
+            runtime.unrendered(path);
+            if let Some(full) = full {
+                runtime.set_metadata(path, std::sync::Arc::new(full.clone()), Default::default());
+            }
             let output = ctx
                 .run_ui(
                     egui::RawInput {
@@ -4016,30 +4040,24 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            assert!(!unedited(ui, &settings, full, |ui, settings| {
-                                super::processing(
-                                    ui,
-                                    settings,
-                                    &mut None,
-                                    full,
-                                    Some(Summary::Read(
-                                        &foveonic::source::MetadataSummary::new(
-                                            capture.clone(),
-                                            Default::default(),
-                                        )
-                                        .unwrap(),
-                                    )),
-                                    &mut EditingSection::ALL.to_vec(),
-                                    &mut crate::editor::Menus {
-                                        prevent_color_clipping: true,
-                                        exposure_auto_compensation: Default::default(),
-                                        family: None,
-                                        several_photos: false,
-                                        library: &Default::default(),
-                                        state: &mut Default::default(),
-                                    },
-                                )
-                            }));
+                            runtime.begin_panel(ui.ctx(), Some(path), &|_| Some(&summary));
+                            assert!(!super::processing(
+                                ui,
+                                &settings,
+                                &mut None,
+                                full,
+                                Some(Summary::Read(&summary)),
+                                &mut EditingSection::ALL.to_vec(),
+                                &mut crate::editor::Menus {
+                                    prevent_color_clipping: true,
+                                    exposure_auto_compensation: Default::default(),
+                                    family: None,
+                                    several_photos: false,
+                                    library: &Default::default(),
+                                    state: &mut Default::default(),
+                                },
+                            ));
+                            assert!(crate::multi_edit_controls::finish_panel(ui.ctx()).is_empty());
                         });
                     },
                 )
@@ -4061,6 +4079,12 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
             assert_eq!(settings, before);
         }
         assert!(!values[0].is_empty());
+        if rendering == Rendering::Color {
+            assert!(
+                values[0].windows(2).any(|pair| pair == ["3", "1"]),
+                "{values:?}"
+            );
+        }
         assert_eq!(values[0], values[1], "{rendering:?}");
     }
 }
@@ -4069,7 +4093,7 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
 fn merrill_texture_controls_are_always_visible_and_keep_their_values() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.reconstruction = Some(foveonic::noise::Controls {
         texture: foveonic::noise::TextureControls {
             fine: 0.8,
@@ -4240,7 +4264,7 @@ fn label_alignment_preserves_controls_across_fonts_and_scales() {
 fn independent_noise_and_detail_toggles_preserve_all_inactive_values() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.reconstruction = Some(foveonic::noise::Controls {
         chroma: 4,
         luminance: 1,
@@ -4308,7 +4332,7 @@ fn independent_noise_and_detail_toggles_preserve_all_inactive_values() {
 fn section_bypasses_keep_controls_visible_fixed_and_disabled_without_losing_edits() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.exposure = 0.7;
     settings.tone.contrast = 0.3;
     settings.saturation = 1.2;
@@ -4507,7 +4531,7 @@ fn parameter_groups_extend_backgrounds_without_moving_controls() {
 fn hdr_edits_and_pointer_hover_keep_the_editor_panel_width_stable() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.photographic.tone_method = foveonic::render::PhotographicMethod::Universal;
     let mut frame = |time, amount, pointer| {
         settings.tonal_ranges.highlights = amount;
@@ -4570,7 +4594,7 @@ fn universal_sharpening_values_fit_the_reserved_field_and_keep_panel_width_stabl
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
     ctx.memory_mut(|m| m.set_everything_is_visible(true));
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.photographic.sharpening.method = foveonic::render::PhotographicMethod::Universal;
     for (i, threshold) in [0.01, 0.123, 0.2, 0.001, 0.00123456, 1.23456e-10, 0.]
         .into_iter()
@@ -4682,7 +4706,7 @@ fn scrubbing_through_tiny_values_keeps_the_editor_width_stable() {
                             .default_size(330.)
                             .size_range(300. ..=600.)
                             .show(ui, |ui| {
-                                let mut settings = Settings::new("Sunlight", "Standard");
+                                let mut settings = Recipe::new("Sunlight", "Standard");
                                 settings.exposure = value;
                                 let photos = vec![settings.clone(), settings];
                                 crate::multi_edit_controls::begin_with_numeric(
@@ -4755,7 +4779,7 @@ fn scrubbing_through_tiny_values_keeps_the_editor_width_stable() {
 fn merrill_color_sensitivity_is_shared_without_changing_values_on_mode_switch() {
     use foveonic::render::Rendering;
     let context = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.photographic.color_editor = foveonic::render::ColorEditorControls::from_lightness([
         0.2,
         (0.2 + 0.) * 0.5,
@@ -4795,7 +4819,7 @@ fn sensitivity_readouts_and_slider_tooltips_share_three_significant_digits() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
     ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.photographic.color_editor.bands[0].hue = 0.123456;
     settings.photographic.color_editor.bands[0].saturation = -0.234567;
     settings.photographic.color_editor.bands[0].lightness = 0.345678;
@@ -4836,7 +4860,7 @@ fn sensitivity_readouts_and_slider_tooltips_share_three_significant_digits() {
 fn color_swatch_selection_changes_visible_values_without_editing_or_rendering() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.photographic.color_editor.bands[0].lightness = 0.11;
     settings.photographic.color_editor.bands[5].lightness = 0.22;
     let saved = settings.clone();
@@ -4897,7 +4921,7 @@ fn color_swatch_selection_changes_visible_values_without_editing_or_rendering() 
 #[test]
 fn shadow_neutralization_is_in_color_noise_and_retained_in_monochrome() {
     let context = egui::Context::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.neutralize_shadows.strength = 0.8;
     let controls = settings.neutralize_shadows;
     for rendering in [Rendering::Color, Rendering::Monochrome, Rendering::Color] {
@@ -4943,7 +4967,7 @@ fn saturation_panel_leaves_shared_clipping_policy_to_the_editing_menu() {
         foveonic::render::PhotographicMethod::Universal,
     ] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::default();
+        let mut settings = Recipe::default();
         settings.photographic.saturation_method = method;
         let before = settings.clone();
         let output = ctx
@@ -4968,7 +4992,7 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_automatic_value() {
         foveonic::render::PhotographicMethod::Universal,
     ] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.photographic.tone_method = method;
         settings.exposure = 0.6;
         let mut frame = |time, events, calculated: Option<f32>| {
@@ -5141,11 +5165,11 @@ fn tone_menu_selects_auto_exposure_source_without_a_value_context_menu() {
     ] {
         for method in [PhotographicMethod::Reference, PhotographicMethod::Universal] {
             let ctx = egui::Context::default();
-            let mut settings = Settings::new("Sunlight", "Standard");
+            let mut settings = Recipe::new("Sunlight", "Standard");
             settings.photographic.tone_method = method;
             settings.exposure_auto = true;
             settings.exposure = 0.6;
-            let frame = |time, events, settings: &mut Settings| {
+            let frame = |time, events, settings: &mut Recipe| {
                 let mut state = crate::editor::State::default();
                 let mut menu_position = egui::Pos2::ZERO;
                 let output = ctx
@@ -5262,7 +5286,7 @@ fn tone_menu_selects_auto_exposure_source_without_a_value_context_menu() {
 fn perceptual_saturation_panels_show_balanced_values_without_rewriting_saved_looks() {
     for panel in 0..3 {
         let ctx = egui::Context::default();
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.photographic.saturation_method = foveonic::render::PhotographicMethod::Universal;
         settings.photographic.perceptual.saturation = 1.;
         settings.photographic.color_editor.bands[0].saturation = 1.;
@@ -5316,7 +5340,7 @@ fn empty_advanced_panel_keeps_wheel_and_right_aligned_actions_without_authoring_
     let mut state = crate::editor::advanced_color::state(&ctx);
     state.advanced = true;
     crate::editor::advanced_color::store(&ctx, state);
-    let mut settings = Settings::default();
+    let mut settings = Recipe::default();
     let before = settings.clone();
     let output = ctx
         .run_ui(
@@ -5564,7 +5588,7 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
             foveonic::render::PhotographicMethod::Universal,
         ] {
             let ctx = egui::Context::default();
-            let mut settings = Settings::default();
+            let mut settings = Recipe::default();
             settings.photographic.tone_method = method;
             settings.photographic.base_response = foveonic::render::BaseResponse::Natural;
             let before = settings.clone();
@@ -5641,34 +5665,49 @@ fn panels_and_the_engines_table_agree_for_each_family() {
                 .all(|(id, part)| id == part || part.starts_with('{'))
     };
     let mut edited: Vec<(ProcessingFamily, String)> = Vec::new();
-    // Typed bindings have no path literal in the panel source. Observe both
-    // methods in the real panel, including the advanced controls.
+    // Observe bindings without a literal in the source, including choices
+    // that share a slider but edit different fields in each rendering.
     for metadata in [
         family_metadata("SIGMA SD14"),
         family_metadata("SIGMA DP2 Merrill"),
         quattro_panel_metadata(),
     ] {
-        let ctx = egui::Context::default();
-        for method in [
-            foveonic::render::PhotographicMethod::Reference,
-            foveonic::render::PhotographicMethod::Universal,
-        ] {
-            let mut settings = Settings::new("Sunlight", "Standard");
-            settings.photographic.sharpening.method = method;
-            ctx.run_ui(egui::RawInput::default(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    assert!(!processing_expanded(ui, &mut settings, Some(&metadata)));
-                });
-            })
-            .discard_textures();
-        }
-        for pointer in crate::multi_edit_controls::bindings(&ctx) {
-            let family = metadata.record.family;
-            assert!(
-                foveonic::render::controls::offers(family, &pointer),
-                "{family:?} panel bound {pointer}"
-            );
-            edited.push((family, pointer));
+        let family = metadata.record.family;
+        for rendering in [Rendering::Color, Rendering::Monochrome] {
+            let ctx = egui::Context::default();
+            let mut settings =
+                foveonic::render::camera_settings(&metadata.record, Some(rendering)).unwrap();
+            for method in [
+                foveonic::render::PhotographicMethod::Reference,
+                foveonic::render::PhotographicMethod::Universal,
+            ] {
+                settings.photographic.sharpening.method = method;
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        assert!(!processing_expanded(ui, &mut settings, Some(&metadata)));
+                    });
+                })
+                .discard_textures();
+            }
+            let bindings = crate::multi_edit_controls::bindings(&ctx);
+            if family == Quattro {
+                use foveonic::render::controls::{COLOR_SMOOTH_CRISP, MONOCHROME_SMOOTH_CRISP};
+                assert_eq!(
+                    bindings.contains(COLOR_SMOOTH_CRISP),
+                    rendering == Rendering::Color
+                );
+                assert_eq!(
+                    bindings.contains(MONOCHROME_SMOOTH_CRISP),
+                    rendering == Rendering::Monochrome
+                );
+            }
+            for pointer in bindings {
+                assert!(
+                    foveonic::render::controls::offers(family, &pointer),
+                    "{family:?} panel bound {pointer}"
+                );
+                edited.push((family, pointer));
+            }
         }
     }
     let mut problems = Vec::new();
@@ -5679,7 +5718,8 @@ fn panels_and_the_engines_table_agree_for_each_family() {
         let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
         let families = families_of(&file);
         for literal in text.split('"').skip(1).step_by(2) {
-            let formatted_root = literal.starts_with('{') && literal.contains("}/");
+            // A count such as "{}/{total}" would match every two-part ID.
+            let formatted_root = literal.starts_with("{pointer}/");
             if !(literal.starts_with('/') || formatted_root)
                 || literal.len() == 1
                 || literal.contains(' ')

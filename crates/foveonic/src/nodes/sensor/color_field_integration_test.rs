@@ -4,7 +4,7 @@ use crate::{
     image::RenderedImage,
     inspection::Content,
     profile::Profile,
-    render::{Engine, NativePhoto, RepairThreshold, Settings},
+    render::{Engine, NativePhoto, RenderRequest, RepairThreshold},
     source::Source,
 };
 
@@ -16,7 +16,7 @@ fn highlight_photo() -> std::path::PathBuf {
 fn session_layers(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> RenderedImage {
     let mut result = engine
@@ -33,8 +33,8 @@ fn session_layers(
 #[ignore = "gpu originals"]
 fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_retained_images() {
     let path = highlight_photo();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.highlight_mode = HighlightMode::ColorField;
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.highlight_mode = HighlightMode::ColorField;
     let engine = Engine::new().unwrap();
     let images = |artifacts: Vec<crate::inspection::Artifact>| -> Vec<RenderedImage> {
         artifacts
@@ -55,7 +55,7 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
     };
     let requested = ["highlight.layers", "final"];
     for approach in [Approach::Faithful, Approach::LocalGradient] {
-        settings.color_field = Controls {
+        settings.recipe.color_field = Controls {
             approach,
             ..Controls::default()
         };
@@ -77,7 +77,7 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
             .map(|image| engine.readback_image(image).unwrap())
             .collect();
         for selectivity in [0.25, 0.5, 1., 0.] {
-            settings.color_field.selectivity = selectivity;
+            settings.recipe.color_field.selectivity = selectivity;
             let mut profile = Profile::new(crate::profile::Mode::Wall);
             let cached = images(
                 engine
@@ -143,11 +143,11 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
             (HighlightMode::Classic, true),
             (HighlightMode::ColorField, false),
         ] {
-            settings.highlight_mode = mode;
-            settings.highlight_restoration = enabled;
+            settings.recipe.highlight_mode = mode;
+            settings.recipe.highlight_restoration = enabled;
             // Disabled correction has no highlight.layers artifact.
             let requested = ["final"];
-            settings.color_field.selectivity = 0.;
+            settings.recipe.color_field.selectivity = 0.;
             let before = images(
                 engine
                     .render_native_photo(
@@ -160,7 +160,7 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
                     .unwrap()
                     .unwrap(),
             );
-            settings.color_field.selectivity = 1.;
+            settings.recipe.color_field.selectivity = 1.;
             let after = images(
                 engine
                     .render_native_photo(
@@ -180,8 +180,8 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
                 );
             }
         }
-        settings.highlight_mode = HighlightMode::ColorField;
-        settings.highlight_restoration = true;
+        settings.recipe.highlight_mode = HighlightMode::ColorField;
+        settings.recipe.highlight_restoration = true;
     }
 }
 
@@ -189,23 +189,23 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
 #[ignore = "gpu originals"]
 fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
     let path = highlight_photo();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.highlight_mode = HighlightMode::ColorField;
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.highlight_mode = HighlightMode::ColorField;
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(Source::open(&path).unwrap());
     let retained = session_layers(&engine, &mut session, &settings, &mut Profile::default());
     let retained_bytes = engine.readback_image(&retained).unwrap();
     for step in 0..9 {
         match step {
-            0 => settings.color_field.selectivity = 0.25,
-            1 => settings.color_field.selectivity = 0.5,
-            2 => settings.color_field.selectivity = 1.,
-            3 => settings.color_field.selectivity = 0.,
-            4 => settings.color_field.approach = Approach::LocalGradient,
-            5 => settings.color_field.approach = Approach::Faithful,
-            6 => settings.repair = Some(RepairThreshold::Manual(8)),
-            7 => settings.repair = None,
-            _ => settings.repair = Some(RepairThreshold::Camera),
+            0 => settings.recipe.color_field.selectivity = 0.25,
+            1 => settings.recipe.color_field.selectivity = 0.5,
+            2 => settings.recipe.color_field.selectivity = 1.,
+            3 => settings.recipe.color_field.selectivity = 0.,
+            4 => settings.recipe.color_field.approach = Approach::LocalGradient,
+            5 => settings.recipe.color_field.approach = Approach::Faithful,
+            6 => settings.recipe.repair = Some(RepairThreshold::Manual(8)),
+            7 => settings.recipe.repair = None,
+            _ => settings.recipe.repair = Some(RepairThreshold::Camera),
         }
         let mut profile = Profile::new(crate::profile::Mode::Wall);
         let cached = session_layers(&engine, &mut session, &settings, &mut profile);
@@ -249,7 +249,7 @@ fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
             "retained highlight image changed"
         );
     }
-    settings.color_field = Controls {
+    settings.recipe.color_field = Controls {
         selectivity: 0.5,
         ..Controls::default()
     };
@@ -260,8 +260,11 @@ fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
         &mut Profile::default(),
     )
     .unwrap();
-    assert_eq!(base.settings().highlight_mode, HighlightMode::ColorField);
-    assert_eq!(base.settings().color_field.selectivity, 0.5);
+    assert_eq!(
+        base.settings().recipe.highlight_mode,
+        HighlightMode::ColorField
+    );
+    assert_eq!(base.settings().recipe.color_field.selectivity, 0.5);
     assert!(
         bytemuck::cast_slice::<u8, f32>(&engine.readback_image(&base).unwrap())
             .iter()

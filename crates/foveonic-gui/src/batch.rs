@@ -11,7 +11,7 @@ use foveonic::{
     disk_cache::Cache,
     importing::{self, Disposition, History, Identity, Record},
     profile::Profile,
-    render::Settings,
+    render::Recipe,
     source::Result,
     source::Source,
 };
@@ -27,13 +27,13 @@ use web_time::Instant;
 pub struct Photo {
     pub path: PathBuf,
     pub identity: Identity,
-    pub settings: Settings,
+    pub recipe: Recipe,
     pub rating: foveonic::review::Rating,
 }
 /// Identity/history remains usable even when a photo's editing recipe is unreadable.
 pub struct SourceInfo {
     pub identity: Identity,
-    pub settings: std::result::Result<Settings, String>,
+    pub settings: std::result::Result<Recipe, String>,
     pub rating: foveonic::review::Rating,
 }
 pub struct Scan {
@@ -75,6 +75,7 @@ pub struct Batch {
 }
 pub struct Output {
     pub formats: Vec<Format>,
+    pub parameters: foveonic::render::RenderParameters,
     pub options: export::OutputOptions,
 }
 impl Output {
@@ -531,7 +532,7 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                 continue;
             }
         };
-        let settings = (|| -> Result<Settings> {
+        let settings = (|| -> Result<Recipe> {
             let saved = foveonic::sidecar::load(&path)?;
             if let foveonic::sidecar::Saved::Malformed(error) = &saved {
                 scan_failure(
@@ -542,7 +543,7 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                 );
                 result.errors.push(format!("{}: {error}", path.display()));
             }
-            match saved.settings() {
+            match saved.recipe() {
                 Some(settings) => Ok(settings),
                 None => Ok(scan.defaults.open(None, &cache.metadata_summary(&path)?)?.0),
             }
@@ -858,11 +859,17 @@ impl<'a> PhotoExport<'a> {
             // A sidecar the editor never opened exports as the editor would
             // open it, so the batch never refuses what the editor shows. The
             // photo has settings, so no defaults apply.
-            let (settings, _) = foveonic::render::RecipeDefaults::default()
-                .open(Some(&self.photo.settings), &metadata.record)?;
+            let (recipe, _) = foveonic::render::RecipeDefaults::default()
+                .open(Some(&self.photo.recipe), &metadata.record)?;
             for (path, format) in &outputs {
                 let file = self.output.file(path.clone(), *format);
-                let export = export::Export::plan(&settings, &metadata, &self.original, &file)?;
+                let export = export::Export::plan(
+                    &recipe,
+                    &self.output.parameters,
+                    &metadata,
+                    &self.original,
+                    &file,
+                )?;
                 self.exports.push(Arc::new(export));
             }
         }
@@ -943,7 +950,7 @@ impl<'a> PhotoExport<'a> {
         self.published.push(original.clone());
         published_artifact(&self.operation_id, &photo.path, &original, "original");
         self.phase = "write-sidecar";
-        let recipe = foveonic::sidecar::encode(&photo.settings)?;
+        let recipe = foveonic::sidecar::encode(&photo.recipe)?;
         fs::create_dir_all(sidecar.parent().ok_or("sidecar has no parent")?)?;
         importing::write_output(&sidecar, conflict, |temporary| {
             fs::write(temporary, &recipe)?;
@@ -973,7 +980,7 @@ impl<'a> PhotoExport<'a> {
             crate::timing::emit("export", || {
                 serde_json::json!({
                     "frontend":"batch","source":self.photo.path,"destination":output.path,
-                    "format":output.format.extension(),"settings":self.photo.settings,
+                    "format":output.format.extension(),"settings":self.photo.recipe,
                     "completed_ms":started.elapsed().as_secs_f64()*1000.,
                     "status":if result.is_ok(){"complete"}else{"error"},
                 })
@@ -1107,9 +1114,9 @@ fn photo_context(
         source: Some(photo.path.to_string_lossy().into_owned()),
         destination: Some(destination.to_string_lossy().into_owned()),
         settings: Some(
-            serde_json::json!({"frozen_recipe":support::settings_snapshot(&photo.settings),"source_identity":photo.identity,"rating":photo.rating,
+            serde_json::json!({"frozen_recipe":support::settings_snapshot_from_parts(&photo.recipe, &output.parameters),"source_identity":photo.identity,"rating":photo.rating,
             "formats":output.formats.iter().map(|format|format.extension()).collect::<Vec<_>>(),
-            "encoding":output.options.encoding,"conflict":output.options.conflict,"sections":output.options.sections,"tiff_color_space":output.options.tiff_color_space,
+            "encoding":output.options.encoding,"conflict":output.options.conflict,"sections":output.parameters.processing_sections,"tiff_color_space":output.parameters.tiff_color_space,
             "published":published.iter().map(|path|path.to_string_lossy()).collect::<Vec<_>>(),
             "history_committed":phase=="save-import-history" && published.last().is_some_and(|p|*p==History::path(destination))}),
         ),

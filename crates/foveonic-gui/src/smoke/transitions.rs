@@ -170,7 +170,7 @@ struct ViewSnapshot {
     texture: std::sync::Weak<foveonic::image::ImageTexture>,
     scale: foveonic::render::Scale,
     demanded_scale: foveonic::render::Scale,
-    settings: foveonic::render::Settings,
+    settings: foveonic::render::RenderRequest,
     policy: ProcessingQuality,
     origin: foveonic::source::SourceOrigin,
     native_extent: [u32; 2],
@@ -179,15 +179,15 @@ struct ViewSnapshot {
 
 struct GroupPhoto {
     path: PathBuf,
-    authored: foveonic::render::Settings,
+    authored: foveonic::render::Recipe,
     current: std::sync::Weak<foveonic::image::ImageTexture>,
     browser_revision_ceiling: u64,
     origin: foveonic::source::SourceOrigin,
-    camera: foveonic::render::Settings,
-    defaults: foveonic::render::Settings,
+    camera: foveonic::render::Recipe,
+    defaults: foveonic::render::Recipe,
 }
 struct GroupBefore {
-    original_b: foveonic::render::Settings,
+    original_b: foveonic::render::Recipe,
     photos: Vec<GroupPhoto>,
     idle_completion: bool,
     editing_limit: usize,
@@ -332,7 +332,9 @@ impl TransitionJourney {
         let settings = app.multi_edit.settings(path)?;
         let base = app.current_image(path)?;
         let current = |frame: &RenderResult| {
-            crate::rendering::matching::same_authored_edits(&frame.request.settings, settings)
+            app.preferences
+                .value
+                .renders_edits(&frame.request.settings, settings)
                 && app.shows_current_view(frame)
                 && app
                     .worker
@@ -461,7 +463,7 @@ impl TransitionJourney {
             || app.preferences.value.processing_quality != expected.policy
             || frame.origin != expected.origin
             || frame.native_display_extent() != expected.native_extent
-            || !crate::rendering::matching::same_authored_edits(
+            || !crate::rendering::matching::same_preview_content(
                 &frame.request.settings,
                 &expected.settings,
             )
@@ -480,7 +482,7 @@ impl TransitionJourney {
         if let Some(detail) = detail {
             if detail.processing_quality() != expected.policy
                 || detail.origin != expected.origin
-                || !crate::rendering::matching::same_authored_edits(
+                || !crate::rendering::matching::same_preview_content(
                     &detail.request.settings,
                     &expected.settings,
                 )
@@ -712,10 +714,10 @@ impl TransitionJourney {
                 || frame.request.rendition != expected_rendition
                 || frame.processing_quality() != app.preferences.value.processing_quality
                 || frame.origin != photo.origin
-                || !crate::rendering::matching::same_authored_edits(
-                    &frame.request.settings,
-                    expected,
-                )
+                || !app
+                    .preferences
+                    .value
+                    .renders_edits(&frame.request.settings, expected)
             {
                 return Err(format!(
                     "group rendition did not use its own settings/source/geometry for {}",
@@ -746,10 +748,10 @@ impl TransitionJourney {
                         || detail.processing_quality() != app.preferences.value.processing_quality
                         || detail.artifact.settings.parameters.working_scale
                             != foveonic::render::Scale::NATIVE
-                        || !crate::rendering::matching::same_authored_edits(
-                            &detail.request.settings,
-                            expected,
-                        )
+                        || !app
+                            .preferences
+                            .value
+                            .renders_edits(&detail.request.settings, expected)
                     {
                         return Err("group native patch has the wrong source, rendition, sampling or authored settings".into());
                     }
@@ -767,7 +769,7 @@ impl TransitionJourney {
                     return Err("group Before image did not pan".into());
                 }
             }
-            observations.push(serde_json::json!({"source":photo.path,"rendition":format!("{expected_rendition:?}"),"task":frame.diagnostic_task.id,"crop":frame.request.settings.crop,"rotation":frame.request.settings.rotation,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),"detail_coverage":coverage}));
+            observations.push(serde_json::json!({"source":photo.path,"rendition":format!("{expected_rendition:?}"),"task":frame.diagnostic_task.id,"crop":frame.request.settings.recipe.crop,"rotation":frame.request.settings.recipe.rotation,"scale_divisor":frame.artifact.settings.parameters.working_scale.divisor(),"detail_coverage":coverage}));
         }
         let event = serde_json::json!({"group_before":step,"photos":observations,"scopes_suppressed":true,"multiple_editing_targets":true,"authored_settings_preserved":true});
         crate::timing::emit("scenario.group_before", || event.clone());
@@ -843,10 +845,10 @@ impl TransitionJourney {
                 || frame.origin != photo.origin
                 || frame.request.rendition != crate::editor::Rendition::Current
                 || frame.processing_quality() != app.preferences.value.processing_quality
-                || !crate::rendering::matching::same_authored_edits(
-                    &frame.request.settings,
-                    &photo.authored,
-                )
+                || !app
+                    .preferences
+                    .value
+                    .renders_edits(&frame.request.settings, &photo.authored)
             {
                 return Err(
                     "group viewing changed authored settings, source or photographic policy".into(),
@@ -920,10 +922,10 @@ impl TransitionJourney {
                                 != app.preferences.value.processing_quality
                             || detail.artifact.settings.parameters.working_scale
                                 != foveonic::render::Scale::NATIVE
-                            || !crate::rendering::matching::same_authored_edits(
-                                &detail.request.settings,
-                                &photo.authored,
-                            )
+                            || !app
+                                .preferences
+                                .value
+                                .renders_edits(&detail.request.settings, &photo.authored)
                         {
                             return Err("group gesture native detail has incompatible source, settings or policy".into());
                         }
@@ -1030,17 +1032,17 @@ impl TransitionJourney {
                 if frame.request.path != *path
                     || frame.origin != photo.origin
                     || frame.processing_quality() != app.preferences.value.processing_quality
-                    || !crate::rendering::matching::same_authored_edits(
-                        &frame.request.settings,
-                        &photo.camera,
-                    )
+                    || !app
+                        .preferences
+                        .value
+                        .renders_edits(&frame.request.settings, &photo.camera)
                     || app.multi_edit.settings(path) != Some(&photo.authored)
                 {
                     return Err(format!(
                         "cold target {index} mismatch: path={}, source={}, policy={}, baseline={}, authored={}, actual_request={:?}, expected_baseline={:?}, authored_settings={:?}, expected_authored={:?}",
                         frame.request.path == *path, frame.origin == photo.origin,
                         frame.processing_quality() == app.preferences.value.processing_quality,
-                        crate::rendering::matching::same_authored_edits(&frame.request.settings, &photo.camera),
+                        app.preferences.value.renders_edits(&frame.request.settings, &photo.camera),
                         app.multi_edit.settings(path) == Some(&photo.authored),
                         frame.request.settings, photo.camera, app.multi_edit.settings(path), photo.authored,
                     ));
@@ -1063,10 +1065,11 @@ impl TransitionJourney {
                 let Some(current) = app.current_image(&photo.path) else {
                     return Ok(false);
                 };
-                if !crate::rendering::matching::same_authored_edits(
-                    &current.request.settings,
-                    &photo.authored,
-                ) {
+                if !app
+                    .preferences
+                    .value
+                    .renders_edits(&current.request.settings, &photo.authored)
+                {
                     return Ok(false);
                 }
                 // These white owners were deliberately evicted and legitimately rendered again.
@@ -1183,10 +1186,9 @@ impl TransitionJourney {
                         .settings(path)
                         .ok_or("missing group settings")?;
                     if app.current_image(path).is_none_or(|frame| {
-                        !crate::rendering::matching::same_authored_edits(
-                            &frame.request.settings,
-                            settings,
-                        )
+                        !app.preferences
+                            .value
+                            .renders_edits(&frame.request.settings, settings)
                     }) {
                         return Ok(false);
                     }
@@ -1219,10 +1221,9 @@ impl TransitionJourney {
                     .original_b;
                 if app.multi_edit.settings(&paths[1]) != Some(original)
                     || app.current_image(&paths[1]).is_none_or(|frame| {
-                        !crate::rendering::matching::same_authored_edits(
-                            &frame.request.settings,
-                            original,
-                        )
+                        !app.preferences
+                            .value
+                            .renders_edits(&frame.request.settings, original)
                     })
                 {
                     return Ok(false);
@@ -1347,10 +1348,10 @@ impl TransitionJourney {
                 };
                 if frame.processing_quality() != app.preferences.value.processing_quality
                     || frame.artifact.settings.parameters.working_scale.divisor() > divisor
-                    || !crate::rendering::matching::same_authored_edits(
-                        &frame.request.settings,
-                        app.smoke_recipe(),
-                    )
+                    || !app
+                        .preferences
+                        .value
+                        .renders_edits(&frame.request.settings, app.smoke_recipe())
                 {
                     return Ok(false);
                 }
@@ -1372,10 +1373,9 @@ impl TransitionJourney {
                         if frame.processing_quality() != app.preferences.value.processing_quality
                             || actual > expected
                             || !app.multi_edit.settings(path).is_some_and(|settings| {
-                                crate::rendering::matching::same_authored_edits(
-                                    &frame.request.settings,
-                                    settings,
-                                )
+                                app.preferences
+                                    .value
+                                    .renders_edits(&frame.request.settings, settings)
                             })
                         {
                             return Ok(false);
@@ -1447,10 +1447,10 @@ impl TransitionJourney {
                         && frame.processing_quality() == app.preferences.value.processing_quality
                         && frame.calibration_signature() == signature
                         && origin.as_ref().is_none_or(|origin| &frame.origin == origin)
-                        && crate::rendering::matching::same_authored_edits(
-                            &frame.request.settings,
-                            app.smoke_recipe(),
-                        )
+                        && app
+                            .preferences
+                            .value
+                            .renders_edits(&frame.request.settings, app.smoke_recipe())
                 };
                 // The viewport reads native whole-photo coordinates even when its
                 // overview texture is reduced. A patch stores samples relative to its origin.
@@ -1539,20 +1539,19 @@ impl TransitionJourney {
                     _ => return Ok(false),
                 };
                 if frame.processing_quality() != app.preferences.value.processing_quality
-                    || !crate::rendering::matching::same_authored_edits(
-                        &frame.request.settings,
-                        app.smoke_recipe(),
-                    )
+                    || !app
+                        .preferences
+                        .value
+                        .renders_edits(&frame.request.settings, app.smoke_recipe())
                 {
                     return Ok(false);
                 }
             }
             if step == Step::Compose
                 && app.active_image().is_none_or(|frame| {
-                    !crate::rendering::matching::same_authored_edits(
-                        &frame.request.settings,
-                        app.smoke_recipe(),
-                    )
+                    !app.preferences
+                        .value
+                        .renders_edits(&frame.request.settings, app.smoke_recipe())
                 })
             {
                 return Ok(false);
@@ -1824,8 +1823,6 @@ impl TransitionJourney {
                         .map_err(|e| e.to_string())?
                         .0;
                     for baseline in [&mut camera, &mut defaults] {
-                        baseline.parameters.working_scale = current.parameters.working_scale;
-                        baseline.parameters.output_size = current.parameters.output_size;
                         baseline.crop = current.crop;
                         baseline.rotation = current.rotation;
                     }
@@ -1839,8 +1836,8 @@ impl TransitionJourney {
                             .0
                             .max(app.browser.rendered_revision(path).unwrap_or(0)),
                         origin: frame.origin.clone(),
-                        camera: app.preferences.value.with_workspace_settings(&camera),
-                        defaults: app.preferences.value.with_workspace_settings(&defaults),
+                        camera,
+                        defaults,
                     });
                 }
                 if photos[0].authored.crop == photos[1].authored.crop
@@ -2334,7 +2331,9 @@ impl TransitionJourney {
                     .as_deref()
                     .map(|metadata| {
                         foveonic::inspection::image_outputs(
-                            app.smoke_recipe(),
+                            &app.preferences
+                                .value
+                                .with_workspace_settings(app.smoke_recipe()),
                             metadata.record.family,
                             Some(metadata),
                         )

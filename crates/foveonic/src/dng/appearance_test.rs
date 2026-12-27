@@ -1,7 +1,7 @@
 //! Checks DNG appearance fitting, highlight headroom and original-photo approximations.
 
 use super::*;
-use crate::render::Settings;
+use crate::render::RenderRequest;
 
 #[test]
 fn monochrome_edit_baking_supports_singular_storage_and_nonzero_black_output() {
@@ -263,24 +263,24 @@ fn classic_original_profile_appearance_residuals() {
     use crate::{dng, profile::Profile, render::Engine, source::Source};
     let source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
-    settings.sharpen_amount = Some(1.);
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.sharpen_amount = Some(1.);
     let mut reports = Vec::new();
     for adjusted in [false, true] {
         if adjusted {
-            settings.exposure = 0.75;
-            settings.tone.contrast = 0.3;
-            settings.tone.shadows = 0.4;
-            settings.tone.highlights = -0.3;
-            settings.saturation = 0.5;
+            settings.recipe.exposure = 0.75;
+            settings.recipe.tone.contrast = 0.3;
+            settings.recipe.tone.shadows = 0.4;
+            settings.recipe.tone.highlights = -0.3;
+            settings.recipe.saturation = 0.5;
             if let Some(list) = source.metadata.lists.get("ColorModeCompensations") {
                 let name = list
                     .names()
                     .find(|n| n.eq_ignore_ascii_case("Vivid"))
                     .or_else(|| list.names().find(|n| !n.eq_ignore_ascii_case("Standard")));
                 if let Some(name) = name {
-                    settings.color_mode = name.to_owned();
+                    settings.recipe.color_mode = name.to_owned();
                 }
             }
         }
@@ -390,7 +390,7 @@ fn classic_original_profile_appearance_residuals() {
         pixel_errors.sort_by(f64::total_cmp);
         let quantile =
             |q: f64| pixel_errors[((pixel_errors.len() - 1) as f64 * q).round() as usize];
-        let report = serde_json::json!({"adjusted":adjusted,"mode":settings.color_mode,
+        let report = serde_json::json!({"adjusted":adjusted,"mode":settings.recipe.color_mode,
             "sampled_components":count,"scale":scale,"baseline":profile.baseline,
             "reader_clipped_pixels":clipped_pixels,
             "pixel_max_channel_error":{"p95":quantile(0.95),"p99":quantile(0.99),

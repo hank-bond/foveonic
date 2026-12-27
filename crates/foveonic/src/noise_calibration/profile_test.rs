@@ -146,7 +146,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     use crate::{
         inspection::Content,
         profile::Profile,
-        render::{Engine, NativePhoto, Settings},
+        render::{Engine, NativePhoto, RenderRequest},
     };
     use std::sync::Arc;
     let path = crate::test_originals().join("blue-parking-sign.x3f");
@@ -186,9 +186,9 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     let source = Arc::new(source);
     let mut engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.repair = None;
-    let render = |engine: &Engine, session: &mut NativePhoto, settings: &Settings| {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.repair = None;
+    let render = |engine: &Engine, session: &mut NativePhoto, settings: &RenderRequest| {
         let mut artifacts = engine
             .render_native_photo(
                 session,
@@ -221,9 +221,9 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     engine.set_noise_calibration(None);
     assert!(render(&engine, &mut session, &settings) == baseline);
     engine.set_noise_calibration(Some(trained));
-    settings.despeckle = false;
+    settings.recipe.despeckle = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
-    settings.despeckle = true;
+    settings.recipe.despeckle = true;
     settings.parameters.processing_sections.noise = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
     settings.parameters.processing_sections.noise = true;

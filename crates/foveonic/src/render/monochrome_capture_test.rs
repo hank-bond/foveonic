@@ -26,14 +26,14 @@ fn monochrome_capture(directory: &tempfile::TempDir, name: &str) -> PathBuf {
     alias
 }
 
-fn preview(settings: &Settings) -> Settings {
-    let mut settings = settings.clone();
+fn preview(settings: &Recipe) -> RenderRequest {
+    let mut settings = settings.clone().into_request();
     settings.parameters.working_scale = Scale::new(8).unwrap();
     settings
 }
 
 /// Render as the command line does, which checks the recipe for the camera first.
-fn renders(engine: &Engine, source: &Source, settings: &Settings, case: &str) {
+fn renders(engine: &Engine, source: &Source, settings: &Recipe, case: &str) {
     if let Err(error) = engine.render(source, &preview(settings), &mut Profile::default()) {
         panic!("{case}: {error}");
     }
@@ -83,7 +83,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         renders(&engine, &mono, &opened, &format!("{mono_name} opened"));
 
         // Switching to Color keeps As Shot, which names the normal look.
-        let switched = Settings {
+        let switched = Recipe {
             rendering: Rendering::Color,
             ..opened.clone()
         };
@@ -93,7 +93,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
             "{mono_name}"
         );
         renders(&engine, &mono, &switched, &format!("{mono_name} Color"));
-        let back = Settings {
+        let back = Recipe {
             rendering: Rendering::Monochrome,
             ..switched.clone()
         };
@@ -102,10 +102,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         // Each state survives a saved recipe and still renders.
         for (state, settings) in [("Monochrome", &opened), ("Color", &switched)] {
             crate::sidecar::save(&mono_path, settings).unwrap();
-            let mut reloaded = crate::sidecar::load(&mono_path)
-                .unwrap()
-                .settings()
-                .unwrap();
+            let mut reloaded = crate::sidecar::load(&mono_path).unwrap().recipe().unwrap();
             family.normalize(&mut reloaded);
             assert_eq!(&reloaded, settings, "{mono_name} {state} reload");
             renders(
@@ -119,7 +116,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         // Paste and family defaults between monochrome- and colour-shot photos.
         let color_opened = camera_settings(&color.metadata.record, None).unwrap();
         // Paste gives the photo it lands on the copied family's entries.
-        let paste = |recipe: &Settings, target: &Source, current: &Settings| {
+        let paste = |recipe: &Recipe, target: &Source, current: &Recipe| {
             let entries = controls::entries(recipe, family_id);
             controls::apply(&entries, current, &target.metadata.record).0
         };
@@ -157,8 +154,13 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         // Export: a DNG of each rendering.
         for (state, settings) in [("Monochrome", &opened), ("Color", &switched)] {
             let destination = directory.path().join(format!("{mono_name}-{state}.dng"));
-            crate::export::write_for_test(&engine, &mono, settings, &destination)
-                .unwrap_or_else(|error| panic!("{mono_name} {state} DNG: {error}"));
+            crate::export::write_for_test(
+                &engine,
+                &mono,
+                &settings.clone().into_request(),
+                &destination,
+            )
+            .unwrap_or_else(|error| panic!("{mono_name} {state} DNG: {error}"));
         }
     }
 }

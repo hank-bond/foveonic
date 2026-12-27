@@ -27,17 +27,19 @@ mod tests {
 
     #[test]
     fn processing_policy_is_transient_and_source_exports_are_quality() {
-        let settings = super::super::Settings {
+        let settings = super::super::RenderRequest {
+            recipe: crate::render::Recipe {
+                exposure: 0.75,
+                ..Default::default()
+            },
             parameters: crate::render::RenderParameters {
                 processing_quality: ProcessingQuality::Speed,
                 working_scale: Scale::new(8).unwrap(),
                 preview_region: Some([1, 2, 10, 12]),
                 ..Default::default()
             },
-            exposure: 0.75,
-            ..Default::default()
         };
-        assert!(serde_json::to_value(&settings)
+        assert!(serde_json::to_value(&settings.recipe)
             .unwrap()
             .get("processing_quality")
             .is_none());
@@ -48,7 +50,7 @@ mod tests {
         );
         assert_eq!(export.parameters.working_scale, Scale::NATIVE);
         assert_eq!(export.parameters.preview_region, None);
-        assert_eq!(export.exposure, settings.exposure);
+        assert_eq!(export.recipe.exposure, settings.recipe.exposure);
         assert_eq!(
             settings.parameters.processing_quality,
             ProcessingQuality::Speed

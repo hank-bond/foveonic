@@ -15,7 +15,8 @@ pub struct Controls {
     pub luminance: u32,
     pub banding: u32,
     /// Quattro Smooth/Crisp (0..1). Merrill uses `texture` instead.
-    pub detail: f32,
+    #[serde(rename = "detail")]
+    pub color_smooth_crisp: f32,
     pub texture: TextureControls,
 }
 
@@ -74,7 +75,7 @@ impl Default for Controls {
             chroma: 2,
             luminance: 2,
             banding: 2,
-            detail: 1.,
+            color_smooth_crisp: 1.,
             texture: TextureControls::default(),
         }
     }
@@ -131,8 +132,8 @@ impl Controls {
         if self.chroma > 4
             || self.luminance > 4
             || self.banding > 4
-            || !self.detail.is_finite()
-            || self.detail < 0.
+            || !self.color_smooth_crisp.is_finite()
+            || self.color_smooth_crisp < 0.
         {
             return Err(
                 "noise choices must be in 0..4 and Smooth/Crisp must be finite and nonnegative"

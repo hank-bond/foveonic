@@ -20,7 +20,7 @@ struct Photos {
     editing: Vec<PathBuf>,
 }
 impl PickPhotos for Photos {
-    fn settings(&self, path: &Path) -> Option<&Settings> {
+    fn settings(&self, path: &Path) -> Option<&Recipe> {
         self.runtime.settings(path)
     }
     fn editing(&self) -> &[PathBuf] {
@@ -58,7 +58,7 @@ struct Tiles {
 }
 
 impl Tiles {
-    fn new(editing: Vec<Settings>) -> Self {
+    fn new(editing: Vec<Recipe>) -> Self {
         let ctx = egui::Context::default();
         let mut sidecars = sidecars::Session::new(
             ctx.clone(),
@@ -79,7 +79,7 @@ impl Tiles {
                 .iter()
                 .cloned()
                 .zip(editing)
-                .chain([(outside.clone(), Settings::default())])
+                .chain([(outside.clone(), Recipe::default())])
                 .map(|(path, settings)| (path, settings.clone(), settings, Some(metadata.clone()))),
         );
         let mut tiles = Self {
@@ -118,7 +118,7 @@ impl Tiles {
         Self::rect(self.paths().iter().position(|p| p == path).unwrap()).center()
     }
 
-    fn settings(&self, index: usize) -> &Settings {
+    fn settings(&self, index: usize) -> &Recipe {
         self.photos
             .runtime
             .settings(&self.photos.editing[index])
@@ -219,7 +219,7 @@ fn neutral() -> ColorRangeSample {
 
 #[test]
 fn a_pending_pick_survives_frames_with_the_pointer_over_another_photo() {
-    let mut tiles = Tiles::new(vec![Settings::default(); 2]);
+    let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
     editor::white_balance::toggle(&tiles.ctx);
     let first = tiles.path(0);
     let second = tiles.path(1);
@@ -241,11 +241,11 @@ fn a_pending_pick_survives_frames_with_the_pointer_over_another_photo() {
 #[test]
 fn a_white_balance_pick_reaches_every_photo_when_the_sampled_one_has_that_bias() {
     let bias = WhiteBalanceBias::from_sample([NEUTRAL[0], NEUTRAL[1], NEUTRAL[2]]).unwrap();
-    let sampled = Settings {
+    let sampled = Recipe {
         white_balance_bias: bias,
         ..Default::default()
     };
-    let mut tiles = Tiles::new(vec![sampled, Settings::default()]);
+    let mut tiles = Tiles::new(vec![sampled, Recipe::default()]);
     editor::white_balance::toggle(&tiles.ctx);
     let second = tiles.path(1);
     tiles.hover(tiles.center(&second));
@@ -260,9 +260,9 @@ fn a_white_balance_pick_reaches_every_photo_when_the_sampled_one_has_that_bias()
 
 #[test]
 fn a_dehaze_pick_sets_every_photos_shadow_and_leaves_auto() {
-    let mut manual = Settings::default();
+    let mut manual = Recipe::default();
     manual.dehaze.shadow = Some([0.5; 3]);
-    let mut tiles = Tiles::new(vec![Settings::default(), manual]);
+    let mut tiles = Tiles::new(vec![Recipe::default(), manual]);
     editor::dehaze::toggle(&tiles.ctx);
     tiles.click(tiles.center(&tiles.path(1)));
     let reply = tiles.reply(ColorRangeSample {
@@ -278,10 +278,10 @@ fn a_dehaze_pick_sets_every_photos_shadow_and_leaves_auto() {
 
 #[test]
 fn a_basic_drag_offsets_each_photo_and_clamps_each_without_cancelling_itself() {
-    let mut near_limit = Settings::default();
+    let mut near_limit = Recipe::default();
     near_limit.photographic.color_editor.bands[0].hue = 0.9;
     near_limit.photographic.color_editor.bands[2].lightness = -0.4;
-    let mut tiles = Tiles::new(vec![Settings::default(), near_limit]);
+    let mut tiles = Tiles::new(vec![Recipe::default(), near_limit]);
     // Hue follows horizontal travel at the default gesture settings.
     editor::direct_color::toggle(&tiles.ctx);
     let anchor = tiles.center(&tiles.path(0));
@@ -309,7 +309,7 @@ fn a_basic_drag_offsets_each_photo_and_clamps_each_without_cancelling_itself() {
 
 #[test]
 fn an_advanced_pick_with_different_range_lists_changes_nothing_and_reports_why() {
-    let mut ranged = Settings::default();
+    let mut ranged = Recipe::default();
     ranged
         .photographic
         .color_editor
@@ -318,7 +318,7 @@ fn an_advanced_pick_with_different_range_lists_changes_nothing_and_reports_why()
             hue: 40.,
             ..Default::default()
         });
-    let mut tiles = Tiles::new(vec![Settings::default(), ranged]);
+    let mut tiles = Tiles::new(vec![Recipe::default(), ranged]);
     let before = [tiles.settings(0).clone(), tiles.settings(1).clone()];
     let mut log = crate::activity::Log::default();
     editor::direct_color::toggle_advanced(&tiles.ctx);
@@ -337,7 +337,7 @@ fn an_advanced_pick_with_different_range_lists_changes_nothing_and_reports_why()
 
 #[test]
 fn a_photo_outside_the_editing_selection_gets_no_pick() {
-    let mut tiles = Tiles::new(vec![Settings::default(); 2]);
+    let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
     editor::white_balance::toggle(&tiles.ctx);
     let outside = tiles.center(&tiles.outside.clone());
     tiles.hover(outside);
@@ -350,11 +350,11 @@ fn a_photo_outside_the_editing_selection_gets_no_pick() {
 
 #[test]
 fn a_photo_with_its_section_off_gets_no_pick_and_the_tool_stays_armed() {
-    let off = Settings {
+    let off = Recipe {
         corrections_enabled: false,
         ..Default::default()
     };
-    let mut tiles = Tiles::new(vec![Settings::default(), off]);
+    let mut tiles = Tiles::new(vec![Recipe::default(), off]);
     editor::dehaze::toggle(&tiles.ctx);
     let pos = tiles.center(&tiles.path(1));
     tiles.hover(pos);
@@ -370,7 +370,7 @@ fn a_photo_with_its_section_off_gets_no_pick_and_the_tool_stays_armed() {
 
 #[test]
 fn a_dehaze_press_on_a_stale_image_leaves_the_tool_armed() {
-    let mut tiles = Tiles::new(vec![Settings::default(); 2]);
+    let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
     tiles.stale.push(tiles.path(0));
     editor::dehaze::toggle(&tiles.ctx);
     let pos = tiles.center(&tiles.path(0));
@@ -386,7 +386,7 @@ fn a_dehaze_press_on_a_stale_image_leaves_the_tool_armed() {
 
 #[test]
 fn a_photo_leaving_mid_gesture_frees_the_tool_for_another_photo() {
-    let mut tiles = Tiles::new(vec![Settings::default(); 2]);
+    let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
     editor::direct_color::toggle(&tiles.ctx);
     let first = tiles.center(&tiles.path(0));
     tiles.hover(first);
@@ -406,7 +406,7 @@ fn a_photo_leaving_mid_gesture_frees_the_tool_for_another_photo() {
 
 #[test]
 fn a_pick_waits_until_every_editing_photo_is_rendered() {
-    let mut tiles = Tiles::new(vec![Settings::default(); 2]);
+    let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
     tiles.photos.runtime.unrendered(&tiles.path(1));
     editor::white_balance::toggle(&tiles.ctx);
     let pos = tiles.center(&tiles.path(0));
@@ -420,11 +420,11 @@ fn a_pick_waits_until_every_editing_photo_is_rendered() {
 
 #[test]
 fn a_monochrome_photo_gets_no_white_balance_pick() {
-    let monochrome = Settings {
+    let monochrome = Recipe {
         rendering: foveonic::render::Rendering::Monochrome,
         ..Default::default()
     };
-    let mut tiles = Tiles::new(vec![monochrome, Settings::default()]);
+    let mut tiles = Tiles::new(vec![monochrome, Recipe::default()]);
     editor::white_balance::toggle(&tiles.ctx);
     let pos = tiles.center(&tiles.path(0));
     tiles.hover(pos);
@@ -436,7 +436,7 @@ fn a_monochrome_photo_gets_no_white_balance_pick() {
 
 #[test]
 fn a_pick_reaches_an_editing_photo_that_is_not_drawn() {
-    let mut tiles = Tiles::new(vec![Settings::default(); 2]);
+    let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
     tiles.hidden.push(tiles.path(1));
     editor::dehaze::toggle(&tiles.ctx);
     tiles.click(tiles.center(&tiles.path(0)));
@@ -451,7 +451,7 @@ fn a_pick_reaches_an_editing_photo_that_is_not_drawn() {
 
 #[test]
 fn an_advanced_pick_adds_its_range_to_every_photo_with_the_same_ranges() {
-    let mut tiles = Tiles::new(vec![Settings::default(); 2]);
+    let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
     editor::direct_color::toggle_advanced(&tiles.ctx);
     let pos = tiles.center(&tiles.path(0));
     tiles.hover(pos);

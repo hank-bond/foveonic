@@ -5,14 +5,14 @@ use crate::{
     rendering::worker::{ColorPickReply, ColorPickRequest, ColorPickTool},
 };
 use eframe::egui;
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Pending {
     token: u64,
     path: PathBuf,
-    expected: Settings,
+    expected: Recipe,
     result: Option<Result<[f32; 3], String>>,
 }
 #[derive(Clone, Default)]
@@ -101,7 +101,7 @@ pub fn photo(
     response: &egui::Response,
     uv: Option<[f32; 2]>,
     path: &Path,
-    settings: &Settings,
+    settings: &Recipe,
     allowed: bool,
 ) -> (Option<[f32; 3]>, Option<ColorPickRequest>) {
     let mut s = state(ui.ctx());
@@ -161,7 +161,7 @@ pub fn photo(
                 tool: ColorPickTool::Dehaze,
                 token: s.generation,
                 path: path.to_owned(),
-                settings: settings.clone(),
+                recipe: settings.clone(),
                 uv,
             });
             crate::activity::communicate(
@@ -182,13 +182,13 @@ mod tests {
     fn pickers_disarm_on_release_and_finish_the_pending_selection() {
         for advanced in [false, true] {
             let ctx = egui::Context::default();
-            let settings = Settings::default();
+            let settings = Recipe::default();
             if advanced {
                 crate::editor::direct_color::toggle_advanced(&ctx);
             } else {
                 toggle(&ctx);
             }
-            let frame = |settings: &Settings, events: Vec<egui::Event>, time| {
+            let frame = |settings: &Recipe, events: Vec<egui::Event>, time| {
                 let mut result = (false, None);
                 let _ = ctx
                     .run_ui(
@@ -286,7 +286,7 @@ mod tests {
     fn changed_photos_and_recipes_cannot_receive_old_shadow_colors() {
         for (photo_changed, recipe_changed) in [(false, false), (true, false), (false, true)] {
             let ctx = egui::Context::default();
-            let mut settings = Settings::default();
+            let mut settings = Recipe::default();
             settings.dehaze.shadow = None;
             photo_tools::select(&ctx, Tool::Dehaze);
             let mut s = state(&ctx);

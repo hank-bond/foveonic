@@ -33,7 +33,7 @@ TIFF and editable DNG must use the same selected technical noise path before the
 
 ## Controls and persistence
 
-`Settings::merrill_noise_method` must offer `Reference`, `MultiscaleRows`, and `MultiscaleRowsAndColumns`, serialized as snake_case. Missing fields in older recipes must select Reference. The new choices apply to Merrill color and monochrome. Other families must reject explicit nondefault methods during processing validation. GUI compatibility normalization must restore Reference for those families while preserving compatible edits.
+`Recipe::merrill_noise_method` must offer `Reference`, `MultiscaleRows`, and `MultiscaleRowsAndColumns`, serialized as snake_case. Missing fields in older recipes must select Reference. The new choices apply to Merrill color and monochrome. Other families must reject explicit nondefault methods during processing validation. GUI compatibility normalization must restore Reference for those families while preserving compatible edits.
 
 The Merrill Noise section must contain a Method dropdown with Camera, Multiscale: Rows, and Multiscale: Rows + Columns. The shared Noise enable state controls the optional method. Disabling Noise must preserve the selection and leave Detail independent. Changing rendering mode must preserve the selection. Monochrome retains its dedicated brightness noise amount and downstream monochrome reconstruction. Independent banding choices follow [Merrill banding](./merrill-banding.md). This feature adds no further adjustment sliders or calibration capture interface.
 

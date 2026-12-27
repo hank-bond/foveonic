@@ -30,11 +30,12 @@ pub(crate) fn fixture() -> Arc<Source> {
     Arc::new(Source::open(path).unwrap())
 }
 
-pub(crate) fn settings() -> Settings {
-    let mut settings = Settings::new("Sunlight", "Standard");
+pub(crate) fn settings() -> RenderRequest {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(8).unwrap();
-    settings.exposure_auto = false;
+    settings.recipe.exposure_auto = false;
     settings
+        .recipe
         .reconstruction
         .get_or_insert_with(Default::default)
         .chroma = 0;
@@ -44,7 +45,7 @@ pub(crate) fn settings() -> Settings {
 pub(super) fn session(
     engine: &Engine,
     source: &Arc<Source>,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> Box<ReducedPhoto> {
     let ReducedPreparation::Prepared(session) = engine
         .prepare_reduced_photo(source.clone(), settings, || false, &mut Profile::default())
@@ -55,7 +56,7 @@ pub(super) fn session(
     session
 }
 
-fn working(engine: &Engine, source: &Arc<Source>, settings: &Settings) -> WorkingSet {
+fn working(engine: &Engine, source: &Arc<Source>, settings: &RenderRequest) -> WorkingSet {
     let mut working = WorkingSet::new();
     working
         .insert_reduced(1, session(engine, source, settings), engine, Purpose::Edit)
@@ -114,7 +115,7 @@ fn buffers(working: &WorkingSet, photo: u64) -> Vec<((u64, u64), u64)> {
 fn begin(
     engine: &Engine,
     working: &mut WorkingSet,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> RenderExecution {
     match engine
@@ -144,7 +145,7 @@ fn step_job(engine: &Engine, working: &mut WorkingSet, execution: &mut RenderExe
 /// Render once on a working photo of its own, so the device has learned
 /// what every operation costs. Unmeasured work is waited for once as it is
 /// submitted, and would leave nothing in flight.
-pub(crate) fn learn_costs(engine: &Engine, source: &Arc<Source>, settings: &Settings) {
+pub(crate) fn learn_costs(engine: &Engine, source: &Arc<Source>, settings: &RenderRequest) {
     let mut working = working(engine, source, settings);
     let mut profile = profile();
     let mut execution = begin(engine, &mut working, settings, &mut profile);
@@ -180,7 +181,7 @@ fn same_photo_is_rejected_before_validation_profile_or_session_mutation() {
     let retained_buffers = buffers(&working, 1);
     let activity = engine.gpu_activity();
     let mut invalid = settings.clone();
-    invalid.exposure = f32::NAN;
+    invalid.recipe.exposure = f32::NAN;
     let mut peer_profile = profile();
     let error = engine
         .begin_render_execution(
@@ -224,12 +225,12 @@ fn an_edit_replaces_its_stages_and_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.reconstruction = Some(Default::default());
+    settings.recipe.reconstruction = Some(Default::default());
     let mut working = working(&engine, &source, &settings);
     let mut held = Vec::new();
     // Each noise value gives the stages downstream of it a new version.
     for chroma in [1, 3, 0, 4] {
-        settings.reconstruction.as_mut().unwrap().chroma = chroma;
+        settings.recipe.reconstruction.as_mut().unwrap().chroma = chroma;
         working
             .render_reduced_with_progress(
                 &engine,
@@ -265,7 +266,7 @@ fn stages_for_a_whole_image_edit(patch_between: bool) -> usize {
             Purpose::Edit,
         )
         .unwrap();
-    let render = |working: &mut WorkingSet, settings: &Settings| {
+    let render = |working: &mut WorkingSet, settings: &RenderRequest| {
         let total = std::cell::Cell::new(0);
         engine
             .render_native(
@@ -288,7 +289,7 @@ fn stages_for_a_whole_image_edit(patch_between: bool) -> usize {
         patch.parameters.preview_region = Some([600, 600, 800, 800]);
         render(&mut working, &patch);
     }
-    whole.exposure = 0.25;
+    whole.recipe.exposure = 0.25;
     render(&mut working, &whole)
 }
 
@@ -307,7 +308,7 @@ fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let mut whole = settings();
     whole.parameters.working_scale = Scale::NATIVE;
-    whole.reconstruction = Some(Default::default());
+    whole.recipe.reconstruction = Some(Default::default());
     let mut working = WorkingSet::new();
     working
         .insert_native(
@@ -320,7 +321,7 @@ fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     let mut held = Vec::new();
     // Each noise value gives the stages downstream of it a new version.
     for chroma in [1, 3, 0, 4] {
-        whole.reconstruction.as_mut().unwrap().chroma = chroma;
+        whole.recipe.reconstruction.as_mut().unwrap().chroma = chroma;
         let mut patch = whole.clone();
         patch.parameters.preview_region = Some([600, 600, 800, 800]);
         for settings in [&patch, &whole] {
@@ -385,9 +386,9 @@ fn session_execution_matches_ordinary_pixels_geometry_and_completed_progress_und
     let mut ordinary = session(&engine, &source, &base);
     let mut working = working(&engine, &source, &base);
     let mut exposure = base.clone();
-    exposure.exposure += 0.25;
+    exposure.recipe.exposure += 0.25;
     let mut noise = exposure.clone();
-    noise.reconstruction.as_mut().unwrap().chroma = 1;
+    noise.recipe.reconstruction.as_mut().unwrap().chroma = 1;
     let retained = MemoryReservation::default();
     for requested in [base, exposure, noise] {
         let expected_progress = RefCell::new(Vec::new());
@@ -520,45 +521,47 @@ fn random_edits_views_cancels_and_trims_match_fresh_renders() {
         resolution: Resolution::Reduced,
     };
     let retained = MemoryReservation::default();
-    let check = |working: &mut WorkingSet, settings: &Settings, purpose: Purpose, label: &str| {
-        // An evicted photo is prepared again, as the app does.
-        if !working.contains(key) {
-            working
-                .insert_reduced(1, session(&engine, &source, settings), &engine, purpose)
-                .unwrap();
-        }
-        let observed = image(
-            working
-                .render_reduced(
-                    &engine,
-                    1,
-                    settings,
-                    purpose,
-                    || false,
-                    &mut Profile::default(),
-                )
-                .unwrap()
-                .unwrap(),
-        );
-        let mut fresh = session(&engine, &source, settings);
-        let expected = image(
-            engine
-                .render_reduced_photo(
-                    &mut fresh,
-                    settings,
-                    &["final"],
-                    || false,
-                    &mut Profile::default(),
-                )
-                .unwrap(),
-        );
-        assert_eq!(observed.description, expected.description, "{label}");
-        assert_eq!(observed.view, expected.view, "{label}");
-        assert!(
-            engine.readback_image(&observed).unwrap() == engine.readback_image(&expected).unwrap(),
-            "{label}: pixels differ from a fresh render"
-        );
-    };
+    let check =
+        |working: &mut WorkingSet, settings: &RenderRequest, purpose: Purpose, label: &str| {
+            // An evicted photo is prepared again, as the app does.
+            if !working.contains(key) {
+                working
+                    .insert_reduced(1, session(&engine, &source, settings), &engine, purpose)
+                    .unwrap();
+            }
+            let observed = image(
+                working
+                    .render_reduced(
+                        &engine,
+                        1,
+                        settings,
+                        purpose,
+                        || false,
+                        &mut Profile::default(),
+                    )
+                    .unwrap()
+                    .unwrap(),
+            );
+            let mut fresh = session(&engine, &source, settings);
+            let expected = image(
+                engine
+                    .render_reduced_photo(
+                        &mut fresh,
+                        settings,
+                        &["final"],
+                        || false,
+                        &mut Profile::default(),
+                    )
+                    .unwrap(),
+            );
+            assert_eq!(observed.description, expected.description, "{label}");
+            assert_eq!(observed.view, expected.view, "{label}");
+            assert!(
+                engine.readback_image(&observed).unwrap()
+                    == engine.readback_image(&expected).unwrap(),
+                "{label}: pixels differ from a fresh render"
+            );
+        };
     for seed in [3_u64, 11, 29, 57] {
         let mut state = seed;
         // A fixed linear congruential sequence keeps failures reproducible.
@@ -571,7 +574,7 @@ fn random_edits_views_cancels_and_trims_match_fresh_renders() {
         let mut current = settings();
         // Large enough that released images are storage the recycler keeps.
         current.parameters.working_scale = Scale::new(4).unwrap();
-        current.reconstruction = Some(Default::default());
+        current.recipe.reconstruction = Some(Default::default());
         let before = current.clone();
         let mut working = working(&engine, &source, &current);
         for index in 0..STEPS {
@@ -580,14 +583,14 @@ fn random_edits_views_cancels_and_trims_match_fresh_renders() {
                 0..=3 => {
                     // Small value tables revisit earlier values, which the cache may still hold.
                     let value = random(3);
-                    let detail = current.reconstruction.as_mut().unwrap();
+                    let detail = current.recipe.reconstruction.as_mut().unwrap();
                     match random(6) {
-                        0 => current.exposure = [-0.5, 0., 0.6][value],
-                        1 => current.tone.contrast = [0., 0.25, -0.2][value],
-                        2 => current.saturation = [1., 1.2, 0.8][value],
+                        0 => current.recipe.exposure = [-0.5, 0., 0.6][value],
+                        1 => current.recipe.tone.contrast = [0., 0.25, -0.2][value],
+                        2 => current.recipe.saturation = [1., 1.2, 0.8][value],
                         3 => detail.chroma = [0, 1, 3][value],
                         4 => detail.texture.fine = [0., 0.4, 1.2][value],
-                        _ => current.sharpen_amount = [None, Some(0.5), Some(1.)][value],
+                        _ => current.recipe.sharpen_amount = [None, Some(0.5), Some(1.)][value],
                     }
                     check(&mut working, &current, Purpose::Edit, &label);
                 }
@@ -783,9 +786,9 @@ fn rejected_preparation_preserves_profile_and_releases_claim_for_retry() {
         let mut working = working(&engine, &source, &settings);
         let mut requested = settings.clone();
         if reason == "invalid" {
-            requested.exposure = f32::NAN;
+            requested.recipe.exposure = f32::NAN;
         } else if reason == "prepare-error" {
-            requested.color_mode = "unavailable-test-color-mode".into();
+            requested.recipe.color_mode = "unavailable-test-color-mode".into();
         }
         let mut profile = profile();
         let before = engine.gpu_activity().submissions;
@@ -873,8 +876,8 @@ fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_in
         base.parameters.preview_region = Some([600, 600, 800, 800]);
         base.parameters.processing_quality = quality;
         let mut edited = base.clone();
-        edited.exposure = 0.25;
-        edited.reconstruction.as_mut().unwrap().chroma = 1;
+        edited.recipe.exposure = 0.25;
+        edited.recipe.reconstruction.as_mut().unwrap().chroma = 1;
         let mut panned = edited.clone();
         panned.parameters.preview_region = Some([900, 700, 1100, 900]);
         let mut ordinary = super::super::NativePhoto::new(source.clone());
@@ -986,10 +989,10 @@ fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings
     for reason in ["invalid", "cancel", "submitted-cancel"] {
         let mut requested = settings.clone();
         if reason == "invalid" {
-            requested.exposure = f32::NAN;
+            requested.recipe.exposure = f32::NAN;
         } else {
-            requested.exposure = 0.75;
-            requested.reconstruction.as_mut().unwrap().chroma = 2;
+            requested.recipe.exposure = 0.75;
+            requested.recipe.reconstruction.as_mut().unwrap().chroma = 2;
         }
         let before = engine.gpu_activity().submissions;
         let stages_before = native_cache_stages(&profile).len();
@@ -1014,6 +1017,7 @@ fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings
                 .last_settings
                 .as_ref()
                 .unwrap()
+                .recipe
                 .exposure
                 .is_nan());
         } else {
@@ -1102,7 +1106,7 @@ fn view_reservation_follows_the_delivered_grid() {
         resolution: Resolution::Native,
     };
     let mut profile = Profile::default();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     let reduced = Scale::new(8).unwrap();
     for (target, scale, size) in [
         (
@@ -1171,7 +1175,7 @@ fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_out
             .unwrap(),
     );
     let mut requested = base.clone();
-    requested.reconstruction.as_mut().unwrap().chroma = 1;
+    requested.recipe.reconstruction.as_mut().unwrap().chroma = 1;
     let mut profile = Profile::default();
     let mut execution = begin(&engine, &mut working, &requested, &mut profile);
     let recipe = &execution.recipe;
@@ -1244,13 +1248,13 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
     for name in ["sd14", "blue-parking-sign", "dp0-quattro", "sd-quattro-h"] {
         let source = Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut views = vec![(Scale::new(4).unwrap(), None)];
-        let mut regional = Settings::new("Sunlight", "Standard");
+        let mut regional = RenderRequest::new("Sunlight", "Standard");
         regional.parameters.preview_region = Some([256, 256, 768, 768]);
         if regional.regional_preview_available(&source.metadata) {
             views.push((Scale::NATIVE, regional.parameters.preview_region));
         }
         for (scale, region) in views {
-            let mut settings = Settings::new("Sunlight", "Standard");
+            let mut settings = RenderRequest::new("Sunlight", "Standard");
             settings.parameters.working_scale = scale;
             settings.parameters.preview_region = region;
             let started: Vec<_> = [Mode::Off, Mode::Wall]
@@ -1402,9 +1406,9 @@ fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
         photo: 1,
         resolution: Resolution::Native,
     };
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(2).unwrap();
-    settings.reconstruction = Some(Default::default());
+    settings.recipe.reconstruction = Some(Default::default());
     let render = || {
         engine.release_reuse_storage();
         let mut working = WorkingSet::new();
@@ -1554,7 +1558,7 @@ mod publication {
             let saved = buffers(&working, 1);
             assert!(saved.len() > ready.len());
             let mut edited = settings.clone();
-            edited.exposure += 1.;
+            edited.recipe.exposure += 1.;
             engine.gpu.fail_submission(1);
             assert!(did_not_run(working.render_reduced(
                 &engine,

@@ -2,7 +2,7 @@
 
 use super::{
     recipes::{BuiltRecipe, RecipeInput},
-    Engine, Settings,
+    Engine, RenderRequest,
 };
 use crate::{
     graph::{DataType, Graph},
@@ -42,7 +42,7 @@ impl ArtifactPlan {
         input_extent: [u32; 2],
         built: &mut BuiltRecipe,
         names: &[&str],
-        settings: &Settings,
+        settings: &RenderRequest,
     ) -> Result<Self> {
         let graph = &mut built.graph;
         let mut targets: Vec<Target> = Vec::with_capacity(names.len());
@@ -108,7 +108,7 @@ impl ArtifactPlan {
 
     pub(super) fn plan_regions(
         &self,
-        settings: &Settings,
+        settings: &RenderRequest,
         source: RecipeInput<'_>,
         built: &mut BuiltRecipe,
         profile: &mut Profile,
@@ -146,7 +146,7 @@ impl Engine {
     pub(super) fn package_artifacts(
         &self,
         source: RecipeInput<'_>,
-        settings: &Settings,
+        settings: &RenderRequest,
         graph: &Graph,
         plan: ArtifactPlan,
         values: Vec<super::execute::Value>,
@@ -255,7 +255,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArtifactPlan, BuiltRecipe, DataType, Graph, Settings, Target};
+    use super::{ArtifactPlan, BuiltRecipe, DataType, Graph, RenderRequest, Target};
     use crate::{color_space::ColorSpace, graph::Operation, nodes::finish::sharpen::SharpSignal};
 
     fn neutral_sharpen() -> BuiltRecipe {
@@ -300,7 +300,7 @@ mod tests {
             [8, 8],
             &mut built,
             &["final"],
-            &Settings::new("Sunlight", "Standard"),
+            &RenderRequest::new("Sunlight", "Standard"),
         )
         .unwrap();
         assert_eq!(plan.targets[0].name, "import.image");
@@ -323,7 +323,7 @@ mod tests {
             [8, 8],
             &mut built,
             &["import.image"],
-            &Settings::new("Sunlight", "Standard"),
+            &RenderRequest::new("Sunlight", "Standard"),
         )
         .unwrap();
         assert_eq!(plan.roots, [0]);
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn forwarded_names_share_one_root_and_preserve_request_order() {
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         let mut built = neutral_sharpen();
         assert!(
             ArtifactPlan::resolve([8, 8], &mut built, &["final", "sharpen.rgb"], &settings)
@@ -405,7 +405,7 @@ mod tests {
             sampling: None,
         };
         built.graph.set_view(built.final_id, view);
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         let plan = ArtifactPlan::resolve([8, 8], &mut built, &["final"], &settings).unwrap();
         assert_eq!(plan.roots, [1]);
         assert_eq!(built.graph.outputs[1].view, Some(view));

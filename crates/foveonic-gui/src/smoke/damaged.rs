@@ -3,7 +3,7 @@
 use super::{App, Smoke};
 use eframe::egui;
 use foveonic::platform::sync::mpsc;
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
@@ -43,7 +43,7 @@ impl DamagedRecovery {
         smoke: &mut Smoke,
         source: &Path,
         scratch: &Path,
-        expected: &Settings,
+        expected: &Recipe,
     ) -> Result<bool, String> {
         match self.phase {
             Phase::Prepare => {
@@ -157,20 +157,19 @@ impl DamagedRecovery {
                 // Planning follows the smoke step within the frame, so the image
                 // for the restored edits is requested only after the edits load.
                 if !app.shows_current_view(frame)
-                    || !crate::rendering::matching::same_authored_edits(
-                        &frame.request.settings,
-                        app.smoke_recipe(),
-                    )
+                    || !app
+                        .preferences
+                        .value
+                        .renders_edits(&frame.request.settings, app.smoke_recipe())
                 {
                     return Ok(false);
                 }
-                let matches = crate::rendering::matching::same_authored_edits(
-                    &frame.request.settings,
-                    expected,
-                ) && crate::rendering::matching::same_authored_edits(
-                    app.smoke_recipe(),
-                    expected,
-                ) && !app.activity.unread_errors();
+                let matches = app
+                    .preferences
+                    .value
+                    .renders_edits(&frame.request.settings, expected)
+                    && crate::rendering::matching::same_recipe(app.smoke_recipe(), expected)
+                    && !app.activity.unread_errors();
                 self.checks.push(json!({"check":"valid-raw-recovers-latest-frame","passed":matches,"source":source,"task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,"unread_errors":app.activity.unread_errors(),
                     "expected_exposure":expected.exposure,"restored_exposure":app.smoke_recipe().exposure}));
                 if !matches {

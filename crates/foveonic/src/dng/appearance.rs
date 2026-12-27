@@ -235,7 +235,10 @@ impl Prepared {
     }
 
     #[cfg(test)]
-    pub fn new(m: &crate::source::Metadata, settings: &crate::render::Settings) -> Result<Self> {
+    pub fn new(
+        m: &crate::source::Metadata,
+        settings: &crate::render::RenderRequest,
+    ) -> Result<Self> {
         crate::render::dng_appearance(m, settings, Default::default())
     }
 

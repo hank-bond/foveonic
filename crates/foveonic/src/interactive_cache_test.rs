@@ -18,7 +18,7 @@ fn admission_cache() -> Cache {
         "alias",
     ] {
         let version = cache.intern(
-            Recipe {
+            OutputIdentity {
                 operation: std::mem::discriminant(&crate::graph::Operation::Source(
                     crate::graph::boundary::Source,
                 )),
@@ -196,7 +196,7 @@ fn each_image_keeps_one_version_and_its_own_restart_stages() {
     // A new version of a stage stays beside the old one only until every
     // image that planned the old one has rendered again.
     let replacement = cache.intern(
-        Recipe {
+        OutputIdentity {
             operation: std::mem::discriminant(&crate::graph::Operation::Source(
                 crate::graph::boundary::Source,
             )),
@@ -394,7 +394,7 @@ fn structural_identity_ignores_scope_and_keeps_exact_ancestry() {
 #[test]
 fn structural_hash_collision_still_checks_exact_parameters_and_output_roles() {
     let mut cache = Cache::default();
-    let recipe = |amount, role| Recipe {
+    let identity = |amount, role| OutputIdentity {
         operation: std::mem::discriminant(&crate::graph::Operation::Source(
             crate::graph::boundary::Source,
         )),
@@ -404,10 +404,10 @@ fn structural_hash_collision_still_checks_exact_parameters_and_output_roles() {
         view: None,
         inputs: Vec::new(),
     };
-    let a = cache.intern(recipe(0.25_f32, "test"), Vec::new());
-    let b = cache.intern(recipe(0.5_f32, "test"), Vec::new());
-    let same = cache.intern(recipe(0.25_f32, "test"), Vec::new());
-    let other_role = cache.intern(recipe(0.25_f32, "another-output"), Vec::new());
+    let a = cache.intern(identity(0.25_f32, "test"), Vec::new());
+    let b = cache.intern(identity(0.5_f32, "test"), Vec::new());
+    let same = cache.intern(identity(0.25_f32, "test"), Vec::new());
+    let other_role = cache.intern(identity(0.25_f32, "another-output"), Vec::new());
     assert_eq!(cache.identities.len(), 2);
     assert!(Arc::ptr_eq(&a, &same));
     assert_ne!(a.generation, b.generation);

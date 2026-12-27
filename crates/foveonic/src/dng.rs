@@ -7,7 +7,7 @@ use crate::{
     image::RenderedImage,
     profile::Profile,
     render::Engine,
-    render::Settings,
+    render::RenderRequest,
     source::{Result, Source},
 };
 
@@ -17,7 +17,7 @@ use crate::{
 pub(crate) fn prepare_base(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> Result<RenderedImage> {
     let quality_settings = settings.for_export();
@@ -33,7 +33,7 @@ pub(crate) struct Encoded {
     prepared: appearance::Prepared,
     presentation: appearance::ProfileData,
     metadata: std::sync::Arc<crate::source::Metadata>,
-    settings: Settings,
+    settings: RenderRequest,
     scale: f32,
 }
 
@@ -42,7 +42,7 @@ pub(crate) struct Encoded {
 pub(crate) fn encode(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
     base: &RenderedImage,
     profile: &mut Profile,
 ) -> Result<Encoded> {

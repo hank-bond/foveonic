@@ -5,7 +5,7 @@ use super::{App, Smoke};
 use crate::multi_edit_controls::NumberChange;
 use eframe::egui;
 use foveonic::platform::sync::mpsc;
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -55,12 +55,12 @@ enum Phase {
 pub(super) struct LifecycleJourney {
     phase: Phase,
     initial_exposure: f32,
-    saved: Option<Settings>,
-    review: Option<Settings>,
+    saved: Option<Recipe>,
+    review: Option<Recipe>,
     clipboard: Option<String>,
     /// The photo's settings before the menu actions.
-    expected_menu: Option<Settings>,
-    read: Option<mpsc::Receiver<Result<Option<Settings>, String>>>,
+    expected_menu: Option<Recipe>,
+    read: Option<mpsc::Receiver<Result<Option<Recipe>, String>>>,
     io: Option<mpsc::Receiver<Result<Value, String>>>,
     last_read: Option<Instant>,
     checks: Vec<Value>,
@@ -100,11 +100,11 @@ impl LifecycleJourney {
             && !app.view_busy()
             && app.selected.as_ref() == Some(path)
     }
-    fn matches(a: &Settings, b: &Settings) -> bool {
-        crate::rendering::matching::same_authored_edits(a, b)
+    fn matches(a: &Recipe, b: &Recipe) -> bool {
+        crate::rendering::matching::same_recipe(a, b)
     }
     // Disk inspection belongs to a worker, including retries while a queued save completes.
-    fn read_disk(&mut self, path: PathBuf) -> Option<Result<Option<Settings>, String>> {
+    fn read_disk(&mut self, path: PathBuf) -> Option<Result<Option<Recipe>, String>> {
         if let Some(rx) = &self.read {
             match rx.try_recv() {
                 Ok(value) => {
@@ -129,7 +129,7 @@ impl LifecycleJourney {
         foveonic::platform::thread::spawn(move || {
             let _ = tx.send(
                 foveonic::sidecar::load(&path)
-                    .map(foveonic::sidecar::Saved::settings)
+                    .map(foveonic::sidecar::Saved::recipe)
                     .map_err(|e| e.to_string()),
             );
         });
@@ -143,7 +143,7 @@ impl LifecycleJourney {
         smoke: &mut Smoke,
         paths: &[PathBuf],
         trial: &std::path::Path,
-        expected: &mut std::collections::BTreeMap<PathBuf, Settings>,
+        expected: &mut std::collections::BTreeMap<PathBuf, Recipe>,
     ) -> Result<bool, String> {
         let directory = paths[0]
             .parent()
@@ -307,7 +307,7 @@ impl LifecycleJourney {
                 self.phase = Phase::CopyAndDefault;
             }
             Phase::CopyAndDefault => {
-                let blocker = app.import.process_blocker(&app.browser);
+                let blocker = app.import.process_blocker(&app.browser, &app.sidecars);
                 self.check(
                     "process-requires-destination",
                     blocker == Some("Choose a destination folder first."),
@@ -435,7 +435,7 @@ impl LifecycleJourney {
                         .ok_or("paste needs read photos")?
                         .family;
                     // Each photo holds every copied entry its family offers.
-                    let differing = |settings: &Settings| {
+                    let differing = |settings: &Recipe| {
                         let held = foveonic::render::controls::entries(settings, family);
                         copied
                             .iter()
@@ -704,7 +704,7 @@ impl LifecycleJourney {
                 self.phase = Phase::OutputScan;
             }
             Phase::OutputScan => {
-                if !app.import.ready(&app.browser) {
+                if !app.import.ready(&app.browser, &app.sidecars) {
                     return Ok(false);
                 }
                 let Some(button) = process_button().filter(|button| button.enabled) else {
@@ -801,7 +801,7 @@ impl LifecycleJourney {
                             }
                         };
                         let recipe = foveonic::sidecar::load(&output)
-                            .map(foveonic::sidecar::Saved::settings)
+                            .map(foveonic::sidecar::Saved::recipe)
                             .map_err(|e| e.to_string())?;
                         Ok(
                             json!({"source":source,"output":output,"bytes_equal":bytes_equal,"recipe_equal":recipe.as_ref().is_some_and(|s| Self::matches(s, &expected)),"expected_exposure":expected.exposure,"copied_exposure":recipe.as_ref().map(|s| s.exposure)}),

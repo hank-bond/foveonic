@@ -8,7 +8,7 @@ use foveonic::{
     image::{ImageTexture, RenderedImage},
     inspection::Content,
     profile::{GpuActivity, Mode, Profile},
-    render::{Engine, NativePhoto, Scale, Settings},
+    render::{Engine, NativePhoto, RenderRequest, Scale},
     source::{Result, Source},
 };
 use serde::Serialize;
@@ -32,16 +32,16 @@ struct Completed {
 }
 
 /// Camera defaults with the fixed choices the measurements compare across photographs.
-fn fixed_choice_settings(source: &Source) -> Result<Settings> {
+fn fixed_choice_settings(source: &Source) -> Result<RenderRequest> {
     let mut settings = foveonic::render::camera_settings(&source.metadata.record, None)?;
     settings.white_balance = "Sunlight".into();
     settings.color_mode = "Standard".into();
-    Ok(settings)
+    Ok(settings.into_request())
 }
 fn completed(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     mode: Mode,
 ) -> Result<(Completed, ImageTexture)> {
     let (measurement, texture, _) = completed_image(engine, session, settings, mode)?;
@@ -50,7 +50,7 @@ fn completed(
 fn route(
     engine: &Engine,
     source: Arc<Source>,
-    initial_settings: &Settings,
+    initial_settings: &RenderRequest,
     progressive: bool,
     separate_overview_session: bool,
     mode: Mode,
@@ -263,13 +263,16 @@ fn main() -> Result<()> {
             return Err("Smart controls must not include paths".into());
         }
         let base = fixed_choice_settings(&source)?;
-        let (settings, skipped) =
-            foveonic::render::controls::apply(&controls.entries, &base, &source.metadata.record);
+        let (settings, skipped) = foveonic::render::controls::apply(
+            &controls.entries,
+            &base.recipe,
+            &source.metadata.record,
+        );
         // A case must measure the recipe it names.
         if let Some(kept) = skipped.iter().find(|skipped| skipped.why.reported()) {
             return Err(format!("the photo did not take {kept}").into());
         }
-        settings
+        settings.into_request()
     };
     if full_edit.is_none() && !direct_only && !settings.regional_preview_available(&source.metadata)
     {
@@ -300,7 +303,7 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let report = serde_json::json!({"source":source_path,"adapter":engine.adapter_name(),"scenario":edit,"initial_settings":settings,"timing":"completed Full-to-Full render and view; source decode excluded; profiling off","warmup_edits":2,"runs":off,"diagnostic_mode":diagnostic,"diagnostic_runs":diagnostic_runs,"diagnostic_note":"separate instrumented session; durations are not baseline timings"});
+            let report = serde_json::json!({"source":source_path,"adapter":engine.adapter_name(),"scenario":edit,"initial_settings":settings.recipe,"timing":"completed Full-to-Full render and view; source decode excluded; profiling off","warmup_edits":2,"runs":off,"diagnostic_mode":diagnostic,"diagnostic_runs":diagnostic_runs,"diagnostic_note":"separate instrumented session; durations are not baseline timings"});
             std::fs::write(destination, serde_json::to_vec_pretty(&report)?)?;
             return Ok(());
         }
@@ -313,7 +316,7 @@ fn main() -> Result<()> {
         apply_edit(&mut edited_settings, &edit);
         let (edited, _edited_texture) =
             completed(&engine, &mut session, &edited_settings, diagnostic.unwrap())?;
-        let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "scenario":edit, "initial_settings":settings, "requested_settings":edited_settings, "diagnostic_only":true, "diagnostic_note":"Full-to-Full session edit; instrumented durations are not baseline timings", "initial":initial, "edited":edited});
+        let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "scenario":edit, "initial_settings":settings.recipe, "requested_settings":edited_settings.recipe, "diagnostic_only":true, "diagnostic_note":"Full-to-Full session edit; instrumented durations are not baseline timings", "initial":initial, "edited":edited});
         std::fs::write(destination, serde_json::to_vec_pretty(&report)?)?;
         return Ok(());
     }
@@ -374,7 +377,7 @@ fn main() -> Result<()> {
             Mode::Gpu,
         )?);
     }
-    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "settings":settings,"processing_quality":settings.parameters.processing_quality, "separate_overview_session":separate_overview_session, "timing":if direct_only { "completed render and view preparation, source decode excluded, one warmup trial" } else { "completed render and view preparation, source decode excluded, alternating matched-session trials, one warmup pair" }, "timestamp_scope":"whole route, including prior overview and any verification", "runs":runs, "gpu_diagnostics":diagnostics});
+    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "settings":settings.recipe,"processing_quality":settings.parameters.processing_quality, "separate_overview_session":separate_overview_session, "timing":if direct_only { "completed render and view preparation, source decode excluded, one warmup trial" } else { "completed render and view preparation, source decode excluded, alternating matched-session trials, one warmup pair" }, "timestamp_scope":"whole route, including prior overview and any verification", "runs":runs, "gpu_diagnostics":diagnostics});
     std::fs::write(destination, serde_json::to_vec_pretty(&report)?)?;
     Ok(())
 }
@@ -385,7 +388,7 @@ fn warm_edit_benchmark(
     source: Arc<Source>,
     source_path: PathBuf,
     destination: PathBuf,
-    mut settings: Settings,
+    mut settings: RenderRequest,
     repeats: usize,
     region_only: bool,
 ) -> Result<()> {
@@ -394,7 +397,10 @@ fn warm_edit_benchmark(
     let mut session = NativePhoto::new(source);
     settings.parameters.working_scale = Scale::new(2).unwrap();
     let overview = region_completed(engine, &mut session, &settings, Mode::Off)?;
-    let window = initial.crop.pixels(initial.rotation.extent(native_extent));
+    let window = initial
+        .recipe
+        .crop
+        .pixels(initial.recipe.rotation.extent(native_extent));
     let extent = [window[2] - window[0], window[3] - window[1]];
     let size = [992.min(extent[0]), 1002.min(extent[1])];
     let origin = [
@@ -426,7 +432,7 @@ fn warm_edit_benchmark(
     };
     let mut runs = Vec::new();
     for round in 0..repeats + if region_only { 2 } else { 0 } {
-        settings.exposure = initial.exposure
+        settings.recipe.exposure = initial.recipe.exposure
             + if region_only {
                 if round % 2 == 0 {
                     0.5
@@ -456,9 +462,9 @@ fn warm_edit_benchmark(
             detail.0.milliseconds,
             full.as_ref().map_or(0., |full| full.0.milliseconds)
         );
-        runs.push(serde_json::json!({"round":round, "warmup":region_only && round < 2, "exposure":settings.exposure, "slice":detail.0, "full":full.as_ref().map(|full| &full.0), "total_ms":total_ms, "cached_bytes":session.cached_bytes()}));
+        runs.push(serde_json::json!({"round":round, "warmup":region_only && round < 2, "exposure":settings.recipe.exposure, "slice":detail.0, "full":full.as_ref().map(|full| &full.0), "total_ms":total_ms, "cached_bytes":session.cached_bytes()}));
     }
-    settings.exposure += 0.1;
+    settings.recipe.exposure += 0.1;
     settings.parameters.preview_region = region;
     let diagnostic_slice = completed(engine, &mut session, &settings, Mode::Wall)?;
     settings.parameters.preview_region = None;
@@ -469,7 +475,7 @@ fn warm_edit_benchmark(
     };
     // Retain both displayed artifacts through the complete handoff.
     drop((overview, detail, full));
-    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "settings":initial, "region":region, "whole_continuation":!region_only, "timing":"completed warm regional edits with optional Full continuation and view preparation; source decode and priming excluded; previous displayed artifacts retained; no scopes or physical presentation", "runs":runs, "wall_diagnostics":{"slice":diagnostic_slice.0,"full":diagnostic_full.as_ref().map(|full| &full.0)}});
+    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "settings":initial.recipe, "region":region, "whole_continuation":!region_only, "timing":"completed warm regional edits with optional Full continuation and view preparation; source decode and priming excluded; previous displayed artifacts retained; no scopes or physical presentation", "runs":runs, "wall_diagnostics":{"slice":diagnostic_slice.0,"full":diagnostic_full.as_ref().map(|full| &full.0)}});
     std::fs::write(destination, serde_json::to_vec_pretty(&report)?)?;
     Ok(())
 }
@@ -478,7 +484,7 @@ fn warm_edit_benchmark(
 fn full_edit_sequence(
     engine: &Engine,
     source: Arc<Source>,
-    settings: &Settings,
+    settings: &RenderRequest,
     repeats: usize,
     mode: Mode,
 ) -> Result<Vec<serde_json::Value>> {
@@ -486,16 +492,16 @@ fn full_edit_sequence(
     let mut current = settings.clone();
     current.parameters.working_scale = Scale::NATIVE;
     current.parameters.preview_region = None;
-    let base_exposure = current.exposure;
+    let base_exposure = current.recipe.exposure;
     let (_, mut texture, mut image) = region_completed(engine, &mut session, &current, Mode::Off)?;
     let mut runs = Vec::new();
     for index in 0..repeats + 2 {
-        current.exposure = base_exposure + if index % 2 == 0 { 0.5 } else { 0. };
+        current.recipe.exposure = base_exposure + if index % 2 == 0 { 0.5 } else { 0. };
         let start_epoch_ms = epoch_millis()?;
         let (result, next_texture, next_image) =
             region_completed(engine, &mut session, &current, mode)?;
         let end_epoch_ms = epoch_millis()?;
-        runs.push(serde_json::json!({"warmup":index < 2,"index":index,"exposure":current.exposure,"start_epoch_ms":start_epoch_ms,"end_epoch_ms":end_epoch_ms,"result":result}));
+        runs.push(serde_json::json!({"warmup":index < 2,"index":index,"exposure":current.recipe.exposure,"start_epoch_ms":start_epoch_ms,"end_epoch_ms":end_epoch_ms,"result":result}));
         (texture, image) = (next_texture, next_image);
     }
     drop((texture, image));
@@ -506,7 +512,7 @@ fn full_edit_sequence(
 fn region_completed(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     mode: Mode,
 ) -> Result<(Completed, ImageTexture, RenderedImage)> {
     completed_image(engine, session, settings, mode)
@@ -515,7 +521,7 @@ fn region_completed(
 fn completed_image(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     mode: Mode,
 ) -> Result<(Completed, ImageTexture, RenderedImage)> {
     let started = Instant::now();
@@ -561,7 +567,7 @@ fn region_route(
     verify: bool,
     full_baseline: &[u8],
     scenario: &str,
-    initial_settings: &Settings,
+    initial_settings: &RenderRequest,
     mode: Mode,
 ) -> Result<serde_json::Value> {
     let mut settings = initial_settings.clone();
@@ -660,11 +666,11 @@ fn verify_region(
     Ok(())
 }
 
-fn apply_edit(settings: &mut Settings, scenario: &str) {
+fn apply_edit(settings: &mut RenderRequest, scenario: &str) {
     match scenario {
-        "exposure" => settings.exposure += 0.5,
+        "exposure" => settings.recipe.exposure += 0.5,
         "noise" => {
-            settings.reconstruction = if settings.reconstruction.is_some() {
+            settings.recipe.reconstruction = if settings.recipe.reconstruction.is_some() {
                 None
             } else {
                 Some(Default::default())
@@ -681,7 +687,7 @@ fn region_benchmark(
     source_path: PathBuf,
     destination: PathBuf,
     scenario: &str,
-    initial_settings: &Settings,
+    initial_settings: &RenderRequest,
     repeats: usize,
     fractions: &[f64],
     diagnostic: Option<Mode>,
@@ -742,7 +748,7 @@ fn region_benchmark(
     } else {
         None
     };
-    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "extent":extent, "scenario":scenario, "initial_settings":initial_settings, "requested_settings":settings, "output":"final", "timing":"completed render and view preparation, source decode and previous image excluded, alternating pairs per viewport, one warmup pair; off mode", "timestamp_scope":"whole route, including prior image and any verification", "runs":runs, "diagnostic_only":diagnostic_only, "diagnostic":diagnostic, "diagnostic_note":"separate instrumented region-first route; its durations are not baseline timings"});
+    let report = serde_json::json!({"source":source_path, "adapter":engine.adapter_name(), "extent":extent, "scenario":scenario, "initial_settings":initial_settings.recipe, "requested_settings":settings.recipe, "output":"final", "timing":"completed render and view preparation, source decode and previous image excluded, alternating pairs per viewport, one warmup pair; off mode", "timestamp_scope":"whole route, including prior image and any verification", "runs":runs, "diagnostic_only":diagnostic_only, "diagnostic":diagnostic, "diagnostic_note":"separate instrumented region-first route; its durations are not baseline timings"});
     std::fs::write(destination, serde_json::to_vec_pretty(&report)?)?;
     Ok(())
 }

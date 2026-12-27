@@ -223,7 +223,7 @@ fn name_conflicts_include_rendered_outputs_and_edit_sidecars() {
     fs::write(destination.path().join("image.tiff"), b"existing export").unwrap();
     crate::sidecar::save(
         &originals.join("image-1.x3f"),
-        &crate::render::Settings::default(),
+        &crate::render::Recipe::default(),
     )
     .unwrap();
     assert_eq!(

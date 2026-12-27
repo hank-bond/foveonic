@@ -124,11 +124,12 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
         let family = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = family
             .editing_defaults(&source.metadata.record, Rendering::Color)
-            .unwrap();
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata);
-        settings.reconstruction = Some(Default::default());
-        let requested = settings.reconstruction;
+            .unwrap()
+            .into_request();
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+        settings.recipe.reconstruction = Some(Default::default());
+        let requested = settings.recipe.reconstruction;
         let mut session = NativePhoto::new(source.clone());
         for divisor in [2, 4, 8, 16] {
             let scale = Scale::new(divisor).unwrap();
@@ -195,8 +196,8 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
             }
 
             for edit in 0..4 {
-                settings.exposure = if edit == 1 { 0.25 } else { 0. };
-                settings.reconstruction = if edit == 2 { None } else { requested };
+                settings.recipe.exposure = if edit == 1 { 0.25 } else { 0. };
+                settings.recipe.reconstruction = if edit == 2 { None } else { requested };
                 let cached = engine
                     .render_native_photo(
                         &mut session,
@@ -221,7 +222,10 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
                     "{}",
                     path.display()
                 );
-                assert_eq!(cached.settings.reconstruction, settings.reconstruction);
+                assert_eq!(
+                    cached.settings.recipe.reconstruction,
+                    settings.recipe.reconstruction
+                );
                 assert_eq!(
                     cached.view().extent,
                     [

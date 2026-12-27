@@ -10,13 +10,13 @@ use crate::{
         monochrome::{texture, Prepared as MonoPrepared, Stage},
     },
     profile::Profile,
-    render::Settings,
+    render::RenderRequest,
     source::{Metadata, Result},
 };
 use std::sync::Arc;
 
-fn guide_controls(settings: &Settings) -> crate::render::MonochromeControls {
-    let mut controls = settings.monochrome;
+fn guide_controls(settings: &RenderRequest) -> crate::render::MonochromeControls {
+    let mut controls = settings.recipe.monochrome;
     // The reference amount controls its selected banding method only. The
     // scalar denoiser still needs a stable guide when that method is inactive.
     if !settings.reference_banding_selected() {
@@ -28,7 +28,7 @@ fn guide_controls(settings: &Settings) -> crate::render::MonochromeControls {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build(
     metadata: &Arc<Metadata>,
-    settings: &Settings,
+    settings: &RenderRequest,
     mut recipe: BuiltRecipe,
     names: &[&str],
     profile: &mut Profile,
@@ -38,8 +38,12 @@ pub(super) fn build(
     region: Option<&super::region::Prepared>,
 ) -> Result<Prepared> {
     let mut prepared = Arc::new(profile.measure("prepare monochrome", || {
-        MonoPrepared::new(metadata, &settings.white_balance, guide_controls(settings))?
-            .on_grid(grid.map(|g| g.grid))
+        MonoPrepared::new(
+            metadata,
+            &settings.recipe.white_balance,
+            guide_controls(settings),
+        )?
+        .on_grid(grid.map(|g| g.grid))
     })?);
     macro_rules! node {
         ($stage:expr, &[$input:expr $(, $neighbors:expr)?]) => {{
@@ -115,15 +119,15 @@ pub(super) fn build(
     } else {
         (mono, neighbors)
     };
-    let mut corrected = if settings.despeckle {
+    let mut corrected = if settings.recipe.despeckle {
         node!(Stage::Despeckle, &[mono, neighbors])
     } else {
         mono
     };
-    if settings.monochrome.detail_enabled {
+    if settings.recipe.monochrome.detail_enabled {
         let node = recipe.graph.connect(
             texture::Prepared {
-                controls: settings.monochrome.texture,
+                controls: settings.recipe.monochrome.texture,
                 scale: settings.parameters.working_scale.factor(),
             },
             "",
@@ -137,7 +141,7 @@ pub(super) fn build(
     }
     let signal = node!(Stage::Signal, &[corrected]);
     let mut linear = node!(Stage::Expand, &[corrected]);
-    if settings.native_sharpening_enabled() {
+    if settings.recipe.native_sharpening_enabled() {
         let amount = profile.measure("prepare sharpening amount", || {
             super::applied_sharpen_amount(settings, metadata)
         })?;

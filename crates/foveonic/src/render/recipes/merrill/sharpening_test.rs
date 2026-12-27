@@ -1,6 +1,6 @@
 use super::applied_sharpen_amount;
 use crate::{
-    render::{Scale, Settings},
+    render::{RenderRequest, Scale},
     source::Metadata,
 };
 
@@ -19,9 +19,9 @@ fn metadata(resolution: Option<&str>) -> Metadata {
 
 #[test]
 fn reduced_raw_resolutions_and_working_sizes_sharpen_less() {
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.sharpen_amount = Some(1.);
-    let applied = |settings: &Settings, resolution| {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.sharpen_amount = Some(1.);
+    let applied = |settings: &RenderRequest, resolution| {
         applied_sharpen_amount(settings, &metadata(resolution)).unwrap()
     };
     assert_eq!(applied(&settings, None), 1.);

@@ -569,11 +569,15 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         image::RenderedImage,
         inspection::Content,
         profile::Profile,
-        render::{BaseResponse, NativePhoto, PhotographicMethod, Scale, Settings},
+        render::{BaseResponse, NativePhoto, PhotographicMethod, RenderRequest, Scale},
         source::Source,
     };
 
-    fn cached(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> RenderedImage {
+    fn cached(
+        engine: &Engine,
+        session: &mut NativePhoto,
+        settings: &RenderRequest,
+    ) -> RenderedImage {
         let mut artifacts = engine
             .render_native_photo(
                 session,
@@ -592,7 +596,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     fn compare(
         engine: &Engine,
         session: &mut NativePhoto,
-        settings: &Settings,
+        settings: &RenderRequest,
         label: &str,
     ) -> RenderedImage {
         let image = cached(engine, session, settings);
@@ -614,9 +618,9 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     let second = Arc::new(Source::open(root.join("merrill-hazy-coast.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(first.clone());
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(8).unwrap();
-    settings.reconstruction = Some(Default::default());
+    settings.recipe.reconstruction = Some(Default::default());
     let retained = compare(&engine, &mut session, &settings, "initial");
     let stored_calibration = |white_balance: &str| {
         engine
@@ -630,39 +634,39 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     };
     let sunlight = stored_calibration("Sunlight");
     let retained_bytes = engine.readback_image(&retained).unwrap();
-    settings.exposure = 0.25;
+    settings.recipe.exposure = 0.25;
     compare(&engine, &mut session, &settings, "exposure");
     assert!(
         Arc::ptr_eq(&sunlight, &stored_calibration("Sunlight")),
         "an exposure edit reuses the calibration"
     );
-    settings.white_balance = first.metadata.lists["WhiteBalanceGains"]
+    settings.recipe.white_balance = first.metadata.lists["WhiteBalanceGains"]
         .names()
         .find(|name| *name != "Sunlight")
         .unwrap()
         .into();
     compare(&engine, &mut session, &settings, "white balance");
-    settings.highlight_threshold_ev = Some(-1.);
+    settings.recipe.highlight_threshold_ev = Some(-1.);
     compare(&engine, &mut session, &settings, "highlight threshold");
-    settings.highlight_restoration = false;
+    settings.recipe.highlight_restoration = false;
     compare(&engine, &mut session, &settings, "highlights disabled");
-    settings.highlight_restoration = true;
-    settings.reconstruction.as_mut().unwrap().chroma = 2;
+    settings.recipe.highlight_restoration = true;
+    settings.recipe.reconstruction.as_mut().unwrap().chroma = 2;
     compare(&engine, &mut session, &settings, "noise");
-    settings.tone.contrast = 0.25;
-    settings.tone.shadows = 0.2;
-    settings.tone.highlights = -0.2;
+    settings.recipe.tone.contrast = 0.25;
+    settings.recipe.tone.shadows = 0.2;
+    settings.recipe.tone.highlights = -0.2;
     compare(&engine, &mut session, &settings, "tone controls");
-    settings.color_mode = first.metadata.lists["ColorModeContrastCompensations"]
+    settings.recipe.color_mode = first.metadata.lists["ColorModeContrastCompensations"]
         .names()
         .find(|name| *name != "Standard")
         .unwrap()
         .into();
     compare(&engine, &mut session, &settings, "color mode");
-    settings.photographic.tone_method = PhotographicMethod::Universal;
-    settings.photographic.base_response = BaseResponse::Natural;
+    settings.recipe.photographic.tone_method = PhotographicMethod::Universal;
+    settings.recipe.photographic.base_response = BaseResponse::Natural;
     compare(&engine, &mut session, &settings, "shared adaptive curve");
-    settings.tone.contrast = -0.25;
+    settings.recipe.tone.contrast = -0.25;
     compare(
         &engine,
         &mut session,
@@ -688,7 +692,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     let repair = engine
         .prepared::<camera_repair::Prepared>(
             &first.metadata,
-            crate::render::recipes::merrill::repair::key(settings.repair.unwrap()),
+            crate::render::recipes::merrill::repair::key(settings.recipe.repair.unwrap()),
             Keep::Recent,
             || panic!("the render stored its repair"),
         )
@@ -707,7 +711,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         &settings,
         "recreated native preparation",
     );
-    let selected = color_mode::prepare(&first.metadata, &settings.color_mode).unwrap();
+    let selected = color_mode::prepare(&first.metadata, &settings.recipe.color_mode).unwrap();
     // Universal tone applies all three controls after the camera curve, so the
     // render asked for the neutral one.
     let rendered_tone = tone::Controls::default();
@@ -723,12 +727,12 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     compare(
         &engine,
         &mut other,
-        &Settings {
+        &RenderRequest {
             parameters: crate::render::RenderParameters {
                 working_scale: Scale::new(8).unwrap(),
                 ..Default::default()
             },
-            ..Settings::new("Sunlight", "Standard")
+            ..RenderRequest::new("Sunlight", "Standard")
         },
         "second source",
     );

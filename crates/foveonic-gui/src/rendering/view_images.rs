@@ -4,14 +4,14 @@ use super::{
     coordinator::Photos,
     quality,
     rendered::{ImageKey, RenderedImages, Stored},
-    request::{RenderRequest, RequestId},
+    request::{PreviewRequest, RequestId},
     view_plan::{patch_on_top, Motion, PhotoImages, Planned},
     viewport_plan::{plan_photos, PhotoInputs, PhotoView, Placement, Planning, Publication},
 };
 use crate::editor::Rendition;
 use foveonic::{
     noise_calibration::Calibration,
-    render::{ProcessingQuality, Scale, Settings},
+    render::{ProcessingQuality, RenderRequest, Scale},
     source::SourceOrigin,
 };
 use std::collections::BTreeMap;
@@ -35,10 +35,10 @@ pub(crate) struct PhotoLooks {
     /// The look asked for: Before's look for the editing selection, else Current.
     pub look: Rendition,
     /// Settings for `look` once they resolve. Camera and Defaults need capture metadata.
-    pub look_settings: Option<Settings>,
+    pub look_settings: Option<RenderRequest>,
     /// The Current look's settings once loaded. Read only while `look_settings`
     /// is `None`, so the app may skip it when the look resolves.
-    pub current_settings: Option<Settings>,
+    pub current_settings: Option<RenderRequest>,
     /// The inspection output chosen for the viewport.
     pub output: String,
     /// The selected photo's output was already normalized for its own camera.
@@ -56,7 +56,7 @@ impl PhotoLooks {
     /// The look the photo shows and its settings: the asked-for look, or Current
     /// while Camera or Defaults cannot be resolved yet, as before capture metadata
     /// arrives with a Current image.
-    pub fn shown(&self) -> (Rendition, Option<&Settings>) {
+    pub fn shown(&self) -> (Rendition, Option<&RenderRequest>) {
         match &self.look_settings {
             Some(settings) if self.look != Rendition::Current => (self.look, Some(settings)),
             _ => (Rendition::Current, self.current_settings.as_ref()),
@@ -187,7 +187,7 @@ impl<T: Stored> ViewImages<T> {
         self.images.accept(image)
     }
 
-    pub fn fail(&mut self, request: Arc<RenderRequest>) {
+    pub fn fail(&mut self, request: Arc<PreviewRequest>) {
         self.images.fail(request);
     }
 
@@ -347,7 +347,7 @@ fn view_request(
     looks: &PhotoLooks,
     preview_scale: Option<Scale>,
     round: &Round<'_>,
-) -> Option<RenderRequest> {
+) -> Option<PreviewRequest> {
     let key = looks.key();
     let preview_scale = preview_scale?;
     let mut settings = looks.shown().1?.clone();
@@ -355,7 +355,7 @@ fn view_request(
     settings.parameters.preview_region = None;
     let quality = quality::for_view(round.policy, key.look, &key.output, key.comparison);
     settings.parameters.processing_quality = quality;
-    Some(RenderRequest {
+    Some(PreviewRequest {
         detail: false,
         framing_preview: key.framing,
         calibration: round.calibration.clone(),
@@ -364,7 +364,6 @@ fn view_request(
         path: key.path,
         settings,
         preview_scale,
-        processing_quality: quality,
         output: key.output,
         comparison: key.comparison,
     })

@@ -99,46 +99,25 @@ pub fn report(event: &str, mode: Mode, data: impl serde::Serialize) -> serde_jso
 /// A diagnostic render request, including transient settings omitted from photo sidecars.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RenderSettingsSnapshot {
-    settings: crate::render::Settings,
-    working_scale: crate::render::Scale,
-    #[serde(default)]
-    processing_quality: crate::render::ProcessingQuality,
-    preview_region: Option<[u32; 4]>,
-    color_range_preview: Option<usize>,
-    dehaze_estimate: bool,
-    processing_sections: crate::render::ProcessingSections,
-    adaptive_tone_tuning: crate::render::AdaptiveToneTuning,
+    settings: crate::render::Recipe,
+    #[serde(flatten)]
+    parameters: crate::render::RenderParameters,
 }
 
-impl From<&crate::render::Settings> for RenderSettingsSnapshot {
-    fn from(settings: &crate::render::Settings) -> Self {
+impl From<&crate::render::RenderRequest> for RenderSettingsSnapshot {
+    fn from(request: &crate::render::RenderRequest) -> Self {
         Self {
-            settings: settings.clone(),
-            working_scale: settings.parameters.working_scale,
-            processing_quality: settings.parameters.processing_quality,
-            preview_region: settings.parameters.preview_region,
-            color_range_preview: settings.parameters.color_range_preview,
-            dehaze_estimate: settings.parameters.dehaze_estimate,
-            processing_sections: settings.parameters.processing_sections,
-            adaptive_tone_tuning: settings.parameters.adaptive_tone_tuning,
+            settings: request.recipe.clone(),
+            parameters: request.parameters.clone(),
         }
     }
 }
 
 impl RenderSettingsSnapshot {
-    pub fn into_settings(self) -> crate::render::Settings {
-        crate::render::Settings {
-            parameters: crate::render::RenderParameters {
-                working_scale: self.working_scale,
-                processing_quality: self.processing_quality,
-                preview_region: self.preview_region,
-                color_range_preview: self.color_range_preview,
-                dehaze_estimate: self.dehaze_estimate,
-                processing_sections: self.processing_sections,
-                adaptive_tone_tuning: self.adaptive_tone_tuning,
-                ..self.settings.parameters
-            },
-            ..self.settings
+    pub fn into_settings(self) -> crate::render::RenderRequest {
+        crate::render::RenderRequest {
+            recipe: self.settings,
+            parameters: self.parameters,
         }
     }
 }

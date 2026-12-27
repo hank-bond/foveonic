@@ -37,7 +37,7 @@ Keep dedicated GPU memory, shared-system-memory allowances and unified-memory wo
 
 Operation records should retain job identity, source/destination, available camera and image details, output format/encoding, requested processing policy, effective recipe and completion/failure with elapsed time. Capture frozen settings used by that operation. A later UI snapshot must not replace an older export's settings. Export context must reflect camera-choice resolution and export overrides.
 
-Support settings snapshots include transient working scale, processing quality, preview region, selected color-range preview, Dehaze estimation, processing sections and adaptive-tone tuning. These diagnostic fields must not change photo-sidecar or embedded editing-history serialization.
+Support settings snapshots include transient working scale, processing quality, preview region, selected color-range preview, Dehaze estimation, processing sections and adaptive-tone tuning. For requests with explicit patch storage, output size or TIFF color space, include those parameters too. Older snapshots without them use the normal unspecified values. These diagnostic fields must not change photo-sidecar or embedded editing-history serialization.
 
 Failures should retain the attempted operation, relevant paths, full error cause chain, error kind and numeric OS code before errors are converted to UI strings. Preserve existing user-facing explanations. Log startup phase entry and completion, first presentation, coarse preparation progress, readiness and orderly exit. Entry records are needed to identify operations that never return.
 

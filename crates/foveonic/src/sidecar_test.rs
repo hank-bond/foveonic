@@ -16,8 +16,8 @@ impl Directory {
     }
 }
 
-fn edited() -> Settings {
-    let mut settings = Settings::new("Shade", "Vivid");
+fn edited() -> Recipe {
+    let mut settings = Recipe::new("Shade", "Vivid");
     settings.exposure = -0.0;
     settings.saturation = 0.8;
     settings.tone.contrast = f64::from_bits(0x3fd5555555555555);
@@ -41,7 +41,7 @@ fn edited() -> Settings {
         chroma: 4,
         luminance: 0,
         banding: 4,
-        detail: 0.42,
+        color_smooth_crisp: 0.42,
         ..Default::default()
     };
     controls.texture.fine = 0.8;
@@ -55,8 +55,8 @@ fn edited() -> Settings {
 #[test]
 fn recipes_round_trip_all_settings_and_named_automatic_choices_exactly() {
     for original in [
-        Settings::new("", ""),
-        Settings::new("Auto", "Standard"),
+        Recipe::new("", ""),
+        Recipe::new("Auto", "Standard"),
         edited(),
     ] {
         let bytes = encode(&original).unwrap();
@@ -88,9 +88,38 @@ fn recipes_round_trip_all_settings_and_named_automatic_choices_exactly() {
 }
 
 #[test]
+fn version_one_preserves_both_quattro_smooth_crisp_choices() {
+    use crate::render::controls;
+    use crate::source::ProcessingFamily::Quattro;
+    use serde_json::json;
+
+    for monochrome in [Some(0.75), None] {
+        let saved = json!({
+            "format": "foveonic-editing",
+            "version": 1,
+            "settings": {
+                "reconstruction": {"detail": 0.25},
+                "monochrome_smoothness": monochrome,
+            },
+        });
+        let recipe = decode(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(recipe.reconstruction.unwrap().color_smooth_crisp, 0.25);
+        assert_eq!(recipe.monochrome_smooth_crisp, monochrome);
+
+        let encoded: serde_json::Value = serde_json::from_slice(&encode(&recipe).unwrap()).unwrap();
+        let entries = controls::entries(&recipe, Quattro);
+        for id in ["/reconstruction/detail", "/monochrome_smoothness"] {
+            let expected = saved["settings"].pointer(id).unwrap();
+            assert_eq!(encoded["settings"].pointer(id), Some(expected));
+            assert_eq!(entries.get(id), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn missing_edit_fields_use_shared_defaults_and_preserve_supplied_values() {
-    let defaults = Settings::default();
-    assert_eq!(defaults, Settings::new("", ""));
+    let defaults = Recipe::default();
+    assert_eq!(defaults, Recipe::new("", ""));
     let minimal = br#"{"format":"foveonic-editing","version":1,"settings":{}}"#;
     assert_eq!(decode(minimal).unwrap(), defaults);
     let partial = br#"{"format":"foveonic-editing","version":1,"settings":{"exposure":1.25,"repair":null,"tone":{"shadows":-0.5},"reconstruction":{"chroma":4}}}"#;
@@ -109,7 +138,7 @@ fn missing_edit_fields_use_shared_defaults_and_preserve_supplied_values() {
     let original: serde_json::Value = serde_json::from_slice(&encode(&edited()).unwrap()).unwrap();
     // Compare the on-disk representation on both sides. Direct to_value widens f32 fractions.
     let default_fields: serde_json::Value =
-        serde_json::from_slice(&encode(&Settings::default()).unwrap()).unwrap();
+        serde_json::from_slice(&encode(&Recipe::default()).unwrap()).unwrap();
     let default_fields = &default_fields["settings"];
     for (field, default_value) in default_fields.as_object().unwrap() {
         let mut missing = original.clone();
@@ -183,7 +212,7 @@ fn partial_nested_controls_default_missing_fields_and_ignore_extra_fields() {
         "reconstruction":{"texture":{"fine":0.8,"future":{}}},
         "research":{"anything":"ignored"}
     }}"#;
-    let mut expected = Settings {
+    let mut expected = Recipe {
         exposure: 0.75,
         ..Default::default()
     };
@@ -309,7 +338,7 @@ fn malformed_recipes_versions_and_invalid_known_values_are_rejected() {
 fn recovery_threshold_keeps_auto_manual_and_disabled_recipes() {
     for enabled in [false, true] {
         for ev in [None, Some(-2.), Some(-0.), Some(0.), Some(1.25), Some(2.)] {
-            let original = Settings {
+            let original = Recipe {
                 highlight_restoration: enabled,
                 highlight_threshold_ev: ev,
                 ..Default::default()
@@ -323,7 +352,7 @@ fn recovery_threshold_keeps_auto_manual_and_disabled_recipes() {
         }
     }
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.01, 2.01] {
-        let original = Settings {
+        let original = Recipe {
             highlight_threshold_ev: Some(invalid),
             ..Default::default()
         };
@@ -349,11 +378,11 @@ fn atomic_save_preserves_x3f_and_replaces_malformed_or_newer_recipes() {
     assert!(matches!(load(&input).unwrap(), Saved::Missing));
     assert_eq!(path(&input).file_name().unwrap(), "photo.X3F.foveonic.json");
     save(&input, &edited()).unwrap();
-    assert_eq!(load(&input).unwrap().settings(), Some(edited()));
-    save(&input, &Settings::new("Auto", "Standard")).unwrap();
+    assert_eq!(load(&input).unwrap().recipe(), Some(edited()));
+    save(&input, &Recipe::new("Auto", "Standard")).unwrap();
     assert_eq!(
-        load(&input).unwrap().settings(),
-        Some(Settings::new("Auto", "Standard"))
+        load(&input).unwrap().recipe(),
+        Some(Recipe::new("Auto", "Standard"))
     );
     assert_eq!(fs::read(&input).unwrap(), b"immutable source");
     assert_eq!(fs::read_dir(directory.0.path()).unwrap().count(), 2);
@@ -365,7 +394,7 @@ fn atomic_save_preserves_x3f_and_replaces_malformed_or_newer_recipes() {
         fs::write(path(&input), unusable).unwrap();
         assert!(matches!(load(&input).unwrap(), Saved::Malformed(_)));
         save(&input, &edited()).unwrap();
-        assert_eq!(load(&input).unwrap().settings(), Some(edited()));
+        assert_eq!(load(&input).unwrap().recipe(), Some(edited()));
     }
     assert_eq!(fs::read_dir(directory.0.path()).unwrap().count(), 2);
 }
@@ -391,9 +420,9 @@ fn save_keeps_a_recipe_file_it_cannot_read() {
         return; // Permissions do not restrict this user, such as root.
     }
     assert!(load(&input).is_err());
-    assert!(save(&input, &Settings::default()).is_err());
+    assert!(save(&input, &Recipe::default()).is_err());
     fs::set_permissions(path(&input), fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(load(&input).unwrap().settings(), Some(edited()));
+    assert_eq!(load(&input).unwrap().recipe(), Some(edited()));
 }
 
 #[cfg(any(macos, linux))]
@@ -421,13 +450,15 @@ fn restored_recipe_replays_exact_photographic_pixels() {
     let mut settings = edited();
     settings.white_balance = "Sunlight".into();
     settings.color_mode = "Standard".into();
-    settings.parameters.output_size = Some([96, 144]);
+
     settings.highlight_restoration = true;
     // The photo takes what its family offers of the edited recipe.
     let (settings, _) = crate::render::RecipeDefaults::default()
         .open(Some(&settings), &source.metadata.record)
         .unwrap();
-    let mut restored = decode(&encode(&settings).unwrap()).unwrap();
+    let mut restored = decode(&encode(&settings).unwrap()).unwrap().into_request();
+    let mut settings = settings.into_request();
+    settings.parameters.output_size = Some([96, 144]);
     // The export size belongs to this render, not to the saved recipe.
     assert_eq!(restored.parameters, Default::default());
     restored.parameters = settings.parameters.clone();

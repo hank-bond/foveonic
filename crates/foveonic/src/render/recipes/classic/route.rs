@@ -2,7 +2,7 @@
 
 use super::{prepare, reference::*};
 use crate::{
-    render::Settings,
+    render::RenderRequest,
     source::{Metadata, Result},
 };
 
@@ -18,15 +18,15 @@ pub(super) struct Route<'a> {
 }
 
 impl<'a> Route<'a> {
-    pub fn new(metadata: &'a Metadata, settings: &Settings) -> Self {
+    pub fn new(metadata: &'a Metadata, settings: &RenderRequest) -> Self {
         Self {
             metadata,
-            monochrome: settings.is_monochrome(),
-            repair: settings.repair.is_some(),
-            despeckle: settings.despeckle,
+            monochrome: settings.recipe.is_monochrome(),
+            repair: settings.recipe.repair.is_some(),
+            despeckle: settings.recipe.despeckle,
             filtering: settings.parameters.processing_sections.noise
-                && settings.reconstruction.is_some(),
-            highlights: settings.highlight_restoration,
+                && settings.recipe.reconstruction.is_some(),
+            highlights: settings.recipe.highlight_restoration,
         }
     }
 
@@ -80,11 +80,11 @@ impl<'a> Route<'a> {
         Ok(prepare::capture_iso(self.metadata)? >= RANGE_RECONSTRUCTION_ISO)
     }
 
-    pub fn white_balance<'s>(&self, settings: &'s Settings) -> &'s str {
+    pub fn white_balance<'s>(&self, settings: &'s RenderRequest) -> &'s str {
         if self.monochrome {
             "Monochrome"
         } else {
-            &settings.white_balance
+            &settings.recipe.white_balance
         }
     }
 
@@ -130,8 +130,8 @@ mod tests {
     #[test]
     fn malformed_selectors_fail_only_when_their_stage_is_reached() {
         let metadata = metadata(&[("ChromaBlur", &[1., 2.]), ("FIR_DisableStep", &[0., 0.])]);
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
         let route = Route::new(&metadata, &settings);
         // Earlier sensor stages remain selectable despite invalid later controls.
         assert!(route.red_detail_strength().unwrap().is_none());
@@ -141,14 +141,14 @@ mod tests {
         assert!(route.logarithmic().is_err());
         assert!(route.recursive_chroma().is_err());
 
-        settings.reconstruction = None;
+        settings.recipe.reconstruction = None;
         let route = Route::new(&metadata, &settings);
         assert!(!route.small_chroma().unwrap());
         assert!(!route.logarithmic().unwrap());
         // Filtering bypass still requires the gain selector, so errors propagate.
         assert!(route.restore_gain().is_err());
 
-        settings.rendering = Rendering::Monochrome;
+        settings.recipe.rendering = Rendering::Monochrome;
         let route = Route::new(&metadata, &settings);
         assert!(!route.large_chroma().unwrap());
         assert!(!route.logarithmic().unwrap());
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn red_detail_selection_matches_integer_strength_conversion() {
-        let settings = Settings::new("Sunlight", "Standard");
+        let settings = RenderRequest::new("Sunlight", "Standard");
         for (strength, enabled) in [
             (-1., false),
             (0., false),
@@ -180,7 +180,7 @@ mod tests {
             .red_detail_strength()
             .is_err());
         let mut monochrome = settings;
-        monochrome.rendering = Rendering::Monochrome;
+        monochrome.recipe.rendering = Rendering::Monochrome;
         assert!(Route::new(&malformed, &monochrome)
             .red_detail_strength()
             .unwrap()

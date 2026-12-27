@@ -9,7 +9,7 @@ use crate::{
     rendering::worker::ColorPickRequest,
 };
 use eframe::egui;
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,7 +99,7 @@ pub struct PickTile {
 
 /// The editing photos a pick reads and edits.
 pub trait PickPhotos {
-    fn settings(&self, path: &Path) -> Option<&Settings>;
+    fn settings(&self, path: &Path) -> Option<&Recipe>;
     fn editing(&self) -> &[PathBuf];
     /// Every editing photo can take edits, the rule the panel uses.
     fn editable(&self) -> bool;
@@ -169,7 +169,7 @@ fn pick(
     response: &egui::Response,
     uv: Option<[f32; 2]>,
     path: &Path,
-    settings: &Settings,
+    settings: &Recipe,
     allowed: bool,
     shared_ranges: bool,
 ) -> (Vec<Edit>, Option<ColorPickRequest>) {
@@ -472,7 +472,7 @@ mod tests {
         for tool in [Tool::WhiteBalance, Tool::Dehaze] {
             let ctx = egui::Context::default();
             select(&ctx, tool);
-            let settings = foveonic::render::Settings::default();
+            let settings = foveonic::render::Recipe::default();
             let mut requests = 0;
             let pos = egui::pos2(100., 100.);
             let mut draw = |time: f64, pressed: Option<bool>| {

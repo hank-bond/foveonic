@@ -5,7 +5,7 @@ use super::{
     memory::{MemoryTarget, Side, SideBytes},
     queue::{Queue, Queued},
     Engine, MemoryReservation, MemoryResources, MemoryTrim, PhotoKey, PhotoRender, Purpose,
-    RenderExecution, RenderExecutionStart, RenderProgress, Settings, WorkingSet,
+    RenderExecution, RenderExecutionStart, RenderProgress, RenderRequest, WorkingSet,
 };
 use crate::{
     gpu::{GpuMemoryNow, SpareRelease},
@@ -57,7 +57,7 @@ pub enum Start {
 /// A render of one working photo.
 pub struct Render {
     pub key: PhotoKey,
-    pub settings: Settings,
+    pub settings: RenderRequest,
     pub outputs: Outputs,
     pub profile: Profile,
 }
@@ -675,9 +675,9 @@ impl<J: Job> Scheduler<J> {
             Outputs::Named(names) => names.iter().map(String::as_str).collect(),
             Outputs::DngBase => Vec::new(),
         };
-        let recipe = match render.outputs {
-            Outputs::Named(_) => super::recipes::Recipe::Photographic(&names),
-            Outputs::DngBase => super::recipes::Recipe::DngBase,
+        let outputs = match render.outputs {
+            Outputs::Named(_) => super::recipes::RequestedOutputs::Photographic(&names),
+            Outputs::DngBase => super::recipes::RequestedOutputs::DngBase,
         };
         let started = {
             let job = &queued.job;
@@ -688,7 +688,7 @@ impl<J: Job> Scheduler<J> {
                 &mut self.working,
                 render.key,
                 &render.settings,
-                recipe,
+                outputs,
                 &cancel,
                 &mut render.profile,
                 Some(&progress),

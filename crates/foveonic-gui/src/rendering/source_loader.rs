@@ -7,8 +7,6 @@ use crate::progress::{Reporter, Tracker};
 use crate::rendering::request::RequestId;
 use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
-#[cfg(test)]
-use foveonic::render::ProcessingQuality;
 use foveonic::{diagnostics as trace, disk_cache::Cache, source::Source};
 use std::{
     collections::VecDeque,
@@ -585,7 +583,7 @@ mod tests {
             editor::Rendition,
             rendering::{
                 coordinator::{PickTask, RenderCoordinator, Stamp, Task, TaskId, WorkPlan},
-                request::RenderRequest,
+                request::PreviewRequest,
             },
         };
         use std::collections::HashSet;
@@ -655,16 +653,15 @@ mod tests {
         let mut cursor = Waiting::default();
         for (revision, rendition) in [(1, Rendition::Current), (2, Rendition::Camera)] {
             coordinator.desire(
-                Arc::new(RenderRequest {
+                Arc::new(PreviewRequest {
                     detail: false,
                     path: path.clone(),
                     id: RequestId(revision),
                     rendition,
-                    settings: foveonic::render::Settings::new("Sunlight", "Standard"),
+                    settings: foveonic::render::RenderRequest::new("Sunlight", "Standard"),
                     framing_preview: false,
                     calibration: None,
                     preview_scale: foveonic::render::Scale::NATIVE,
-                    processing_quality: ProcessingQuality::Quality,
                     output: "final".into(),
                     comparison: false,
                 }),
@@ -696,7 +693,7 @@ mod tests {
                 tool: super::super::worker::ColorPickTool::Basic,
                 token: 1,
                 path: path.clone(),
-                settings: Default::default(),
+                recipe: Default::default(),
                 uv: [0.5, 0.5],
             },
             RequestId(2),

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::editor::{Scope, Section};
-use foveonic::render::Settings;
+use foveonic::render::Recipe;
 use foveonic::source::ProcessingFamily;
 use serde_json::json;
 
@@ -21,7 +21,7 @@ fn family(name: &str) -> ProcessingFamily {
 
 /// What today's editor saves for a recipe of `family` over `scope`.
 fn today(recipe: &Value, family_name: &str, scope: Scope) -> Value {
-    let settings: Settings = serde_json::from_value(recipe.clone()).unwrap();
+    let settings: Recipe = serde_json::from_value(recipe.clone()).unwrap();
     serde_json::to_value(scope.entries(&settings, family(family_name))).unwrap()
 }
 

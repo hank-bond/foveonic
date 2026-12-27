@@ -242,9 +242,9 @@ fn frames_ready(app: &App, paths: &[PathBuf], exposures: &[f32]) -> bool {
         frame.is_some_and(|frame| {
             frame.request.rendition == crate::editor::Rendition::Current
                 && app.shows_current_view(frame)
-                && frame.request.settings.exposure == *expected
-                && !frame.artifact.settings.exposure_auto
-                && frame.artifact.settings.exposure == *expected
+                && frame.request.settings.recipe.exposure == *expected
+                && !frame.artifact.settings.recipe.exposure_auto
+                && frame.artifact.settings.recipe.exposure == *expected
         }) && settings
             .is_some_and(|settings| !settings.exposure_auto && settings.exposure == *expected)
     })

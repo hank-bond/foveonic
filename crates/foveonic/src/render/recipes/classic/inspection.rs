@@ -1,10 +1,10 @@
 //! Lists visual outputs and comparable operation inputs for the selected Classic route.
 
 use super::route::Route;
-use crate::{render::Settings, source::Metadata};
+use crate::{render::RenderRequest, source::Metadata};
 
 /// Without full metadata, only the planes that decoding establishes.
-pub(super) fn outputs(metadata: Option<&Metadata>, settings: &Settings) -> Vec<&'static str> {
+pub(super) fn outputs(metadata: Option<&Metadata>, settings: &RenderRequest) -> Vec<&'static str> {
     let Some(metadata) = metadata else {
         return vec!["sensor.layers"];
     };
@@ -51,7 +51,7 @@ pub(super) fn outputs(metadata: Option<&Metadata>, settings: &Settings) -> Vec<&
 
 pub(super) fn comparison(
     metadata: &Metadata,
-    settings: &Settings,
+    settings: &RenderRequest,
     output: &str,
 ) -> Option<&'static str> {
     let names = outputs(Some(metadata), settings);
@@ -130,8 +130,8 @@ mod tests {
 
     #[test]
     fn catalogue_follows_iso_and_enabled_operations() {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
         let low = metadata(100., 128., 0.);
         let names = outputs(Some(&low), &settings);
         assert!(names.contains(&"red-detail.layers"));
@@ -153,7 +153,7 @@ mod tests {
         assert!(!names.contains(&"color.codes"));
         assert!(!names.contains(&"chroma.layers"));
         assert_eq!(comparison(&high, &settings, "reconstruction.codes"), None);
-        settings.reconstruction = None;
+        settings.recipe.reconstruction = None;
         assert!(!outputs(Some(&low), &settings).contains(&"reconstruction.codes"));
         assert!(!outputs(Some(&low), &settings).contains(&"chroma.layers"));
         assert!(outputs(Some(&low), &settings).contains(&"color.gained-codes"));
@@ -173,9 +173,9 @@ mod tests {
 
     #[test]
     fn monochrome_catalogue_matches_its_functional_stage_selection() {
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.rendering = crate::render::Rendering::Monochrome;
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.rendering = crate::render::Rendering::Monochrome;
+        settings.recipe.reconstruction = Some(Default::default());
         let low = metadata(100., 128., 0.);
         let names = outputs(Some(&low), &settings);
         assert!(names.contains(&"chroma.small-layers"));
@@ -196,7 +196,7 @@ mod tests {
         let high = metadata(3200., 128., 0.);
         assert!(outputs(Some(&high), &settings).contains(&"reconstruction.codes"));
         assert!(!outputs(Some(&high), &settings).contains(&"color.codes"));
-        settings.reconstruction = None;
+        settings.recipe.reconstruction = None;
         assert!(!outputs(Some(&low), &settings).contains(&"chroma.small-layers"));
         assert!(!outputs(Some(&low), &settings).contains(&"color.gained-codes"));
         // The high-ISO color conversion still runs without spatial filtering.
@@ -207,8 +207,8 @@ mod tests {
     #[ignore = "gpu originals"]
     fn every_catalogued_output_renders() {
         let source = crate::source::Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
         let names = outputs(Some(&source.metadata), &settings);
         // Final aliases the photographic tone output. Request each alias separately.
         let intermediate: Vec<_> = names

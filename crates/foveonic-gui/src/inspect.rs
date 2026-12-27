@@ -4,7 +4,7 @@ use crate::{help, sections, widgets};
 use eframe::egui;
 use foveonic::{
     inspection::{self, Channels},
-    render::{ProcessingQuality, Settings},
+    render::{ProcessingQuality, Recipe},
     source::{Metadata, ProcessingFamily},
 };
 
@@ -116,18 +116,18 @@ fn group_row(ui: &mut egui::Ui, name: &str, selected: bool) -> bool {
 
 /// The outputs a photo offers. A photo whose camera family is not known yet offers none.
 fn offered(
-    settings: &Settings,
+    settings: &Recipe,
     metadata: Option<&Metadata>,
     family: Option<ProcessingFamily>,
 ) -> Vec<inspection::ImageOutput> {
     family
-        .map(|family| inspection::image_outputs(settings, family, metadata))
+        .map(|family| inspection::image_outputs(&settings.clone().into_request(), family, metadata))
         .unwrap_or_default()
 }
 
 /// Keep a restored recipe's selection valid before its first worker request.
 pub fn normalize(
-    settings: &Settings,
+    settings: &Recipe,
     output: &mut String,
     channel: &mut i32,
     metadata: Option<&Metadata>,
@@ -175,7 +175,7 @@ fn menu_width(ui: &egui::Ui, outputs: &[inspection::ImageOutput], selected: &str
 /// Returns true only when processing must produce a different buffer.
 pub fn show(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     output: &mut String,
     channel: &mut i32,
     metadata: Option<&Metadata>,
@@ -291,15 +291,16 @@ impl Comparison {
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        settings: &Settings,
+        settings: &Recipe,
         output: &str,
         channel: i32,
         metadata: Option<&Metadata>,
         family: Option<ProcessingFamily>,
     ) -> bool {
         let before = self.requested();
-        let input = family
-            .and_then(|family| inspection::comparison_input(settings, family, output, metadata));
+        let input = family.and_then(|family| {
+            inspection::comparison_input(&settings.clone().into_request(), family, output, metadata)
+        });
         let available = input.is_some() && channel >= 0;
         // A photo whose family or metadata is still loading keeps the chosen
         // sides, so visiting it does not switch the comparison off.

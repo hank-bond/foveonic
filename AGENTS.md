@@ -32,6 +32,7 @@ read_when: "Read first when entering the repository."
 - Use Rust for core code. Supporting scripts may use Python.
 - For export-validator warning decisions and justifications, consult [the capture EXIF checks](./crates/foveonic/tests/common/capture_exif.rs).
 - Follow the [test-input reproducibility contract](./docs/specs/performance-diagnostics.md#reproducible-test-inputs) when adding or changing maintained tests.
+- Exercise the normal application path in behavioural tests. Start from real inputs and drive the interaction under test. Keep directly constructed internal state in unit tests and report which steps a test bypasses.
 - Match checks to the work in hand. While a piece of work is in progress, run the unit tests, lints and the focused GPU or original-file tests for the code it touches. Run the full ignored-test plan and the native GUI suites once the work is far enough along to need that coverage, not after each small change.
 - When a change could affect speed or memory, compare it with main on one host trusted for timing before closing it, with the workflows it touches: [`coordinate.py compare`](./docs/testing-coverage.md#compare-two-builds). Add `--memory` when it could affect memory; that runs on macOS hosts only.
 - Get the independent review before the long checks, so its fixes are covered by one run.

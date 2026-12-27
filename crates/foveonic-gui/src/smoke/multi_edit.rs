@@ -63,7 +63,7 @@ const PICK_TOLERANCE: f32 = 1e-4;
 pub(super) struct Pick {
     point: usize,
     photo: std::path::PathBuf,
-    before: Vec<foveonic::render::Settings>,
+    before: Vec<foveonic::render::Recipe>,
     error_before: Option<String>,
     quiet_frames: u32,
     reached: bool,
@@ -71,7 +71,7 @@ pub(super) struct Pick {
 }
 
 /// The value a pick step sets.
-fn pick_field(target: &str, settings: &foveonic::render::Settings) -> serde_json::Value {
+fn pick_field(target: &str, settings: &foveonic::render::Recipe) -> serde_json::Value {
     match target {
         "multi-white-balance" => serde_json::json!(settings.white_balance_bias),
         "multi-dehaze" => serde_json::json!(settings.dehaze.shadow),
@@ -80,10 +80,7 @@ fn pick_field(target: &str, settings: &foveonic::render::Settings) -> serde_json
 }
 
 /// Each band's hue, saturation and lightness change.
-fn band_offsets(
-    before: &foveonic::render::Settings,
-    after: &foveonic::render::Settings,
-) -> Vec<f32> {
+fn band_offsets(before: &foveonic::render::Recipe, after: &foveonic::render::Recipe) -> Vec<f32> {
     let [before, after] = [before, after].map(|settings| settings.photographic.color_editor.bands);
     before
         .iter()
@@ -202,7 +199,7 @@ impl App {
                         .and_then(|index| smoke.multi_cached_textures.get(index))
                         .and_then(std::sync::Weak::upgrade);
                     serde_json::json!({"path":path,"requested":self.multi_edit.settings(path),
-                    "delivered":frame.map(|frame| &frame.request.settings),
+                    "delivered":frame.map(|frame| &frame.request.settings.recipe),
                     "revision":frame.map(|frame| frame.request.id),
                     "scale":frame.map(|frame| frame.artifact.settings.parameters.working_scale.divisor()),
                     "extent":frame.map(|frame| frame.texture.description().extent),
@@ -330,7 +327,7 @@ impl App {
                     self.photo_layers(path)[0].is_some_and(|frame| {
                         frame.request.framing_preview == framed
                             && self.multi_edit.settings(path).is_some_and(|settings| {
-                                frame.request.settings.crop == settings.crop
+                                frame.request.settings.recipe.crop == settings.crop
                             })
                     })
                 });
@@ -371,10 +368,9 @@ impl App {
             };
             frame.is_some_and(|frame| {
                 expected.is_none_or(|expected| {
-                    crate::rendering::matching::same_authored_edits(
-                        &frame.request.settings,
-                        expected,
-                    )
+                    self.preferences
+                        .value
+                        .renders_edits(&frame.request.settings, expected)
                 }) && frame.processing_quality() == self.preferences.value.processing_quality
                     && frame.artifact.settings.parameters.working_scale.divisor()
                         <= self

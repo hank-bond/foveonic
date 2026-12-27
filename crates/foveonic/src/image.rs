@@ -2,7 +2,7 @@
 
 pub use crate::color_space::ColorSpace;
 use crate::nodes::sensor::calibration::EncodeParams;
-use crate::render::Settings;
+use crate::render::RenderRequest;
 use crate::source::Metadata;
 use std::sync::Arc;
 
@@ -372,7 +372,7 @@ pub trait Shown {
     fn description(&self) -> Description {
         self.rendered(Token(())).description
     }
-    fn settings(&self) -> &Settings {
+    fn settings(&self) -> &RenderRequest {
         &self.rendered(Token(())).settings
     }
     fn source_metadata(&self) -> &Metadata {
@@ -418,7 +418,7 @@ pub struct RenderedImage {
     pub(crate) description: Description,
     pub(crate) view: View,
     pub(crate) metadata: Arc<Metadata>,
-    pub(crate) settings: Settings,
+    pub(crate) settings: RenderRequest,
     pub(crate) owner: Arc<()>,
     pub(crate) dehaze_basis: Option<crate::nodes::finish::dehaze::Basis>,
     pub(crate) regional: Option<crate::rotation::Regional>,
@@ -455,7 +455,7 @@ impl RenderedImage {
     /// the view kernel, scopes and picks follow it. A patch keeps the whole
     /// photograph's sampling and reads through the whole view's map.
     pub(crate) fn affine_mapping(&self) -> Option<[[f32; 4]; 2]> {
-        let rotation = self.settings.rotation;
+        let rotation = self.settings.recipe.rotation;
         if rotation.degrees == 0. {
             return None;
         }
@@ -467,23 +467,23 @@ impl RenderedImage {
                 extent: whole.extent,
                 sampling: None,
             };
-            return Some(rotation.mapping(whole, self.settings.crop));
+            return Some(rotation.mapping(whole, self.settings.recipe.crop));
         }
         if self.description.space.uses_full_sensor_view()
             || self.settings.parameters.preview_region.is_some()
         {
             return None;
         }
-        Some(rotation.mapping(self.view, self.settings.crop))
+        Some(rotation.mapping(self.view, self.settings.recipe.crop))
     }
     pub fn description(&self) -> Description {
         self.description
     }
     pub fn view(&self) -> View {
         if let Some(region) = self.regional {
-            let quarter_turns_only = self.settings.rotation.degrees == 0.;
+            let quarter_turns_only = self.settings.recipe.rotation.degrees == 0.;
             let turns = if quarter_turns_only {
-                u32::from(self.settings.rotation.turns)
+                u32::from(self.settings.recipe.rotation.turns)
             } else {
                 0
             };
@@ -492,12 +492,15 @@ impl RenderedImage {
             // rotation shows the whole view as the whole render does, through
             // its crop, whose window the patch's place is relative to.
             let sampling = self.view.sampling.map(|mut sampling| {
-                let rotation = self.settings.rotation;
+                let rotation = self.settings.recipe.rotation;
                 let window = if quarter_turns_only {
                     let [width, height] = rotation.oriented_extent(sampling.extent);
                     [0, 0, width, height]
                 } else {
-                    self.settings.crop.pixels(rotation.extent(sampling.extent))
+                    self.settings
+                        .recipe
+                        .crop
+                        .pixels(rotation.extent(sampling.extent))
                 };
                 sampling.extent = [window[2] - window[0], window[3] - window[1]];
                 if let Some([x, y, ..]) = self.settings.parameters.preview_region {
@@ -516,9 +519,9 @@ impl RenderedImage {
         {
             self.view
         } else {
-            self.settings.rotation.view(
+            self.settings.recipe.rotation.view(
                 self.view,
-                self.settings.crop,
+                self.settings.recipe.crop,
                 self.settings.parameters.output_size,
             )
         }
@@ -542,27 +545,27 @@ impl RenderedImage {
             return Err("composition requires an unresized whole-frame image".into());
         }
         let mut image = self.clone();
-        image.settings.crop = crop;
-        image.settings.rotation = rotation;
+        image.settings.recipe.crop = crop;
+        image.settings.recipe.rotation = rotation;
         Ok(image)
     }
     /// Present the camera-oriented source for draft rotation, retaining immutable samples.
     pub fn without_composition(&self) -> Self {
         let mut image = self.without_crop();
-        image.settings.rotation = Default::default();
+        image.settings.recipe.rotation = Default::default();
         image.settings.parameters.output_size = None;
         image
     }
     /// Expand crop editing to the complete rotated photograph.
     pub fn without_crop(&self) -> Self {
         let mut image = self.clone();
-        image.settings.crop = Default::default();
+        image.settings.recipe.crop = Default::default();
         image
     }
     pub fn source_metadata(&self) -> &Metadata {
         &self.metadata
     }
-    pub fn settings(&self) -> &Settings {
+    pub fn settings(&self) -> &RenderRequest {
         &self.settings
     }
 
@@ -641,7 +644,7 @@ mod composition_tests {
                 [2, 2],
                 Default::default(),
             )),
-            settings: Settings::new("Sunlight", "Standard"),
+            settings: RenderRequest::new("Sunlight", "Standard"),
             owner: Arc::new(()),
             regional: None,
             dehaze_basis: None,
@@ -662,7 +665,7 @@ mod composition_tests {
             .unwrap();
         assert!(image.buffer.shares_storage(&rotated.buffer));
         assert_eq!(image.description, rotated.description);
-        assert_eq!(image.settings.crop, crate::crop::Crop::default());
+        assert_eq!(image.settings.recipe.crop, crate::crop::Crop::default());
         let activity = engine.gpu_activity().since(before);
         assert_eq!(activity.dispatches, 0);
         assert_eq!(activity.allocations, 0);

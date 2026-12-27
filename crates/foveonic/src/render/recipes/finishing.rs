@@ -5,23 +5,23 @@ use crate::{
     graph::DataType,
     interactive::Execution,
     nodes::finish::photographic::{tone, Method},
-    render::Settings,
+    render::RenderRequest,
     source::Result,
 };
 
 /// Camera adapters retain their existing RAW exposure and base appearance.
 /// Universal contrast is evaluated after that boundary; saturation has its own method.
-pub(super) fn camera_settings(settings: &Settings) -> Settings {
+pub(super) fn camera_settings(settings: &RenderRequest) -> RenderRequest {
     let mut base = settings.clone();
-    if base.photographic.tone_method == Method::Universal {
-        base.tone.contrast = 0.;
+    if base.recipe.photographic.tone_method == Method::Universal {
+        base.recipe.tone.contrast = 0.;
     }
-    base.saturation = settings.reference_saturation();
+    base.recipe.saturation = settings.recipe.reference_saturation();
     base
 }
 
 pub(super) fn build(
-    settings: &Settings,
+    settings: &RenderRequest,
     mut recipe: BuiltRecipe,
     names: &[&str],
     execution: &mut Execution<'_>,
@@ -33,8 +33,8 @@ pub(super) fn build(
         // Early inspection deliberately stops before the photographic boundary.
         return Ok(recipe);
     };
-    if settings.photographic != Default::default()
-        || !settings.tonal_ranges.is_neutral()
+    if settings.recipe.photographic != Default::default()
+        || !settings.recipe.tonal_ranges.is_neutral()
         || names.iter().any(|n| n.starts_with("finish."))
     {
         recipe.final_id = super::connect_view(
@@ -47,9 +47,11 @@ pub(super) fn build(
             },
         )?;
     }
-    if settings.photographic.tone_method == Method::Universal && settings.tone.contrast != 0. {
+    if settings.recipe.photographic.tone_method == Method::Universal
+        && settings.recipe.tone.contrast != 0.
+    {
         recipe.graph.retain_for_session(recipe.final_id);
-        let contrast = tone::Contrast::new(space, settings.tone.contrast);
+        let contrast = tone::Contrast::new(space, settings.recipe.tone.contrast);
         let node = recipe
             .graph
             .connect(contrast, "", |p| Ok([p.input.from(recipe.final_id)]))?;

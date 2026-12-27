@@ -4,7 +4,7 @@ use foveonic::{
     inspection::{Artifact, Content},
     profile::{Mode, Profile},
     render::{
-        ColorFieldApproach, ColorFieldControls, Engine, HighlightMode, NativePhoto, Settings,
+        ColorFieldApproach, ColorFieldControls, Engine, HighlightMode, NativePhoto, RenderRequest,
     },
     sidecar,
     source::{Result, Source},
@@ -203,7 +203,7 @@ fn record(log: &mut fs::File, event: Value) -> Result<()> {
     log.flush()?;
     Ok(())
 }
-fn variants(base: &Settings) -> Vec<(&'static str, Settings)> {
+fn variants(base: &RenderRequest) -> Vec<(&'static str, RenderRequest)> {
     let mut result = Vec::new();
     for (name, selectivity) in [
         ("default", 0.),
@@ -214,7 +214,7 @@ fn variants(base: &Settings) -> Vec<(&'static str, Settings)> {
         ("default-return", 0.),
     ] {
         let mut settings = base.clone();
-        settings.color_field.selectivity = selectivity;
+        settings.recipe.color_field.selectivity = selectivity;
         result.push((name, settings));
     }
     result
@@ -261,20 +261,23 @@ fn main() -> Result<()> {
         if selected.as_ref().is_some_and(|s| !s.contains(&stem)) {
             continue;
         }
-        let saved = sidecar::load(&path)?.settings();
-        let mut base = saved.clone().unwrap_or_else(|| {
-            let mut s = Settings::new("Sunlight", "Standard");
-            s.exposure = -1.5;
-            s
-        });
-        base.highlight_mode = HighlightMode::ColorField;
-        base.highlight_restoration = true;
+        let saved = sidecar::load(&path)?.recipe();
+        let mut base = saved
+            .clone()
+            .map(foveonic::render::Recipe::into_request)
+            .unwrap_or_else(|| {
+                let mut s = RenderRequest::new("Sunlight", "Standard");
+                s.recipe.exposure = -1.5;
+                s
+            });
+        base.recipe.highlight_mode = HighlightMode::ColorField;
+        base.recipe.highlight_restoration = true;
         base.parameters.output_size = None;
         let directory = output.join(&stem);
         fs::create_dir(&directory)?;
         fs::write(
             directory.join("base-settings.json"),
-            serde_json::to_vec_pretty(&base)?,
+            serde_json::to_vec_pretty(&base.recipe)?,
         )?;
         let regions: Vec<Region> = registration["scenes"][&stem]["regions"]
             .as_array()
@@ -285,7 +288,7 @@ fn main() -> Result<()> {
             ("global", ColorFieldApproach::Faithful),
             ("local", ColorFieldApproach::LocalGradient),
         ] {
-            base.color_field = ColorFieldControls {
+            base.recipe.color_field = ColorFieldControls {
                 approach,
                 ..Default::default()
             };
@@ -306,7 +309,7 @@ fn main() -> Result<()> {
                     Err(e) => {
                         record(
                             &mut log,
-                            json!({"event":"error","scene":stem,"variant":variant,"settings":settings,"phase":"fresh","error":e.to_string()}),
+                            json!({"event":"error","scene":stem,"variant":variant,"settings":settings.recipe,"phase":"fresh","error":e.to_string()}),
                         )?;
                         failures += 1;
                         break;
@@ -343,7 +346,7 @@ fn main() -> Result<()> {
                     Err(e) => {
                         record(
                             &mut log,
-                            json!({"event":"error","scene":stem,"variant":variant,"settings":settings,"phase":"cached","error":e.to_string()}),
+                            json!({"event":"error","scene":stem,"variant":variant,"settings":settings.recipe,"phase":"cached","error":e.to_string()}),
                         )?;
                         failures += 1;
                         break;
@@ -356,7 +359,7 @@ fn main() -> Result<()> {
                     .map(|b| compare(b, &fresh, view, width, &regions));
                 record(
                     &mut log,
-                    json!({"event":"measurement","scene":stem,"variant":variant,"settings":settings,"sidecar_used":saved.is_some(),"physical_extent":image.description().extent,"view":{"crop":view.crop,"rotation":view.rotation,"extent":view.extent},"assets":assets,"fresh_vs_cached":cache_difference,"default_vs_fresh":default_difference,"cached_profile":profile}),
+                    json!({"event":"measurement","scene":stem,"variant":variant,"settings":settings.recipe,"sidecar_used":saved.is_some(),"physical_extent":image.description().extent,"view":{"crop":view.crop,"rotation":view.rotation,"extent":view.extent},"assets":assets,"fresh_vs_cached":cache_difference,"default_vs_fresh":default_difference,"cached_profile":profile}),
                 )?;
                 if name == "default" {
                     baseline = Some(fresh);
@@ -393,13 +396,13 @@ mod tests {
     use super::*;
     #[test]
     fn selectivity_steps_preserve_other_controls_and_return_to_zero() {
-        let base = Settings::new("Sunlight", "Standard");
+        let base = RenderRequest::new("Sunlight", "Standard");
         let v = variants(&base);
         assert_eq!(v[0].1, v[1].1);
         assert_eq!(v[0].1, v[5].1);
         for (i, selectivity) in [0., 0., 0.25, 0.5, 1., 0.].into_iter().enumerate() {
             let mut expected = base.clone();
-            expected.color_field.selectivity = selectivity;
+            expected.recipe.color_field.selectivity = selectivity;
             assert_eq!(v[i].1, expected);
         }
     }
@@ -412,6 +415,7 @@ mod tests {
             crop: [1, 0, 4, 3],
             rotation: 90,
             extent: [3, 3],
+            sampling: None,
         };
         assert_eq!(physical(view, 1, 1, 4), (1 * 4 + 2) * 3);
         let m = float_metrics(&a, &b, view, 4, [0, 0, 3, 3], &[0., 1.]);

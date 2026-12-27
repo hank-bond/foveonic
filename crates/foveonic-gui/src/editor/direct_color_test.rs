@@ -11,7 +11,7 @@ fn adjusted(
     channel: Channel,
     amount: f32,
 ) -> ColorEditorControls {
-    let mut settings = Settings::default();
+    let mut settings = Recipe::default();
     settings.photographic.color_editor = original;
     let edits: Vec<_> = band_edits(weights, channel, amount).collect();
     crate::multi_edit_controls::apply(&mut settings, &edits);
@@ -42,7 +42,7 @@ fn weighted_drag_preserves_other_colors_and_clamps_existing_slider_values() {
 fn outdated_picks_and_disabled_tools_cannot_replace_the_current_selection() {
     let ctx = egui::Context::default();
     toggle(&ctx);
-    let settings = Settings::default();
+    let settings = Recipe::default();
     let mut s = state(&ctx);
     s.drag = Some(Drag {
         target: Target::Basic,
@@ -103,7 +103,7 @@ mod gesture_tests {
     use super::*;
     pub(super) fn frame(
         ctx: &egui::Context,
-        settings: &mut Settings,
+        settings: &mut Recipe,
         events: Vec<egui::Event>,
         time: f64,
     ) -> (bool, Option<ColorPickRequest>) {
@@ -166,7 +166,7 @@ mod gesture_tests {
     fn delayed_pick_after_release_applies_original_drag_once_and_updates_existing_sliders() {
         let ctx = egui::Context::default();
         toggle(&ctx);
-        let mut settings = Settings::default();
+        let mut settings = Recipe::default();
         let anchor = egui::pos2(200., 200.);
         let end = egui::pos2(203., 110.);
         frame(&ctx, &mut settings, vec![], 0.);
@@ -220,7 +220,7 @@ mod gesture_tests {
         for alt in [false, true] {
             let ctx = egui::Context::default();
             toggle(&ctx);
-            let mut settings = Settings {
+            let mut settings = Recipe {
                 exposure: -1.3,
                 ..Default::default()
             };
@@ -300,7 +300,7 @@ fn changed_assignments_and_sensitivity_control_the_same_pointer_gesture() {
     config.sensitivity = 100.;
     configure(&ctx, config);
     toggle(&ctx);
-    let mut settings = Settings::default();
+    let mut settings = Recipe::default();
     let anchor = egui::pos2(200., 200.);
     let end = egui::pos2(200., 110.);
     gesture_tests::frame(&ctx, &mut settings, vec![], 0.);
@@ -337,7 +337,7 @@ fn changed_assignments_and_sensitivity_control_the_same_pointer_gesture() {
 fn one_held_drag_changes_both_axes_and_can_change_direction_without_releasing() {
     let ctx = egui::Context::default();
     toggle(&ctx);
-    let mut settings = Settings::default();
+    let mut settings = Recipe::default();
     let anchor = egui::pos2(200., 200.);
     gesture_tests::frame(&ctx, &mut settings, vec![], 0.);
     let (_, request) = gesture_tests::frame(
@@ -406,7 +406,7 @@ fn one_held_drag_changes_both_axes_and_can_change_direction_without_releasing() 
 fn right_click_settings_open_and_escape_closes_the_menu_before_the_tool() {
     let ctx = egui::Context::default();
     toggle(&ctx);
-    let mut settings = Settings::default();
+    let mut settings = Recipe::default();
     let position = egui::pos2(200., 200.);
     gesture_tests::frame(&ctx, &mut settings, vec![], 0.);
     let button = |pressed| egui::Event::PointerButton {
@@ -437,7 +437,7 @@ fn right_click_settings_open_and_escape_closes_the_menu_before_the_tool() {
     );
     assert!(!menu_open(&ctx));
     assert!(active(&ctx));
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, Recipe::default());
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn advanced_drag_uses_both_axes_and_finishes_delayed_picks_without_touching_exis
     for delayed in [false, true] {
         let ctx = egui::Context::default();
         toggle_advanced(&ctx);
-        let mut settings = Settings::default();
+        let mut settings = Recipe::default();
         let existing = foveonic::render::AdvancedColorRange {
             hue: 40.,
             ..Default::default()
@@ -543,7 +543,7 @@ fn advanced_drag_uses_both_axes_and_finishes_delayed_picks_without_touching_exis
 fn toolbar_release_arms_each_picker_until_a_photo_gesture_releases() {
     for advanced in [false, true] {
         let ctx = egui::Context::default();
-        let settings = Settings::default();
+        let settings = Recipe::default();
         let mut button_center = egui::Pos2::ZERO;
         let mut frame = |time, events| {
             let _ = ctx
@@ -623,7 +623,7 @@ fn toolbar_release_arms_each_picker_until_a_photo_gesture_releases() {
 fn asynchronous_pick_errors_reach_the_log_once_and_ignore_stale_settings() {
     for stale in [false, true] {
         let ctx = egui::Context::default();
-        let mut settings = Settings::default();
+        let mut settings = Recipe::default();
         let mut log = crate::activity::Log::default();
         toggle(&ctx);
         gesture_tests::frame(&ctx, &mut settings, vec![], 0.);

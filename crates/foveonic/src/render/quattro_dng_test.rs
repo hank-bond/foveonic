@@ -7,25 +7,25 @@ fn original() -> Source {
     Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap()
 }
 
-fn controls(source: &Source) -> Settings {
-    let mut settings = Settings::default();
+fn controls(source: &Source) -> RenderRequest {
+    let mut settings = RenderRequest::default();
     crate::render::family_of(&source.metadata)
         .unwrap()
-        .apply_capture_defaults(&mut settings, &source.metadata.record)
+        .apply_capture_defaults(&mut settings.recipe, &source.metadata.record)
         .unwrap();
-    settings.white_balance = "Sunlight".into();
-    settings.color_mode = "Standard".into();
-    settings.exposure = 0.;
-    settings.tone = ToneControls::default();
-    settings.saturation = 1.;
-    settings.sharpen_amount = Some(0.);
+    settings.recipe.white_balance = "Sunlight".into();
+    settings.recipe.color_mode = "Standard".into();
+    settings.recipe.exposure = 0.;
+    settings.recipe.tone = ToneControls::default();
+    settings.recipe.saturation = 1.;
+    settings.recipe.sharpen_amount = Some(0.);
     settings
 }
 
 fn samples(
     engine: &Engine,
     source: &Source,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> (crate::image::RenderedImage, Vec<u8>) {
     let image = dng::prepare_base(engine, source, settings, &mut Default::default()).unwrap();
     let bytes = engine.gpu.readback(image.buffer()).unwrap();
@@ -54,14 +54,14 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     assert!(Arc::ptr_eq(&base.metadata, &source.metadata));
 
     let mut look = settings.clone();
-    look.color_mode = "Vivid".into();
-    look.exposure = 0.75;
-    look.tone = ToneControls {
+    look.recipe.color_mode = "Vivid".into();
+    look.recipe.exposure = 0.75;
+    look.recipe.tone = ToneControls {
         contrast: 0.3,
         shadows: 0.4,
         highlights: -0.3,
     };
-    look.saturation = 0.5;
+    look.recipe.saturation = 0.5;
     assert_eq!(samples(&engine, &source, &look).1, expected);
     let original_profile = dng::appearance::Prepared::new(&source.metadata, &settings).unwrap();
     let edited_profile = dng::appearance::Prepared::new(&source.metadata, &look).unwrap();
@@ -75,25 +75,25 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     drop((original_packed, edited_packed));
 
     let mut wb = settings.clone();
-    wb.white_balance = "Incandescent".into();
+    wb.recipe.white_balance = "Incandescent".into();
     assert_ne!(samples(&engine, &source, &wb).1, expected);
     let mut noise = settings.clone();
-    let mut noise_controls = noise.reconstruction.unwrap_or_else(|| {
+    let mut noise_controls = noise.recipe.reconstruction.unwrap_or_else(|| {
         crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
     });
     noise_controls.chroma = 0;
     noise_controls.luminance = 0;
-    noise.reconstruction = Some(noise_controls);
+    noise.recipe.reconstruction = Some(noise_controls);
     assert_ne!(samples(&engine, &source, &noise).1, expected);
     let mut smooth = settings.clone();
-    let mut smooth_controls = smooth.reconstruction.unwrap_or_else(|| {
+    let mut smooth_controls = smooth.recipe.reconstruction.unwrap_or_else(|| {
         crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
     });
-    smooth_controls.detail = 0.;
-    smooth.reconstruction = Some(smooth_controls);
+    smooth_controls.color_smooth_crisp = 0.;
+    smooth.recipe.reconstruction = Some(smooth_controls);
     assert_ne!(samples(&engine, &source, &smooth).1, expected);
     let mut sharp = settings.clone();
-    sharp.sharpen_amount = Some(1.);
+    sharp.recipe.sharpen_amount = Some(1.);
     assert_ne!(samples(&engine, &source, &sharp).1, expected);
     assert_eq!(engine.gpu.readback(base.buffer()).unwrap(), expected);
 
@@ -135,10 +135,10 @@ fn quattro_monochrome_dng_freezes_mix_and_defers_inactive_appearance() {
     let source = original();
     let engine = Engine::test_executor();
     let mut settings = controls(&source);
-    settings.rendering = Rendering::Monochrome;
-    let frozen_mix = settings.monochrome.mix;
+    settings.recipe.rendering = Rendering::Monochrome;
+    let frozen_mix = settings.recipe.monochrome.mix;
     let (base, expected) = samples(&engine, &source, &settings);
-    assert_eq!(base.settings().monochrome.mix, frozen_mix);
+    assert_eq!(base.settings().recipe.monochrome.mix, frozen_mix);
     let values: &[f32] = bytemuck::cast_slice(&expected);
     assert!(values
         .as_chunks::<3>()
@@ -146,10 +146,10 @@ fn quattro_monochrome_dng_freezes_mix_and_defers_inactive_appearance() {
         .iter()
         .all(|v| v[0] == v[1] && v[1] == v[2]));
     let mut look = settings.clone();
-    look.white_balance = "Incandescent".into();
-    look.color_mode = "Vivid".into();
-    look.exposure = -0.5;
-    look.tone = ToneControls {
+    look.recipe.white_balance = "Incandescent".into();
+    look.recipe.color_mode = "Vivid".into();
+    look.recipe.exposure = -0.5;
+    look.recipe.tone = ToneControls {
         contrast: 0.3,
         shadows: 0.4,
         highlights: -0.3,
@@ -166,19 +166,19 @@ fn quattro_monochrome_dng_freezes_mix_and_defers_inactive_appearance() {
             .unwrap()
     );
     let mut mix = settings.clone();
-    mix.monochrome.mix = [0., 0., 1.];
+    mix.recipe.monochrome.mix = [0., 0., 1.];
     assert_ne!(samples(&engine, &source, &mix).1, expected);
     let mut noise = settings.clone();
-    noise.monochrome.noise = 0;
+    noise.recipe.monochrome.noise = 0;
     assert_ne!(samples(&engine, &source, &noise).1, expected);
     let mut smooth = settings.clone();
-    smooth.monochrome_smoothness = Some(0.);
+    smooth.recipe.monochrome_smooth_crisp = Some(0.);
     assert_ne!(samples(&engine, &source, &smooth).1, expected);
     let mut sharp = settings.clone();
-    sharp.sharpen_amount = Some(1.);
+    sharp.recipe.sharpen_amount = Some(1.);
     assert_ne!(samples(&engine, &source, &sharp).1, expected);
     assert_eq!(engine.gpu.readback(base.buffer()).unwrap(), expected);
-    assert_eq!(base.settings().monochrome.mix, frozen_mix);
+    assert_eq!(base.settings().recipe.monochrome.mix, frozen_mix);
 }
 
 #[test]
@@ -187,13 +187,13 @@ fn quattro_dng_bakes_edits_on_the_already_cropped_grid() {
     let source = original();
     let engine = Engine::test_executor();
     let mut plain = controls(&source);
-    plain.photographic.tone_method = PhotographicMethod::Universal;
+    plain.recipe.photographic.tone_method = PhotographicMethod::Universal;
     let (base, original) = samples(&engine, &source, &plain);
     let mut gain = plain.clone();
-    gain.tonal_ranges.shadows = 0.5;
+    gain.recipe.tonal_ranges.shadows = 0.5;
     let mut color = plain;
-    color.color_editor_enabled = true;
-    color.photographic.color_editor.master.hue = 0.3;
+    color.recipe.color_editor_enabled = true;
+    color.recipe.photographic.color_editor.master.hue = 0.3;
     for edit in [gain, color] {
         let (image, pixels) = samples(&engine, &source, &edit);
         assert_eq!(image.view(), base.view());

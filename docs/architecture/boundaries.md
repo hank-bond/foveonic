@@ -84,7 +84,7 @@ The [render path](#display-and-execution) reads the current recipe and request p
 
 Keep the [two histories](../specs/session-history.md#two-histories) independent. Per-photo history must work headlessly. The application groups changes by target and captures workspace changes it owns. Moving through photo history can itself be undone, including restoring a redo branch displaced by a later edit. A list of previous control values alone cannot represent that case. Prove it before settling the history representation.
 
-Preserve the current `Settings` carrier until [recipe organisation](../../plans/general-raw-editor.md#work) justifies a physical split. Review equality by purpose before excluding any parameter from matching. A rejected change must preserve unrelated fields. A missing analysis value should delay only actions that need it. See [the gesture and recipe distinction](./design.md#from-a-gesture-to-a-recipe).
+Editing, camera defaults and photo persistence accept a [Recipe](./concepts.md). The caller pairs it with RenderParameters to make a RenderRequest. Only a diagnostic recording needs to preserve both for replay. Review equality by purpose before excluding any parameter from matching. A rejected change must preserve unrelated fields. A missing analysis value should delay only actions that need it. See [the gesture and recipe distinction](./design.md#from-a-gesture-to-a-recipe).
 
 ### Display and execution
 

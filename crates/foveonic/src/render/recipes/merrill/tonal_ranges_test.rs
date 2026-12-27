@@ -3,7 +3,7 @@
 use crate::{
     image::RenderedImage,
     profile::{Mode, Profile},
-    render::{Engine, NativePhoto, Scale, Settings},
+    render::{Engine, NativePhoto, RenderRequest, Scale},
     source::Source,
 };
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 fn session_image(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> RenderedImage {
     let mut artifacts = engine
@@ -28,9 +28,9 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
     let source =
         Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-    settings.reconstruction = Some(Default::default());
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+    settings.recipe.reconstruction = Some(Default::default());
     let mut session = NativePhoto::new(source.clone());
     let baseline = session_image(&engine, &mut session, &settings, &mut Profile::default());
     let baseline_bytes = engine.readback_image(&baseline).unwrap();
@@ -39,10 +39,10 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         .unwrap();
     assert!(engine.readback_image(&neutral).unwrap() == baseline_bytes);
     {
-        settings.tonal_ranges.shadows = 0.5;
-        settings.tonal_ranges.highlights = -0.5;
+        settings.recipe.tonal_ranges.shadows = 0.5;
+        settings.recipe.tonal_ranges.highlights = -0.5;
         let _ = session_image(&engine, &mut session, &settings, &mut Profile::default());
-        settings.tonal_ranges.shadows = 0.6;
+        settings.recipe.tonal_ranges.shadows = 0.6;
         let mut edit_profile = Profile::new(Mode::Wall);
         let cached = session_image(&engine, &mut session, &settings, &mut edit_profile);
         assert!(
@@ -115,13 +115,13 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
         assert!(maximum < 0.00001, "overlapping regional HDR: {maximum}");
         settings.parameters.preview_region = None;
         let mut exposure_profile = Profile::new(Mode::Wall);
-        settings.exposure = 0.5;
+        settings.recipe.exposure = 0.5;
         let _ = session_image(&engine, &mut session, &settings, &mut exposure_profile);
         assert!(!exposure_profile
             .host
             .iter()
             .any(|t| t.stage == "submit tonal brightness mask"));
-        settings.exposure = 0.;
+        settings.recipe.exposure = 0.;
         settings.parameters.working_scale = Scale::new(2).unwrap();
         let reduced = engine
             .render(&source, &settings, &mut Profile::default())
@@ -132,8 +132,8 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
             engine.readback_image(&cached).unwrap() == engine.readback_image(&reduced).unwrap()
         );
         settings.parameters.working_scale = Scale::NATIVE;
-        settings.tonal_ranges.shadows = 0.;
-        settings.tonal_ranges.highlights = 0.;
+        settings.recipe.tonal_ranges.shadows = 0.;
+        settings.recipe.tonal_ranges.highlights = 0.;
     }
     assert!(engine.readback_image(&baseline).unwrap() == baseline_bytes);
 }
@@ -143,14 +143,14 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
 fn gpu_tonal_ranges_keep_monochrome_neutral_and_expose_the_mask() {
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-    settings.rendering = crate::render::Rendering::Monochrome;
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+    settings.recipe.rendering = crate::render::Rendering::Monochrome;
     let baseline = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
     let expected = engine.readback_image(&baseline).unwrap();
-    settings.tonal_ranges.shadows = 0.5;
+    settings.recipe.tonal_ranges.shadows = 0.5;
     let artifacts = engine
         .render_artifacts(
             &source,
@@ -177,10 +177,10 @@ fn gpu_tonal_ranges_keep_monochrome_neutral_and_expose_the_mask() {
                 .all(|p| p[0] == p[1] && p[1] == p[2]));
         }
     }
-    settings.tone_enabled = false;
+    settings.recipe.tone_enabled = false;
     let disabled = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
     assert!(engine.readback_image(&disabled).unwrap() == expected);
-    assert_eq!(settings.tonal_ranges.shadows, 0.5);
+    assert_eq!(settings.recipe.tonal_ranges.shadows, 0.5);
 }

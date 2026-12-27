@@ -30,47 +30,53 @@ fn stored_ranges_are_compact_bounded_and_validated() {
 
 #[test]
 fn ranges_are_a_control_and_preview_is_not_authored() {
-    use crate::render::Settings;
-    let mut settings = Settings::default();
-    settings.photographic.color_editor.advanced.push(Range {
-        name: "Sky".try_into().unwrap(),
-        adjustment: Adjustment {
-            lightness: 0.5,
+    use crate::render::RenderRequest;
+    let mut settings = RenderRequest::default();
+    settings
+        .recipe
+        .photographic
+        .color_editor
+        .advanced
+        .push(Range {
+            name: "Sky".try_into().unwrap(),
+            adjustment: Adjustment {
+                lightness: 0.5,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    });
+        });
     settings.parameters.color_range_preview = Some(0);
-    let json = serde_json::to_string(&settings).unwrap();
-    let restored: Settings = serde_json::from_str(&json).unwrap();
+    let json = serde_json::to_string(&settings.recipe).unwrap();
+    let restored = serde_json::from_str::<crate::render::Recipe>(&json)
+        .unwrap()
+        .into_request();
     assert_eq!(restored.parameters.color_range_preview, None);
     assert_eq!(
-        restored.photographic.color_editor,
-        settings.photographic.color_editor
+        restored.recipe.photographic.color_editor,
+        settings.recipe.photographic.color_editor
     );
-    assert_eq!(
-        settings
-            .photographic_recipe()
-            .parameters
-            .color_range_preview,
-        None
+    assert_eq!(settings.for_export().parameters.color_range_preview, None);
+    assert!(settings.recipe.color_editor_active());
+    assert!(settings.recipe.color_editor_chromatic_active());
+    let entries = crate::render::controls::entries(
+        &settings.recipe,
+        crate::source::ProcessingFamily::Merrill,
     );
-    assert!(settings.color_editor_active());
-    assert!(settings.color_editor_chromatic_active());
-    let entries =
-        crate::render::controls::entries(&settings, crate::source::ProcessingFamily::Merrill);
     assert_eq!(
         entries["/photographic/color_editor/advanced"],
         serde_json::from_str::<serde_json::Value>(
-            &serde_json::to_string(&settings.photographic.color_editor.advanced).unwrap()
+            &serde_json::to_string(&settings.recipe.photographic.color_editor.advanced).unwrap()
         )
         .unwrap()
     );
-    let target = Settings {
-        color_editor_enabled: false,
-        ..settings.clone()
+    let target = RenderRequest {
+        recipe: crate::render::Recipe {
+            color_editor_enabled: false,
+            ..settings.recipe.clone()
+        },
+        ..Default::default()
     };
-    assert!(!target.color_editor_active());
+    assert!(!target.recipe.color_editor_active());
     assert!(!target.advanced_color_active());
     assert_eq!(settings.dng_settings().parameters.color_range_preview, None);
 }

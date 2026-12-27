@@ -81,7 +81,7 @@ fn photographic_and_dng_matrix_selection_share_validation_and_aliases() {
         super::super::calibration::color_matrix(&metadata, "Daylight", "Standard").unwrap(),
         expected
     );
-    let settings = Settings::new("Daylight", "Standard");
+    let settings = RenderRequest::new("Daylight", "Standard");
     assert!(prepare_appearance(&metadata, &settings).is_ok());
     metadata.calibration.matrices.get_mut("ccm").unwrap().values[0] = 0.;
     assert!(super::super::calibration::color_matrix(&metadata, "Daylight", "Standard").is_err());
@@ -104,13 +104,13 @@ fn photographic_and_dng_matrix_selection_share_validation_and_aliases() {
 #[test]
 fn appearance_edits_preserve_camera_sample_basis() {
     let m = metadata();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let base = prepare_appearance(&m, &settings).unwrap();
     let mut edited = settings.clone();
-    edited.color_mode = "Vivid".into();
-    edited.exposure = 0.75;
-    edited.saturation = 0.5;
-    edited.tone.contrast = 0.3;
+    edited.recipe.color_mode = "Vivid".into();
+    edited.recipe.exposure = 0.75;
+    edited.recipe.saturation = 0.5;
+    edited.recipe.tone.contrast = 0.3;
     let selected = prepare_appearance(&m, &edited).unwrap();
     assert_eq!(base.basis.mapping, selected.basis.mapping);
     assert_eq!(base.basis.neutral, selected.basis.neutral);
@@ -134,8 +134,8 @@ fn monochrome_basis_requires_no_color_metadata() {
     let mut m = metadata();
     m.calibration.matrices.clear();
     m.calibration.lists.clear();
-    let mut settings = Settings::new("", "");
-    settings.rendering = crate::render::Rendering::Monochrome;
+    let mut settings = RenderRequest::new("", "");
+    settings.recipe.rendering = crate::render::Rendering::Monochrome;
     let prepared = prepare_appearance(&m, &settings).unwrap();
     assert_eq!(prepared.basis.neutral, [1.; 3]);
     assert_eq!(
@@ -151,7 +151,7 @@ fn original_camera_bases_prepare_for_every_balance() {
         crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     for balance in &source.metadata.record.offers.white_balances {
         for mode in ["Standard", "Vivid"] {
-            let settings = Settings::new(balance, mode);
+            let settings = RenderRequest::new(balance, mode);
             let appearance = prepare_appearance(&source.metadata, &settings)
                 .unwrap_or_else(|error| panic!("{balance}/{mode}: {error}"));
             crate::dng::appearance::Prepared::sampled(appearance)

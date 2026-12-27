@@ -39,11 +39,11 @@ fn wall_collects_current_host_stages_and_serializable_settings() {
     assert_eq!(profile.host.len(), 1);
     assert!(profile.host[0].milliseconds >= 0.);
     assert!(profile.gpu.is_empty());
-    let settings = crate::render::Settings::new("Sunlight", "Standard");
+    let settings = crate::render::RenderRequest::new("Sunlight", "Standard");
     let value = report(
         "processing",
         Mode::Wall,
-        serde_json::json!({"settings":settings,"profile":profile}),
+        serde_json::json!({"settings":settings.recipe,"profile":profile}),
     );
     assert_eq!(value["data"]["settings"]["white_balance"], "Sunlight");
     assert_eq!(value["data"]["profile"]["mode"], "wall");
@@ -51,9 +51,9 @@ fn wall_collects_current_host_stages_and_serializable_settings() {
 
 #[test]
 fn render_settings_snapshot_preserves_transient_render_inputs() {
-    let mut settings = crate::render::Settings::new("Sunlight", "Standard");
+    let mut settings = crate::render::RenderRequest::new("Sunlight", "Standard");
     settings.parameters.processing_quality = crate::render::ProcessingQuality::Speed;
-    settings.exposure = -0.75;
+    settings.recipe.exposure = -0.75;
     settings.parameters.working_scale = crate::render::Scale::new(8).unwrap();
     settings.parameters.preview_region = Some([1, 2, 3, 4]);
     settings.parameters.color_range_preview = Some(2);
@@ -63,6 +63,18 @@ fn render_settings_snapshot_preserves_transient_render_inputs() {
     let json = serde_json::to_vec(&RenderSettingsSnapshot::from(&settings)).unwrap();
     let restored: RenderSettingsSnapshot = serde_json::from_slice(&json).unwrap();
     assert_eq!(restored.into_settings(), settings);
+
+    let mut export = settings.recipe.clone().into_request();
+    export.parameters.output_size = Some([320, 240]);
+    export.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
+    settings.parameters.patch_storage = Some([0, 0, 8, 8]);
+    for request in [settings, export] {
+        let snapshot = RenderSettingsSnapshot::from(&request);
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        let restored: RenderSettingsSnapshot = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored.into_settings(), request);
+        assert_eq!(snapshot.into_settings(), request);
+    }
 }
 #[test]
 fn activity_deltas_are_per_engine_not_memory_residency() {

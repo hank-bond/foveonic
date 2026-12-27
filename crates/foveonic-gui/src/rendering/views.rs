@@ -28,7 +28,11 @@ impl App {
                 .map(|(settings, metadata)| {
                     family
                         .map(|family| {
-                            foveonic::inspection::image_outputs(settings, family, Some(metadata))
+                            foveonic::inspection::image_outputs(
+                                &settings.clone().into_request(),
+                                family,
+                                Some(metadata),
+                            )
                         })
                         .unwrap_or_default()
                         .iter()
@@ -55,7 +59,7 @@ impl App {
                 && settings.is_some_and(|settings| {
                     self.browser.family(path).is_some_and(|family| {
                         foveonic::inspection::comparison_input(
-                            settings,
+                            &settings.clone().into_request(),
                             family,
                             &self.output,
                             metadata.as_deref(),
@@ -201,12 +205,12 @@ impl App {
         if let Some(wait) = outcome.repaint_after {
             self.context.request_repaint_after(wait);
         }
-        if let Some(((id, path), settings)) = outcome
-            .selected_request
-            .zip(self.selected.as_deref())
-            .zip(self.selected_settings())
-        {
-            crate::timing::requested(id.0, path, "final", settings);
+        if let Some((id, view)) = outcome.selected_request.zip(
+            self.selected
+                .as_deref()
+                .and_then(|path| self.view_images.view(path)),
+        ) {
+            crate::timing::requested(id.0, &view.request);
         }
         if self
             .selected

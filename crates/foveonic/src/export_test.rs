@@ -109,20 +109,69 @@ fn a_choice_the_camera_does_not_offer_is_refused_before_rendering() {
         format: Format::Jpeg,
         options: OutputOptions {
             encoding: Default::default(),
-            tiff_color_space: None,
             conflict: ConflictPolicy::Rename,
-            sections: Default::default(),
         },
     };
     let plan = |white_balance: &str| {
-        let recipe = Settings::new(white_balance, "Standard");
-        Export::plan(&recipe, &metadata, Path::new("photo.x3f"), &output)
+        let recipe = render::Recipe::new(white_balance, "Standard");
+        Export::plan(
+            &recipe,
+            &RenderParameters::default(),
+            &metadata,
+            Path::new("photo.x3f"),
+            &output,
+        )
     };
     assert_eq!(
         plan("AutoLSP").err().unwrap().to_string(),
         "white balance AutoLSP is not available on the SIGMA DP2 Merrill"
     );
     plan("Shade").unwrap();
+}
+
+#[test]
+fn export_uses_batch_parameters_and_discards_preview_state() {
+    use crate::render::{ProcessingQuality, Scale, TiffColorSpace};
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [2400, 1600],
+        Default::default(),
+    )
+    .calibrated(crate::source::Calibration::offering(
+        &["Sunlight"],
+        &["Standard"],
+    ));
+    let mut recipe = render::Recipe::new("Sunlight", "Standard");
+    recipe.exposure = 0.75;
+    let mut parameters = RenderParameters {
+        working_scale: Scale::new(4).unwrap(),
+        processing_quality: ProcessingQuality::Speed,
+        tiff_color_space: Some(TiffColorSpace::AdobeRgb),
+        output_size: Some([600, 400]),
+        ..Default::default()
+    };
+    parameters.processing_sections.tone = false;
+    let folder = tempfile::tempdir().unwrap();
+    let output = Output {
+        path: folder.path().join("photo.tiff"),
+        format: Format::Tiff,
+        options: Default::default(),
+    };
+    let export = Export::plan(
+        &recipe,
+        &parameters,
+        &metadata,
+        Path::new("photo.x3f"),
+        &output,
+    )
+    .unwrap();
+    assert_eq!(export.settings.recipe, recipe);
+    let effective = export.settings.parameters;
+    assert_eq!(effective.working_scale, Scale::NATIVE);
+    assert_eq!(effective.processing_quality, ProcessingQuality::Quality);
+    assert_eq!(effective.tiff_color_space, parameters.tiff_color_space);
+    assert_eq!(effective.output_size, parameters.output_size);
+    assert!(!effective.processing_sections.tone);
 }
 
 #[test]
@@ -206,8 +255,11 @@ fn a_photo_without_a_sidecar_has_no_saved_recipe_and_a_malformed_one_fails() {
     std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
     std::fs::write(&sidecar, b"{not a recipe").unwrap();
     assert!(saved_recipe(&input).is_err());
-    crate::sidecar::save(&input, &Settings::default()).unwrap();
-    assert_eq!(saved_recipe(&input).unwrap(), Some(Settings::default()));
+    crate::sidecar::save(&input, &crate::render::Recipe::default()).unwrap();
+    assert_eq!(
+        saved_recipe(&input).unwrap(),
+        Some(crate::render::Recipe::default())
+    );
 }
 
 /// The conversion's own entries, such as command-line flags, replace the
@@ -236,7 +288,7 @@ fn a_conversions_entries_replace_the_recipes_for_the_same_control() {
         Default::default(),
     )
     .unwrap();
-    let (settings, skipped) = conversion.settings_for(&library, &record, None).unwrap();
+    let (settings, skipped) = conversion.recipe_for(&library, &record, None).unwrap();
     assert!(skipped.is_empty(), "{skipped:?}");
     assert_eq!(settings.saturation, 0.7);
     assert_eq!(settings.exposure, 0.4);
@@ -280,7 +332,7 @@ fn leaving_auto_keeps_each_photos_exposure_before_changing_the_source() {
                 job.entries
                     .insert("/exposure_auto_compensation".into(), serde_json::json!(new));
             }
-            let (manual, skipped) = job.settings_for(&library, &record, Some(&saved)).unwrap();
+            let (manual, skipped) = job.recipe_for(&library, &record, Some(&saved)).unwrap();
             assert!(skipped.is_empty(), "{skipped:?}");
             assert!(!manual.exposure_auto);
             assert_eq!(manual.exposure, amount);
@@ -310,7 +362,7 @@ fn a_refused_manual_override_keeps_auto_and_accepts_shadows() {
         }
     }
     let (settings, skipped) = job
-        .settings_for(&Library::default(), &record, Some(&saved))
+        .recipe_for(&Library::default(), &record, Some(&saved))
         .unwrap();
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].id, "/exposure");

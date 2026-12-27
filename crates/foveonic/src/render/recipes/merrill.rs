@@ -31,7 +31,7 @@ use super::{BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     interactive::Execution,
     profile::Profile,
-    render::{Engine, Settings},
+    render::{Engine, RenderRequest},
     source::{Metadata, Result, Source},
 };
 
@@ -70,22 +70,22 @@ impl FamilyRecipe for Merrill {
         &self,
         engine: &Engine,
         source: RecipeInput<'_>,
-        settings: &Settings,
+        settings: &RenderRequest,
         names: &[&str],
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
         let targets = super::camera_targets(names);
-        if names.contains(&"mono.texture") && !settings.monochrome.has_texture_output() {
+        if names.contains(&"mono.texture") && !settings.recipe.monochrome.has_texture_output() {
             return Err("unavailable output mono.texture".into());
         }
-        if !settings.sharpen_selected() {
+        if !settings.recipe.sharpen_selected() {
             if names.contains(&"sharpen.rgb") {
                 return Err("unavailable output sharpen.rgb".into());
             }
             // Color high-pass was available on its own only when requested
             // directly from the camera. Monochrome always produces it.
-            if !settings.is_monochrome()
+            if !settings.recipe.is_monochrome()
                 && names.contains(&"detail.signal")
                 && !targets.contains(&"detail.signal")
             {
@@ -99,7 +99,7 @@ impl FamilyRecipe for Merrill {
         &self,
         engine: &Engine,
         source: &Source,
-        technical: &Settings,
+        technical: &RenderRequest,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
@@ -109,7 +109,7 @@ impl FamilyRecipe for Merrill {
     fn dng_appearance(
         &self,
         metadata: &Metadata,
-        settings: &Settings,
+        settings: &RenderRequest,
         _statistics: crate::render::WhiteBalanceStats,
     ) -> Result<crate::dng::appearance::Prepared> {
         appearance::prepare(metadata, settings)
@@ -122,7 +122,11 @@ impl FamilyRecipe for Merrill {
         crate::color_space::ColorSpace::from_metadata(metadata)
     }
 
-    fn default_sharpen_amount(&self, settings: &Settings, metadata: &Metadata) -> Result<f32> {
+    fn default_sharpen_amount(
+        &self,
+        settings: &crate::render::Recipe,
+        metadata: &Metadata,
+    ) -> Result<f32> {
         if settings.is_monochrome() {
             Ok(MONOCHROME_SHARPEN_BASE)
         } else {
@@ -143,7 +147,7 @@ const LOW_RESOLUTION_SHARPENING: f32 = 0.707_106_77; // 2^(-1/2)
 /// resolutions and reduced working sizes sharpen less, by the square root of
 /// the size ratio, so a reduced preview resembles its full-size result.
 /// Export output size is not a working size and does not change it.
-fn applied_sharpen_amount(settings: &Settings, metadata: &Metadata) -> Result<f32> {
+fn applied_sharpen_amount(settings: &RenderRequest, metadata: &Metadata) -> Result<f32> {
     let resolution = match metadata
         .record
         .properties
@@ -154,7 +158,7 @@ fn applied_sharpen_amount(settings: &Settings, metadata: &Metadata) -> Result<f3
         Some("LOW") => LOW_RESOLUTION_SHARPENING,
         _ => 1.,
     };
-    Ok(settings.effective_sharpen_amount(metadata)?
+    Ok(settings.recipe.effective_sharpen_amount(metadata)?
         * resolution
         * settings.parameters.working_scale.factor().sqrt())
 }

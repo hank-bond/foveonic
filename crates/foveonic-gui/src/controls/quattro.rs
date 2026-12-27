@@ -3,12 +3,12 @@
 use super::common;
 use crate::preferences::EditingSection;
 use eframe::egui;
-use foveonic::render::Settings;
+use foveonic::render::{controls, Recipe};
 use foveonic::source::Metadata;
 
 pub(super) fn show(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
     summary: &foveonic::source::MetadataSummary,
@@ -17,7 +17,6 @@ pub(super) fn show(
 ) -> bool {
     let family = foveonic::render::family(summary.family);
     if family.editing_available(metadata) {
-        let mono = settings.is_monochrome();
         // Quattro's defaults come from the capture record, so the controls
         // are complete before the photograph is decoded.
         let defaults = family
@@ -25,28 +24,15 @@ pub(super) fn show(
             .unwrap_or_default();
         let mut changed =
             common::rendering_controls(ui, settings, metadata, family.color_mode_active(settings));
-        let available = if mono {
-            &[
-                EditingSection::Mix,
-                EditingSection::WhiteBalance,
-                EditingSection::Tone,
-                EditingSection::Saturation,
-                EditingSection::ColorEditor,
-                EditingSection::Noise,
-                EditingSection::Sharpening,
-                EditingSection::Corrections,
-            ][..]
-        } else {
-            &[
-                EditingSection::WhiteBalance,
-                EditingSection::Tone,
-                EditingSection::Saturation,
-                EditingSection::ColorEditor,
-                EditingSection::Noise,
-                EditingSection::Sharpening,
-                EditingSection::Corrections,
-            ][..]
-        };
+        let available = &[
+            EditingSection::WhiteBalance,
+            EditingSection::Tone,
+            EditingSection::Saturation,
+            EditingSection::ColorEditor,
+            EditingSection::Noise,
+            EditingSection::Sharpening,
+            EditingSection::Corrections,
+        ][..];
         changed |=
             super::sections::show(ui, order, available, menus, |ui, section| match section {
                 EditingSection::WhiteBalance => common::white_balance(
@@ -55,16 +41,12 @@ pub(super) fn show(
                     metadata,
                     family.white_balance_active(settings),
                 ),
-                EditingSection::Mix => {
-                    let mut mix = settings.monochrome.mix;
-                    crate::mixer::show_with_help(ui, &mut mix, defaults.monochrome.mix, "RGB Mix")
-                }
                 EditingSection::Tone => common::tone(ui, settings, family),
                 EditingSection::Saturation => super::saturation::show(ui, settings),
                 EditingSection::ColorEditor => {
                     super::color_editor::show(ui, settings, &mut *range_preview)
                 }
-                EditingSection::Noise => noise_and_detail(ui, settings, &defaults, family),
+                EditingSection::Noise => noise_and_detail(ui, settings, &defaults),
                 EditingSection::Sharpening => common::sharpening(ui, settings),
                 EditingSection::Corrections => corrections(ui, settings, &defaults),
                 _ => false,
@@ -77,18 +59,12 @@ pub(super) fn show(
     }
 }
 
-fn noise_and_detail(
-    ui: &mut egui::Ui,
-    settings: &Settings,
-    defaults: &Settings,
-    family: &dyn foveonic::render::Family,
-) -> bool {
+fn noise_and_detail(ui: &mut egui::Ui, settings: &Recipe, defaults: &Recipe) -> bool {
     common::section_header(ui, EditingSection::Noise, "Noise and Detail", None);
     let mono = settings.is_monochrome();
-    let noise_defaults = defaults
-        .reconstruction
-        .unwrap_or_else(|| family.default_noise_controls());
-    let mut noise = settings.reconstruction.unwrap_or(noise_defaults);
+    let Some(noise) = settings.reconstruction else {
+        return false;
+    };
     // The switches turn off cleanup and Smooth/Crisp in either rendering.
     let mut changed = switch(
         ui,
@@ -96,66 +72,39 @@ fn noise_and_detail(
         "Noise",
         noise.noise_enabled,
     );
-    ui.add_enabled_ui(noise.noise_enabled, |ui| {
-        if !mono {
-            changed |= crate::multi_edit_controls::field(ui, "/reconstruction/chroma", |ui| {
-                common::adjustment(
-                    ui,
-                    "Chroma noise",
-                    &mut noise.chroma,
-                    0..=4,
-                    noise_defaults.chroma,
-                )
-            });
-            changed |= crate::multi_edit_controls::field(ui, "/reconstruction/luminance", |ui| {
-                common::adjustment(
-                    ui,
-                    "Luma noise",
-                    &mut noise.luminance,
-                    0..=4,
-                    noise_defaults.luminance,
-                )
-            });
-        } else {
-            let mut mono_noise = settings.monochrome.noise;
-            changed |= crate::multi_edit_controls::field(ui, "/monochrome/noise", |ui| {
-                common::adjustment(
-                    ui,
-                    "Mono noise",
-                    &mut mono_noise,
-                    0..=4,
-                    defaults.monochrome.noise,
-                )
-            });
-        }
-    });
+    changed |= common::noise_amounts(ui, settings, common::LabelColumn::new(ui), false);
     changed |= switch(
         ui,
         "/reconstruction/detail_enabled",
         "Detail",
         noise.detail_enabled,
     );
-    let (mut detail, detail_default) = if mono {
-        let default = defaults.monochrome_smoothness.unwrap_or(0.5);
-        (settings.monochrome_smoothness.unwrap_or(default), default)
+    let (mut smooth_crisp, smooth_crisp_default) = if mono {
+        let default = defaults.monochrome_smooth_crisp.unwrap_or(0.5);
+        (settings.monochrome_smooth_crisp.unwrap_or(default), default)
     } else {
-        (noise.detail, noise_defaults.detail)
+        (
+            noise.color_smooth_crisp,
+            defaults
+                .reconstruction
+                .map_or(noise.color_smooth_crisp, |d| d.color_smooth_crisp),
+        )
     };
     ui.add_enabled_ui(noise.detail_enabled, |ui| {
         changed |= crate::multi_edit_controls::field(
             ui,
             if mono {
-                "/monochrome_smoothness"
+                controls::MONOCHROME_SMOOTH_CRISP
             } else {
-                "/reconstruction/detail"
+                controls::COLOR_SMOOTH_CRISP
             },
             |ui| {
                 common::stepped_adjustment(
                     ui,
                     "Smooth / Crisp",
-                    &mut detail,
+                    &mut smooth_crisp,
                     0. ..=1.,
-                    detail_default,
+                    smooth_crisp_default,
                     1. / 6.,
                 )
             },
@@ -171,7 +120,7 @@ fn switch(ui: &mut egui::Ui, pointer: &str, label: &str, enabled: bool) -> bool 
     })
 }
 
-fn corrections(ui: &mut egui::Ui, settings: &Settings, defaults: &Settings) -> bool {
+fn corrections(ui: &mut egui::Ui, settings: &Recipe, defaults: &Recipe) -> bool {
     let mut changed = common::section_switch(
         ui,
         EditingSection::Corrections,

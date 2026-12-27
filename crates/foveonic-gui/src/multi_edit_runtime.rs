@@ -4,7 +4,7 @@ use crate::{browser::Summary, editor::Scope, multi_edit_controls, sidecars};
 use foveonic::{
     render::{
         controls::{self, Entries, Skipped, Why},
-        Settings,
+        Recipe,
     },
     source::{Metadata, MetadataSummary, SourceOrigin},
 };
@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-const SHARPEN_AMOUNT: &str = Settings::SHARPEN_AMOUNT.id;
+const SHARPEN_AMOUNT: &str = Recipe::SHARPEN_AMOUNT.id;
 
 /// Answers a photo's summary, which the browser reads.
 pub type SummaryOf<'a> = &'a dyn Fn(&Path) -> Option<&'a MetadataSummary>;
@@ -86,7 +86,7 @@ pub fn kept_message(kept: &[Kept]) -> Option<String> {
 /// Standard in place of the mode its file recorded, when they do.
 fn standard_color_mode_message(
     path: &Path,
-    settings: &Settings,
+    settings: &Recipe,
     record: &MetadataSummary,
 ) -> Option<String> {
     let as_shot = settings.color_mode == foveonic::render::AS_SHOT
@@ -105,15 +105,15 @@ fn standard_color_mode_message(
 
 #[derive(Default)]
 struct Photo {
-    settings: Option<Settings>,
+    settings: Option<Recipe>,
     metadata: Option<Arc<Metadata>>,
     origin: Option<SourceOrigin>,
-    defaults: Option<Settings>,
-    shadow: Option<(Settings, [f32; 3])>,
+    defaults: Option<Recipe>,
+    shadow: Option<(Recipe, [f32; 3])>,
 }
 
 impl Photo {
-    fn set_settings(&mut self, settings: Settings) {
+    fn set_settings(&mut self, settings: Recipe) {
         self.settings = Some(settings);
         self.prepare_defaults();
     }
@@ -132,7 +132,7 @@ impl Photo {
         self.metadata.as_ref().map(|m| &m.record).or(summary)
     }
 
-    fn numeric_settings(&self, record: Option<&MetadataSummary>) -> Settings {
+    fn numeric_settings(&self, record: Option<&MetadataSummary>) -> Recipe {
         let mut values = foveonic::render::numeric_settings(
             self.settings.as_ref().unwrap(),
             record,
@@ -307,12 +307,12 @@ impl Runtime {
         self.ready() && self.targets().all(|photo| photo.defaults.is_some())
     }
     #[cfg(test)]
-    fn numeric_snapshots(&self) -> Vec<Settings> {
+    fn numeric_snapshots(&self) -> Vec<Recipe> {
         self.targets()
             .map(|photo| photo.numeric_settings(photo.metadata.as_ref().map(|m| &m.record)))
             .collect()
     }
-    pub fn settings(&self, path: &Path) -> Option<&Settings> {
+    pub fn settings(&self, path: &Path) -> Option<&Recipe> {
         self.photos.get(path)?.settings.as_ref()
     }
     /// Start collecting the editing panel's edits, with what its controls need
@@ -410,7 +410,20 @@ impl Runtime {
                     let Some(record) = photo.record(summary_of(path)) else {
                         continue;
                     };
-                    let entries = assignments(photo, values[index].take(), &fields, index, record);
+                    let entries = match multi_edit_controls::assignments(
+                        values[index].take(),
+                        &fields,
+                        index,
+                        before,
+                        record,
+                        sidecars.defaults(),
+                    ) {
+                        Ok(entries) => entries,
+                        Err(skipped) => {
+                            edited.kept.push((path.clone(), skipped));
+                            continue;
+                        }
+                    };
                     controls::apply(&entries, before, record)
                 }
                 Change::Frame(value) => value.applied_to(before),
@@ -429,7 +442,7 @@ impl Runtime {
                 .extend(skipped.into_iter().map(|skip| (path.clone(), skip)));
             if &settings != before {
                 sidecars.apply(path.clone(), settings.clone());
-                if !crate::rendering::matching::same_render_settings(before, &settings) {
+                if !crate::rendering::matching::same_recipe(before, &settings) {
                     edited.changed_previews.push(path.clone());
                 }
                 photo.set_settings(settings);
@@ -492,13 +505,13 @@ impl Runtime {
         if frame.artifact.settings.parameters.dehaze_estimate {
             self.receive_estimate(
                 path,
-                &frame.request.settings,
+                &frame.request.settings.recipe,
                 frame.artifact.dehaze_estimate,
             );
         }
     }
 
-    fn receive_estimate(&mut self, path: &Path, basis: &Settings, color: Option<[f32; 3]>) {
+    fn receive_estimate(&mut self, path: &Path, basis: &Recipe, color: Option<[f32; 3]>) {
         let Some(photo) = self.photos.get_mut(path) else {
             return;
         };
@@ -532,11 +545,12 @@ impl Runtime {
 pub fn apply_within(
     entries: &Entries,
     within: Option<Scope>,
-    settings: &Settings,
+    settings: &Recipe,
     record: &MetadataSummary,
-) -> (Settings, Vec<Skipped>) {
+) -> (Recipe, Vec<Skipped>) {
     match within {
         None => controls::apply(entries, settings, record),
+        Some(scope) if !scope.applies_to(settings) => (settings.clone(), Vec::new()),
         Some(scope) => {
             let mut held = entries.clone();
             held.retain(|id, _| scope.holds(id, record.family));
@@ -558,74 +572,9 @@ fn loaded_paths(editing: &[PathBuf], viewport: &[PathBuf]) -> Vec<PathBuf> {
     loaded
 }
 
-/// Apply edits to the same effective values the panel displays. Only the
-/// touched controls are written back into the authored recipe.
-fn assignments(
-    photo: &Photo,
-    values: serde_json::Value,
-    edits: &[multi_edit_controls::Edit],
-    index: usize,
-    record: &MetadataSummary,
-) -> Entries {
-    let mut target_edits = edits.to_vec();
-    apply_reset_defaults(&mut target_edits, photo.defaults.as_ref());
-    for edit in &mut target_edits {
-        if let multi_edit_controls::Edit::Number {
-            pointer,
-            change,
-            range,
-            ..
-        } = edit
-        {
-            let start = match change {
-                multi_edit_controls::NumberChange::Drag { start, .. } => Some(start[index]),
-                _ => None,
-            };
-            if let Some(bounds) = control_range(
-                pointer,
-                photo.settings.as_ref().unwrap(),
-                record,
-                start.or_else(|| values.pointer(pointer).and_then(serde_json::Value::as_f64)),
-            ) {
-                *range = bounds;
-            }
-        }
-    }
-    multi_edit_controls::assignments(values, &target_edits, index, record.family)
-}
-
-fn apply_reset_defaults(edits: &mut [multi_edit_controls::Edit], defaults: Option<&Settings>) {
-    let Some(defaults) = defaults else { return };
-    let defaults =
-        std::cell::LazyCell::new(|| serde_json::to_value(defaults).expect("defaults serialize"));
-    for edit in edits {
-        let multi_edit_controls::Edit::Number {
-            pointer,
-            change: multi_edit_controls::NumberChange::Reset(value),
-            ..
-        } = edit
-        else {
-            continue;
-        };
-        if pointer.starts_with("/reconstruction/")
-            || matches!(
-                pointer.as_str(),
-                "/monochrome_smoothness" | "/highlight_amount"
-            )
-        {
-            if let Some(default) = defaults
-                .pointer(pointer)
-                .and_then(serde_json::Value::as_f64)
-            {
-                *value = default;
-            }
-        }
-    }
-}
-
 pub(crate) fn control_range(
     pointer: &str,
-    settings: &Settings,
+    settings: &Recipe,
     record: &MetadataSummary,
     start: Option<f64>,
 ) -> Option<[f64; 2]> {
@@ -647,7 +596,14 @@ pub(crate) fn control_range(
             bounds[1] = bounds[1].max(amount as f32);
         }
         Some(bounds.map(f64::from))
-    } else if pointer == "/merrill_speckles/threshold" {
+    } else {
+        dependent_range(pointer, settings)
+    }
+}
+
+/// Only constraints imposed by other settings limit an authored recipe value.
+pub(crate) fn dependent_range(pointer: &str, settings: &Recipe) -> Option<[f64; 2]> {
+    if pointer == "/merrill_speckles/threshold" {
         let bounds = settings.merrill_speckles.threshold_range();
         Some([f64::from(*bounds.start()), f64::from(*bounds.end())])
     } else {
@@ -711,7 +667,7 @@ impl crate::App {
 impl Runtime {
     /// Editing photos with prepared defaults, independent of image delivery.
     pub(crate) fn rendered(
-        photos: impl IntoIterator<Item = (PathBuf, Settings, Settings, Option<Arc<Metadata>>)>,
+        photos: impl IntoIterator<Item = (PathBuf, Recipe, Recipe, Option<Arc<Metadata>>)>,
     ) -> Self {
         let mut runtime = Self::default();
         for (path, settings, numeric, metadata) in photos {
@@ -729,7 +685,7 @@ impl Runtime {
         }
         runtime
     }
-    /// Settings are available while metadata is pending.
+    /// The recipe is available while metadata is pending.
     pub(crate) fn unrendered(&mut self, path: &Path) {
         self.photos.get_mut(path).unwrap().defaults = None;
     }
@@ -746,18 +702,18 @@ mod tests {
     use foveonic::source::ProcessingFamily;
     use multi_edit_controls::{Edit, Mapping, NumberChange};
     /// A Merrill photo's recipe as copied: its entries.
-    fn copied(settings: &Settings) -> Entries {
+    fn copied(settings: &Recipe) -> Entries {
         controls::entries(settings, ProcessingFamily::Merrill)
     }
     /// A paste of a Merrill photo's recipe.
-    fn paste(settings: &Settings) -> Change {
+    fn paste(settings: &Recipe) -> Change {
         Change::Apply {
             entries: copied(settings),
             within: None,
         }
     }
     /// A preset made from one section of a Merrill photo's recipe.
-    fn preset(section: Section, settings: &Settings) -> Change {
+    fn preset(section: Section, settings: &Recipe) -> Change {
         Change::Apply {
             entries: copied(settings),
             within: Some(Scope::Tool(section)),
@@ -848,12 +804,11 @@ mod tests {
         )
         .unwrap()
     }
-    /// Quattro recipes leave noise to the file until an edit, unlike Merrill.
+    /// Two saved recipes without a noise group open against different captures.
     fn quattro_runtime() -> Runtime {
         let mut runtime = runtime();
         for (index, path) in runtime.editing_paths.iter().enumerate() {
             let photo = runtime.photos.get_mut(path).unwrap();
-            photo.settings.as_mut().unwrap().reconstruction = None;
             let metadata = crate::metadata::test_metadata(
                 [
                     ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
@@ -864,10 +819,11 @@ mod tests {
                 ]
                 .into(),
             );
-            let noise = foveonic::render::family(ProcessingFamily::Quattro)
-                .recorded_noise_controls(&metadata.record)
+            let (opened, skipped) = foveonic::render::RecipeDefaults::default()
+                .open(Some(&Recipe::default()), &metadata.record)
                 .unwrap();
-            photo.defaults.as_mut().unwrap().reconstruction = Some(noise);
+            assert!(skipped.is_empty());
+            photo.settings = Some(opened);
             photo.metadata = Some(Arc::new(metadata));
         }
         runtime
@@ -881,7 +837,7 @@ mod tests {
         };
         for (index, path) in paths.into_iter().enumerate() {
             let mut settings =
-                Settings::new(if index == 0 { "Sunlight" } else { "Shade" }, "Standard");
+                Recipe::new(if index == 0 { "Sunlight" } else { "Shade" }, "Standard");
             // A Merrill recipe carries noise controls; normalizing fills missing ones.
             settings.reconstruction = Some(Default::default());
             settings.exposure = if index == 0 { 3.8 } else { 1.2 };
@@ -914,7 +870,7 @@ mod tests {
         let mut sidecars = session();
         let a = PathBuf::from("a.x3f");
         runtime.photos.insert(a.clone(), Box::default());
-        let saved = Settings {
+        let saved = Recipe {
             exposure: 0.5,
             ..Default::default()
         };
@@ -949,7 +905,7 @@ mod tests {
                 .as_mut()
                 .unwrap();
             settings.crop.bounds = [0.125, 0.25, 0.75, if index == 0 { 0.5 } else { 0.875 }];
-            settings.parameters.output_size = Some([1200, 800]);
+
             originals.push(settings.clone());
         }
         for _ in 0..4 {
@@ -966,6 +922,28 @@ mod tests {
             assert_eq!(runtime.settings(path), Some(original));
             assert_eq!(sidecars.requested_settings(path), Some(original));
         }
+    }
+
+    #[test]
+    fn mix_preset_edits_only_monochrome_participants() {
+        let mut runtime = runtime();
+        let mut sidecars = session();
+        let paths = runtime.editing_paths.clone();
+        let record = merrill();
+        let color = runtime.settings(&paths[0]).unwrap().clone();
+        let mut mono = color.clone();
+        mono.rendering = foveonic::render::Rendering::Monochrome;
+        runtime
+            .photos
+            .get_mut(&paths[1])
+            .unwrap()
+            .set_settings(mono.clone());
+        mono.monochrome.mix = [0.1, 0.2, 0.7];
+        let change = preset(Section::Mix, &mono);
+        runtime.edit(&paths, &change, &|_| Some(&record), &mut sidecars);
+        assert_eq!(runtime.settings(&paths[1]), Some(&mono));
+        assert_eq!(runtime.settings(&paths[0]), Some(&color));
+        assert!(sidecars.requested_settings(&paths[0]).is_none());
     }
 
     #[test]
@@ -986,7 +964,7 @@ mod tests {
         assert_eq!(runtime.settings(&paths[0]).unwrap().rotation.turns, 1);
         assert_eq!(runtime.settings(&paths[1]).unwrap().rotation.turns, 0);
 
-        let source = Settings {
+        let source = Recipe {
             exposure: 0.5,
             ..Default::default()
         };
@@ -1005,7 +983,7 @@ mod tests {
             "a scope keeps the photo's framing"
         );
 
-        let pasted = Settings {
+        let pasted = Recipe {
             saturation: 0.25,
             reconstruction: Some(Default::default()),
             ..Default::default()
@@ -1032,7 +1010,7 @@ mod tests {
         let paths = runtime.editing_paths.clone();
         let merrill = merrill();
         let merrill: SummaryOf = &|_| Some(&merrill);
-        let mut pasted = Settings::new("AutoLSP", "Cinema");
+        let mut pasted = Recipe::new("AutoLSP", "Cinema");
         pasted.exposure = 0.5;
         pasted.reconstruction = Some(Default::default());
         let edited = runtime.edit(&paths, &paste(&pasted), merrill, &mut sidecars);
@@ -1049,7 +1027,7 @@ mod tests {
              Kept the current color mode on 2 photos: Cinema is not available on their cameras."
         );
 
-        let preset = preset(Section::WhiteBalance, &Settings::new("AutoLSP", "Standard"));
+        let preset = preset(Section::WhiteBalance, &Recipe::new("AutoLSP", "Standard"));
         let edited = runtime.edit(&paths[..1], &preset, merrill, &mut sidecars);
         assert_eq!(
             runtime.settings(&paths[0]).unwrap().white_balance,
@@ -1074,7 +1052,7 @@ mod tests {
             &path,
         )
         .unwrap();
-        let mut saved = Settings::new("Shade", "Vivid");
+        let mut saved = Recipe::new("Shade", "Vivid");
         saved.reconstruction = Some(Default::default());
         foveonic::sidecar::save(&path, &saved).unwrap();
         let mut sidecars = sidecars::Session::new(
@@ -1084,7 +1062,7 @@ mod tests {
         );
         let mut runtime = Runtime::default();
         let mut paste = |sidecars: &mut sidecars::Session, white_balance, color_mode, exposure| {
-            let mut pasted = Settings::new(white_balance, color_mode);
+            let mut pasted = Recipe::new(white_balance, color_mode);
             pasted.exposure = exposure;
             let edited = runtime.apply(
                 std::slice::from_ref(&path),
@@ -1138,7 +1116,7 @@ mod tests {
         let settings = sidecars.requested_settings(&path).unwrap().clone();
         drop(sidecars);
         assert_eq!(
-            foveonic::sidecar::load(&path).unwrap().settings(),
+            foveonic::sidecar::load(&path).unwrap().recipe(),
             Some(settings)
         );
     }
@@ -1164,18 +1142,18 @@ mod tests {
             .record
         };
         let path = Path::new("a.x3f");
-        let as_shot = Settings::new("Sunlight", foveonic::render::AS_SHOT);
+        let as_shot = Recipe::new("Sunlight", foveonic::render::AS_SHOT);
         assert_eq!(
             standard_color_mode_message(path, &as_shot, &record("Vivid")).unwrap(),
             "a.x3f: As Shot color mode uses Standard in place of the recorded Vivid, which the camera does not offer"
         );
         assert!(standard_color_mode_message(path, &as_shot, &record("Standard")).is_none());
-        let monochrome = Settings {
+        let monochrome = Recipe {
             rendering: foveonic::render::Rendering::Monochrome,
             ..as_shot.clone()
         };
         assert!(standard_color_mode_message(path, &monochrome, &record("Vivid")).is_none());
-        let named = Settings::new("Sunlight", "Standard");
+        let named = Recipe::new("Sunlight", "Standard");
         assert!(standard_color_mode_message(path, &named, &record("Vivid")).is_none());
     }
 
@@ -1197,7 +1175,7 @@ mod tests {
         let loaded = runtime.editing_paths[0].clone();
         let merrill = merrill();
         let summary_of: SummaryOf = &|path| (path == loaded).then_some(&merrill);
-        let pasted = Settings::new("AutoLSP", "Standard");
+        let pasted = Recipe::new("AutoLSP", "Standard");
         let paste = runtime.apply(
             &[loaded.clone(), unloaded.clone()],
             &copied(&pasted),
@@ -1211,7 +1189,7 @@ mod tests {
 
         let preset = preset(
             Section::WhiteBalance,
-            &Settings::new("Incandescent", "Standard"),
+            &Recipe::new("Incandescent", "Standard"),
         );
         let edit = runtime.edit(
             std::slice::from_ref(&loaded),
@@ -1236,7 +1214,7 @@ mod tests {
     /// a summary has no family to take them for, so it keeps its settings.
     #[test]
     fn pasted_entries_follow_the_family_the_lookup_gives() {
-        let merrill_only = Settings {
+        let merrill_only = Recipe {
             merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
             ..Default::default()
         };
@@ -1267,7 +1245,7 @@ mod tests {
         let a = PathBuf::from("a.x3f");
         // Opening a folder reloads settings, which wait for each summary.
         runtime.forget_settings(&mut sidecars);
-        let merrill_only = Settings {
+        let merrill_only = Recipe {
             merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
             ..Default::default()
         };
@@ -1329,7 +1307,7 @@ mod tests {
             settings.highlight_threshold_ev = Some(0.5);
             settings.clone()
         };
-        let mut quattro = Settings::new("Sunlight", "Standard");
+        let mut quattro = Recipe::new("Sunlight", "Standard");
         quattro.exposure = 0.5;
         foveonic::render::family(ProcessingFamily::Quattro).normalize(&mut quattro);
         let merrill = merrill();
@@ -1354,10 +1332,10 @@ mod tests {
         let loaded = PathBuf::from("a.x3f");
         let unloaded = PathBuf::from("c.x3f");
         runtime.photos.insert(unloaded.clone(), Box::default());
-        let pasted = Settings {
+        let pasted = Recipe {
             saturation: 0.25,
             reconstruction: Some(Default::default()),
-            ..Settings::new("Sunlight", "Standard")
+            ..Recipe::new("Sunlight", "Standard")
         };
         let merrill = merrill();
         assert!(runtime
@@ -1375,7 +1353,7 @@ mod tests {
         sidecars.resolve_settings(std::slice::from_ref(&unloaded));
         let read = summary("SIGMA DP2 Merrill");
         runtime.resolve(|_| Summary::Read(&read), &mut sidecars);
-        assert_eq!(runtime.settings(&unloaded), Some(&Settings::default()));
+        assert_eq!(runtime.settings(&unloaded), Some(&Recipe::default()));
     }
 
     #[test]
@@ -1733,9 +1711,9 @@ mod tests {
             )));
             photo.settings.as_mut().unwrap().dehaze.shadow = None;
             // The reply that brought the estimate rendered the view at Speed.
-            let mut basis = photo.settings.clone().unwrap();
+            let mut basis = photo.settings.clone().unwrap().into_request();
             basis.parameters.processing_quality = foveonic::render::ProcessingQuality::Speed;
-            runtime.receive_estimate(Path::new(path), &basis, Some(color));
+            runtime.receive_estimate(Path::new(path), &basis.recipe, Some(color));
         }
         let freeze = Edit::Optional {
             pointer: "/dehaze/shadow".into(),
@@ -1815,7 +1793,7 @@ mod tests {
             &mut session()
         ));
         for photo in runtime.photos.values_mut() {
-            photo.defaults = Some(Settings {
+            photo.defaults = Some(Recipe {
                 sharpen_amount: Some(1.3),
                 ..Default::default()
             });
@@ -1837,7 +1815,7 @@ mod tests {
         let mut runtime = runtime();
         for photo in runtime.photos.values_mut() {
             photo.settings.as_mut().unwrap().sharpen_amount = None;
-            photo.defaults = Some(Settings {
+            photo.defaults = Some(Recipe {
                 sharpen_amount: Some(0.25),
                 ..Default::default()
             });
@@ -1892,26 +1870,23 @@ mod tests {
 
     #[test]
     fn captured_reset_values_remain_individual() {
-        let mut runtime = runtime();
-        for (path, chroma) in [("a.x3f", 1), ("b.x3f", 3)] {
-            let photo = runtime.photos.get_mut(Path::new(path)).unwrap();
+        let mut runtime = quattro_runtime();
+        for photo in runtime.photos.values_mut() {
             photo.settings.as_mut().unwrap().reconstruction = Some(foveonic::noise::Controls {
                 chroma: 4,
                 ..Default::default()
             });
-            photo.defaults = Some(Settings {
-                reconstruction: Some(foveonic::noise::Controls {
-                    chroma,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
         }
-        let mut edit = number("/reconstruction/chroma", 0., [0., 4.]);
-        if let Edit::Number { change, .. } = &mut edit {
-            *change = NumberChange::Reset(2.);
-        }
-        assert!(apply(&mut runtime, &[edit], &mut session()));
+        let edit = Edit::Reset {
+            pointer: "/reconstruction/chroma".into(),
+            camera: false,
+        };
+        assert!(apply_as(
+            &mut runtime,
+            ProcessingFamily::Quattro,
+            &[edit],
+            &mut session()
+        ));
         assert_eq!(
             runtime
                 .settings(Path::new("a.x3f"))

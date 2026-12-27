@@ -2,7 +2,7 @@
 use super::common::LabelColumn;
 use crate::preferences::EditingSection;
 use eframe::egui;
-use foveonic::render::{ColorEditorControls, Settings};
+use foveonic::render::{ColorEditorControls, Recipe};
 
 const COLORS: [[u8; 3]; 8] = [
     [176, 72, 87],
@@ -19,7 +19,7 @@ const COLORS: [[u8; 3]; 8] = [
 /// only the Advanced list shows.
 pub(super) fn show(
     ui: &mut egui::Ui,
-    settings: &Settings,
+    settings: &Recipe,
     range_preview: &mut Option<usize>,
 ) -> bool {
     let mut state = crate::editor::advanced_color::state(ui.ctx());

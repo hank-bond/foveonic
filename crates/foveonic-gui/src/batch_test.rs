@@ -40,20 +40,19 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     let sidecar = foveonic::sidecar::path(&original);
     fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
     fs::write(&sidecar, b"invalid previous sidecar").unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.exposure = 0.75;
     let mut photo = Photo {
         rating: foveonic::review::Rating::try_from(4).unwrap(),
         identity: Identity::read(&path).unwrap(),
         path: path.clone(),
-        settings: settings.clone(),
+        recipe: settings.clone(),
     };
     let mut output = Output {
+        parameters: Default::default(),
         formats: vec![],
         options: foveonic::export::OutputOptions {
-            tiff_color_space: None,
             encoding: Default::default(),
-            sections: Default::default(),
             conflict: ConflictPolicy::Overwrite,
         },
     };
@@ -73,7 +72,7 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     let recorded = report.operation.settings.as_ref().unwrap();
     assert_eq!(
         recorded["frozen_recipe"],
-        support::settings_snapshot(&settings)
+        support::settings_snapshot(&settings.clone().into_request())
     );
     assert_eq!(recorded["history_committed"], false);
     assert_eq!(
@@ -90,21 +89,21 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         Some(photo.rating)
     );
     assert_eq!(
-        foveonic::sidecar::load(&original).unwrap().settings(),
+        foveonic::sidecar::load(&original).unwrap().recipe(),
         Some(settings.clone())
     );
-    photo.settings.exposure = 1.25;
+    photo.recipe.exposure = 1.25;
     output.options.conflict = ConflictPolicy::Rename;
     let renamed = copy_only_import(&photo, destination.path(), &output, |_| Ok(())).unwrap();
     assert_eq!(renamed, PathBuf::from("blue-parking-sign-1.x3f"));
     assert_eq!(
         foveonic::sidecar::load(&destination.path().join(renamed))
             .unwrap()
-            .settings(),
-        Some(photo.settings)
+            .recipe(),
+        Some(photo.recipe)
     );
     assert_eq!(
-        foveonic::sidecar::load(&original).unwrap().settings(),
+        foveonic::sidecar::load(&original).unwrap().recipe(),
         Some(settings)
     );
     assert_eq!(
@@ -196,7 +195,7 @@ fn scanning_restores_destination_decisions_without_decoding_originals() {
     let path = source.path().join("image.x3f");
     // Intentionally not an X3F. A saved recipe plus filesystem metadata is enough.
     fs::write(&path, b"camera bytes").unwrap();
-    let settings = Settings::new("Shade", "Vivid");
+    let settings = Recipe::new("Shade", "Vivid");
     foveonic::sidecar::save(&path, &settings).unwrap();
     let identity = Identity::read(&path).unwrap();
     let mut history = History::default();
@@ -291,8 +290,8 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let cache = render.cache.clone();
     let worker = Worker::new(render.exports(), cache.clone(), egui::Context::default());
     let active = cache.priority().demand(Priority::Viewport);
-    let mut requested = Settings::new("Sunlight", "Standard");
-    requested.exposure = 0.35;
+    let mut requested = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+    requested.recipe.exposure = 0.35;
     requested.parameters.output_size = Some([600, 400]);
     let encoding = foveonic::output::EncodingOptions {
         tiff_compression: foveonic::output::TiffCompression::Zip,
@@ -301,9 +300,9 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         jxl_effort: 1,
         ..Default::default()
     };
-    let frozen = requested.clone();
+    let frozen = requested.recipe.clone();
     let output_space = Some(foveonic::render::TiffColorSpace::AdobeRgb);
-    let mut output_settings = frozen.clone();
+    let mut output_settings = requested.clone();
     output_settings.parameters.tiff_color_space = output_space;
     let identity = Identity::read(&path).unwrap();
     let failed = directory.path().join("missing.x3f");
@@ -312,7 +311,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         rating: Default::default(),
         path: failed.clone(),
         identity: Identity::read(&failed).unwrap(),
-        settings: frozen.clone(),
+        recipe: frozen.clone(),
     };
     fs::remove_file(failed).unwrap();
     assert!(worker.submit(Batch {
@@ -323,7 +322,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
                 rating: Default::default(),
                 path: path.clone(),
                 identity: identity.clone(),
-                settings: requested.clone()
+                recipe: requested.recipe.clone()
             },
             missing
         ],
@@ -331,16 +330,15 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             decisions: Vec::new()
         },
         output: Output {
+            parameters: output_settings.parameters.clone(),
             formats: Format::ALL.to_vec(),
             options: foveonic::export::OutputOptions {
-                tiff_color_space: output_space,
                 encoding,
-                sections: Default::default(),
                 conflict: ConflictPolicy::Rename,
             },
         },
     }));
-    requested.exposure = 1.35;
+    requested.recipe.exposure = 1.35;
     // Complete actual foreground work while the submitted batch waits behind it.
     let source = Arc::new(foveonic::source::Source::open(&path).unwrap());
     let baseline = engine
@@ -365,12 +363,24 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         format: Format::Dng,
         options: foveonic::export::OutputOptions {
             encoding,
-            tiff_color_space: output_space,
             conflict: ConflictPolicy::Rename,
-            sections: Default::default(),
         },
     };
-    let plan = export::Export::plan(&frozen, &source.metadata, &path, &dng).unwrap();
+    // The frozen recipe predates explicit Quattro noise. DNG history records
+    // the capture values the other formats use implicitly for the same pixels.
+    let camera = foveonic::render::camera_settings(&source.metadata.record, None).unwrap();
+    let expected_recipe = Recipe {
+        reconstruction: camera.reconstruction,
+        ..frozen.clone()
+    };
+    let plan = export::Export::plan(
+        &expected_recipe,
+        &output_settings.parameters,
+        &source.metadata,
+        &path,
+        &dng,
+    )
+    .unwrap();
     export::Exporter::new(engine.executor(Priority::Viewport)).run(
         &[plan],
         Default::default(),
@@ -400,24 +410,30 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     assert_eq!(progress.errors.len(), 1, "{:?}", progress.errors);
     for format in Format::ALL {
         let extension = format.extension();
-        assert_eq!(
-            fs::read(directory.path().join(format!("expected.{extension}"))).unwrap(),
-            fs::read(
-                destination
-                    .join(path.file_name().unwrap())
-                    .with_extension(extension)
-            )
-            .unwrap()
+        let expected = fs::read(directory.path().join(format!("expected.{extension}"))).unwrap();
+        let actual = fs::read(
+            destination
+                .join(path.file_name().unwrap())
+                .with_extension(extension),
+        )
+        .unwrap();
+        assert!(
+            expected == actual,
+            "{extension} differs at byte {} ({} expected, {} actual bytes)",
+            expected
+                .iter()
+                .zip(&actual)
+                .take_while(|(a, b)| a == b)
+                .count(),
+            expected.len(),
+            actual.len()
         );
     }
     let original = destination.join("x3f").join(path.file_name().unwrap());
     assert_eq!(
-        foveonic::sidecar::load(&original).unwrap().settings(),
+        foveonic::sidecar::load(&original).unwrap().recipe(),
         // The saved recipe carries the edits, not this export's output size.
-        Some(Settings {
-            parameters: Default::default(),
-            ..frozen.clone()
-        })
+        Some(frozen.clone())
     );
     assert_eq!(Identity::read(&original).unwrap(), identity);
     fs::create_dir(&copied).unwrap();
@@ -426,15 +442,14 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             rating: Default::default(),
             path: path.clone(),
             identity: identity.clone(),
-            settings: frozen.clone(),
+            recipe: frozen.clone(),
         },
         &copied,
         &Output {
+            parameters: Default::default(),
             formats: vec![],
             options: foveonic::export::OutputOptions {
-                tiff_color_space: None,
                 encoding: Default::default(),
-                sections: Default::default(),
                 conflict: ConflictPolicy::Rename,
             },
         },
@@ -459,15 +474,14 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             rating: Default::default(),
             path: path.clone(),
             identity,
-            settings: frozen,
+            recipe: frozen,
         },
         &copied,
         &Output {
+            parameters: Default::default(),
             formats: vec![],
             options: foveonic::export::OutputOptions {
-                tiff_color_space: None,
                 encoding: Default::default(),
-                sections: Default::default(),
                 conflict: ConflictPolicy::Rename,
             },
         },
@@ -582,7 +596,7 @@ fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
         render.cache.clone(),
         egui::Context::default(),
     );
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([600, 400]);
     assert!(worker.submit(Batch {
         calibration: None,
@@ -591,15 +605,14 @@ fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
             rating: Default::default(),
             identity: Identity::read(&path).unwrap(),
             path,
-            settings,
+            recipe: settings.recipe,
         }],
         operation: Operation::Browse,
         output: Output {
+            parameters: settings.parameters,
             formats: vec![Format::Tiff],
             options: foveonic::export::OutputOptions {
-                tiff_color_space: None,
                 encoding: Default::default(),
-                sections: Default::default(),
                 conflict: ConflictPolicy::Rename,
             },
         },
@@ -625,7 +638,7 @@ fn a_stopped_batch_plans_no_further_photos() {
             Photo {
                 identity: Identity::read(&path).unwrap(),
                 path,
-                settings: Settings::default(),
+                recipe: Default::default(),
                 rating: Default::default(),
             }
         })
@@ -636,6 +649,7 @@ fn a_stopped_batch_plans_no_further_photos() {
         photos,
         operation: Operation::Browse,
         output: Output {
+            parameters: Default::default(),
             formats: vec![Format::Jpeg],
             options: Default::default(),
         },
@@ -678,7 +692,7 @@ fn quitting_mid_batch_cancels_its_exports_and_ends() {
         rating: Default::default(),
         identity: Identity::read(&path).unwrap(),
         path,
-        settings: Settings::new("Sunlight", "Standard"),
+        recipe: foveonic::render::Recipe::new("Sunlight", "Standard"),
     };
     assert!(worker.submit(Batch {
         calibration: None,
@@ -686,6 +700,7 @@ fn quitting_mid_batch_cancels_its_exports_and_ends() {
         photos: vec![photo; PHOTOS],
         operation: Operation::Browse,
         output: Output {
+            parameters: Default::default(),
             formats: vec![Format::Jpeg],
             options: Default::default(),
         },

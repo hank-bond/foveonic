@@ -34,6 +34,12 @@ pub(super) fn show(
     mut draw: impl FnMut(&mut egui::Ui, EditingSection) -> bool,
 ) -> bool {
     let mut changed = false;
+    let mix = crate::mixer::participants(ui.ctx());
+    let mut available = available.to_vec();
+    if !mix.is_empty() {
+        available.push(EditingSection::Mix);
+    }
+    let available = available.as_slice();
     let mut placements = Vec::new();
     let spacing = ui.spacing().item_spacing.y;
     let gap = crate::widgets::section_spacing(ui);
@@ -42,6 +48,9 @@ pub(super) fn show(
         let divider = ui.add(egui::Separator::default().spacing(0.)).rect;
         let response = ui.push_id(section, |ui| {
             ui.spacing_mut().item_spacing.y = spacing;
+            if section == EditingSection::Mix {
+                return crate::mixer::show(ui, &mix);
+            }
             if section != EditingSection::Sharpening
                 && !crate::multi_edit_controls::all_defaults_ready(ui.ctx())
             {

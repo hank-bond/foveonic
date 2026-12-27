@@ -8,8 +8,8 @@ use crate::{
     inspection::Content,
     profile::{Mode, Profile},
     render::{
-        ColorFieldApproach, Engine, HighlightMode, NativePhoto, ProcessingQuality, Rendering,
-        Settings,
+        ColorFieldApproach, Engine, HighlightMode, NativePhoto, ProcessingQuality, RenderRequest,
+        Rendering,
     },
     source::Source,
 };
@@ -153,7 +153,14 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
 
 #[test]
 fn limits_are_shared_runtime_inputs_and_profile_is_a_photo_edit() {
-    let settings = Settings {
+    let settings = RenderRequest {
+        recipe: crate::render::Recipe {
+            photographic: super::super::photographic::Controls {
+                base_response: BaseResponse::Strong,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         parameters: crate::render::RenderParameters {
             adaptive_tone_tuning: Tuning {
                 natural: Limits {
@@ -166,16 +173,14 @@ fn limits_are_shared_runtime_inputs_and_profile_is_a_photo_edit() {
             },
             ..Default::default()
         },
-        photographic: super::super::photographic::Controls {
-            base_response: BaseResponse::Strong,
-            ..Default::default()
-        },
-        ..Default::default()
     };
-    let encoded = crate::sidecar::encode(&settings).unwrap();
+    let encoded = crate::sidecar::encode(&settings.recipe).unwrap();
     let decoded = crate::sidecar::decode(&encoded).unwrap();
     assert_eq!(decoded.photographic.base_response, BaseResponse::Strong);
-    assert_eq!(decoded.parameters.adaptive_tone_tuning, Tuning::default());
+    assert_eq!(
+        decoded.into_request().parameters.adaptive_tone_tuning,
+        Tuning::default()
+    );
     assert_eq!(
         settings.parameters.adaptive_tone_tuning.natural.shadows,
         0.9
@@ -200,12 +205,13 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = family
             .editing_defaults(&source.metadata.record, rendering)
-            .unwrap();
+            .unwrap()
+            .into_request();
         settings.parameters.processing_quality = ProcessingQuality::Speed;
-        settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata);
-        settings.highlight_mode = HighlightMode::ColorField;
-        settings.color_field.approach = ColorFieldApproach::LocalGradient;
+        settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+        settings.recipe.color_mode = family.default_color_mode(&source.metadata);
+        settings.recipe.highlight_mode = HighlightMode::ColorField;
+        settings.recipe.color_field.approach = ColorFieldApproach::LocalGradient;
         settings.parameters.output_size = Some([320, 480]);
         let original = engine
             .render_dng_base(&source, &settings, &mut Profile::default())
@@ -215,8 +221,8 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let camera = engine.readback_image(&camera).unwrap();
-        settings.photographic.base_response = BaseResponse::Strong;
-        settings.photographic.tone_method = crate::render::PhotographicMethod::Reference;
+        settings.recipe.photographic.base_response = BaseResponse::Strong;
+        settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Reference;
         let reference = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -225,9 +231,9 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
             .render_dng_base(&source, &settings, &mut Profile::default())
             .unwrap();
         assert_eq!(original, engine.readback_image(&reference_dng).unwrap());
-        settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
         for response in [BaseResponse::Natural, BaseResponse::Strong] {
-            settings.photographic.base_response = response;
+            settings.recipe.photographic.base_response = response;
             let mut images = engine
                 .render_artifacts(
                     &source,
@@ -272,21 +278,22 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
-        .unwrap();
-    settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata);
+        .unwrap()
+        .into_request();
+    settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
+    settings.recipe.color_mode = family.default_color_mode(&source.metadata);
     settings.parameters.processing_quality = ProcessingQuality::Speed;
     // Keep the positive reuse check below the checkpoint cache capacity. Full
     // admission pressure is a separate cache-policy case, not invalidation.
     settings.parameters.working_scale = crate::render::Scale::new(2).unwrap();
     settings.parameters.output_size = Some([320, 480]);
-    settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+    settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
     let engine = Engine::new().unwrap();
     let camera = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
     let camera = engine.readback_image(&camera).unwrap();
-    settings.photographic.base_response = BaseResponse::Natural;
+    settings.recipe.photographic.base_response = BaseResponse::Natural;
     let mut session = NativePhoto::new(source.clone());
     engine
         .render_native_photo(
@@ -298,7 +305,7 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
         )
         .unwrap()
         .unwrap();
-    settings.exposure = -0.2;
+    settings.recipe.exposure = -0.2;
     let mut profile = Profile::new(Mode::Gpu);
     engine
         .render_native_photo(&mut session, &settings, &["final"], || false, &mut profile)
@@ -345,8 +352,8 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
         engine.readback_image(&cached).unwrap(),
         engine.readback_image(&fresh).unwrap()
     );
-    settings.photographic.base_response = BaseResponse::Camera;
-    settings.exposure = 0.;
+    settings.recipe.photographic.base_response = BaseResponse::Camera;
+    settings.recipe.exposure = 0.;
     let after = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();

@@ -1,8 +1,8 @@
 //! Keeps the app's rendered images in one collection keyed by photo, look and output.
 
-use super::{matching::same_delivery_request, request::RenderRequest, view_plan::Rendered};
+use super::{matching::same_delivery_request, request::PreviewRequest, view_plan::Rendered};
 use crate::editor::Rendition;
-use foveonic::{render::Settings, source::SourceOrigin};
+use foveonic::{render::RenderRequest, source::SourceOrigin};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -42,7 +42,7 @@ pub(crate) trait Stored: Rendered {
     /// The native window of the image, which visible pixels are measured in.
     fn window(&self) -> [u32; 4];
     /// Whether the photo supports regional patches with these settings.
-    fn supports_regions(&self, settings: &Settings) -> bool;
+    fn supports_regions(&self, settings: &RenderRequest) -> bool;
 }
 
 /// One key's whole image and patch.
@@ -63,7 +63,7 @@ pub(crate) struct RenderedImages<T> {
     entries: HashMap<ImageKey, Images<T>>,
     /// Requests whose render failed. Rendering one again would fail the same way,
     /// so it counts as done until the request changes.
-    failed: Vec<Arc<RenderRequest>>,
+    failed: Vec<Arc<PreviewRequest>>,
 }
 impl<T> Default for RenderedImages<T> {
     fn default() -> Self {
@@ -102,14 +102,14 @@ impl<T: Stored> RenderedImages<T> {
         true
     }
 
-    pub fn fail(&mut self, request: Arc<RenderRequest>) {
+    pub fn fail(&mut self, request: Arc<PreviewRequest>) {
         if !self.failed(&request) {
             self.failed.push(request);
         }
     }
 
     /// Whether this request, with any id, already failed.
-    pub fn failed(&self, request: &RenderRequest) -> bool {
+    pub fn failed(&self, request: &PreviewRequest) -> bool {
         self.failed
             .iter()
             .any(|failed| same_delivery_request(failed, request))
@@ -133,7 +133,7 @@ impl<T: Stored> RenderedImages<T> {
     }
 }
 
-fn request_key(request: &RenderRequest) -> ImageKey {
+fn request_key(request: &PreviewRequest) -> ImageKey {
     ImageKey {
         path: request.path.clone(),
         look: request.rendition,
@@ -157,7 +157,7 @@ impl Stored for super::worker::RenderResult {
     fn window(&self) -> [u32; 4] {
         self.display_window(false)
     }
-    fn supports_regions(&self, settings: &Settings) -> bool {
+    fn supports_regions(&self, settings: &RenderRequest) -> bool {
         settings.regional_preview_available(&self.artifact.metadata)
     }
 }

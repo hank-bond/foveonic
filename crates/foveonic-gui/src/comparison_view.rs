@@ -23,7 +23,7 @@ impl App {
                 let settings = self
                     .multi_edit
                     .settings(path)
-                    .or(frame.map(|frame| &frame.request.settings));
+                    .or(frame.map(|frame| &frame.request.settings.recipe));
                 // The photo's recorded size gives its shape before any image of
                 // it, with its authored composition.
                 let extent = self
@@ -155,26 +155,7 @@ impl App {
                 // Selection applies before the next frame draws.
                 ui.ctx().request_repaint();
             }
-            ui.painter().rect_stroke(
-                rect,
-                2.,
-                egui::Stroke::new(
-                    if target { 3_f32 } else { 1_f32 },
-                    if target {
-                        ui.visuals().selection.stroke.color
-                    } else {
-                        egui::Color32::WHITE
-                    },
-                ),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().with_clip_rect(rect).text(
-                egui::pos2(rect.center().x, rect.bottom() - 11.),
-                egui::Align2::CENTER_CENTER,
-                path.file_stem().unwrap_or_default().to_string_lossy(),
-                egui::TextStyle::Body.resolve(ui.style()),
-                egui::Color32::LIGHT_GRAY,
-            );
+            paint_tile_frame(ui, rect, caption.rect, path, target, &self.multi_edit);
         }
         if layout.overflow > 0 {
             let rect = layout
@@ -233,7 +214,49 @@ impl App {
     }
 }
 
-fn composition_aspect(camera_extent: [u32; 2], settings: &foveonic::render::Settings) -> f32 {
+pub(crate) fn paint_tile_frame(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    caption: egui::Rect,
+    path: &std::path::Path,
+    target: bool,
+    photos: &crate::multi_edit_runtime::Runtime,
+) {
+    let selection = ui.visuals().selection;
+    let stroke = if target {
+        egui::Stroke::new(3., selection.stroke.color)
+    } else {
+        egui::Stroke::new(1., egui::Color32::WHITE)
+    };
+    ui.painter()
+        .rect_stroke(rect, 2., stroke, egui::StrokeKind::Inside);
+    let mut font = egui::TextStyle::Body.resolve(ui.style());
+    let highlighted = target && crate::mixer::highlighted(ui.ctx(), path);
+    let text = if let Some(photo) = photos.settings(path).filter(|_| highlighted) {
+        ui.painter()
+            .rect_filled(caption.shrink(3.), 0., selection.bg_fill);
+        let [r, g, b] = photo.monochrome.mix.map(|v| v * 100.);
+        let label = format!("R{r:.0}% G{g:.0}% B{b:.0}%");
+        let width = ui
+            .painter()
+            .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        font.size *= ((caption.width() - 8.) / width).min(1.);
+        std::borrow::Cow::Owned(label)
+    } else {
+        path.file_stem().unwrap_or_default().to_string_lossy()
+    };
+    ui.painter().with_clip_rect(rect).text(
+        caption.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        font,
+        egui::Color32::LIGHT_GRAY,
+    );
+}
+
+fn composition_aspect(camera_extent: [u32; 2], settings: &foveonic::render::Recipe) -> f32 {
     let [width, height] = crate::rendering::quality::shown_extent(camera_extent, settings, false);
     width as f32 / height.max(1) as f32
 }
@@ -244,7 +267,7 @@ mod tests {
 
     #[test]
     fn saved_composition_aspect_uses_camera_dimensions_crop_and_rotation() {
-        let mut authored = foveonic::render::Settings::default();
+        let mut authored = foveonic::render::Recipe::default();
         authored.rotation.turns = 1;
         authored.crop.bounds = [0., 0., 0.5, 1.];
         let current = composition_aspect([6000, 4000], &authored);

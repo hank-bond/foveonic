@@ -10,7 +10,7 @@ use foveonic::platform::{
 use foveonic::{
     render::{
         controls::{self, Entries, Skipped},
-        RecipeDefaults, Settings,
+        Recipe, RecipeDefaults,
     },
     sidecar,
 };
@@ -29,21 +29,21 @@ mod tests;
 struct Unloaded {
     path: PathBuf,
     entries: Entries,
-    current: Option<Settings>,
+    current: Option<Recipe>,
     defaults: RecipeDefaults,
 }
 
 #[derive(Default)]
 struct Pending {
-    saves: BTreeMap<PathBuf, Settings>,
+    saves: BTreeMap<PathBuf, Recipe>,
     unloaded: VecDeque<Unloaded>,
     resolve: VecDeque<(u64, PathBuf)>,
     stop: bool,
 }
 enum Reply {
-    Saved(PathBuf, Settings, Result<(), String>),
-    Applied(PathBuf, Settings, Vec<Skipped>),
-    Resolved(u64, PathBuf, Option<Settings>, Option<String>),
+    Saved(PathBuf, Recipe, Result<(), String>),
+    Applied(PathBuf, Recipe, Vec<Skipped>),
+    Resolved(u64, PathBuf, Option<Recipe>, Option<String>),
 }
 /// Whether a drag may still be changing settings, so their files should
 /// wait. A window that lost focus may never see the button released, so it
@@ -54,19 +54,19 @@ pub fn edit_in_progress(input: &egui::InputState) -> bool {
 
 pub struct Resolved {
     pub path: PathBuf,
-    pub settings: Settings,
+    pub settings: Recipe,
 }
 /// What a resolution found for a photo: settings the session holds, or the
 /// recipe its file holds, if any, still to be opened for the photo.
 enum Found {
-    Settings(Settings),
-    Recipe(Option<Settings>),
+    Open(Recipe),
+    Recipe(Option<Recipe>),
 }
 /// A photo's saved recipe, if it has one, with a warning when the recipe
 /// could not be used. A malformed recipe opens with defaults and the next
 /// edit replaces it. A recipe file that cannot be read also opens with
 /// defaults, but saving will not replace it.
-fn restore(path: &std::path::Path, enabled: bool) -> (Option<Settings>, Option<String>) {
+fn restore(path: &std::path::Path, enabled: bool) -> (Option<Recipe>, Option<String>) {
     let _restore = trace::scope_with(trace::Category::Cpu, "sidecars.restore", |fields| {
         fields
             .str("source", &path.to_string_lossy())
@@ -94,7 +94,7 @@ fn restore(path: &std::path::Path, enabled: bool) -> (Option<Settings>, Option<S
                     Some(format!("Recipe malformed or from a newer version; opened with defaults, and the next edit replaces it: {error}")),
                 )
             }
-            Ok(saved) => (saved.settings(), None),
+            Ok(saved) => (saved.recipe(), None),
             Err(error) => {
                 report(error.as_ref());
                 (
@@ -115,10 +115,10 @@ fn restore(path: &std::path::Path, enabled: bool) -> (Option<Settings>, Option<S
 /// recipe as saved, or with the engine's defaults.
 fn open(
     path: &std::path::Path,
-    saved: Option<Settings>,
+    saved: Option<Recipe>,
     defaults: &RecipeDefaults,
     record: Option<&foveonic::source::MetadataSummary>,
-) -> Settings {
+) -> Recipe {
     match record.map(|record| defaults.open(saved.as_ref(), record)) {
         Some(Ok((settings, skipped))) => {
             log_kept(path, skipped);
@@ -159,7 +159,7 @@ impl Store {
         let thread = builder.spawn(move || loop {
             enum Job {
                 // Boxed so the queue's job stays small beside resolutions.
-                Save(PathBuf, Box<Settings>),
+                Save(PathBuf, Box<Recipe>),
                 Apply(Box<Unloaded>),
                 Resolve(u64, PathBuf),
             }
@@ -261,7 +261,7 @@ impl Store {
             thread: Some(thread),
         }
     }
-    fn save(&self, path: PathBuf, settings: Settings) {
+    fn save(&self, path: PathBuf, settings: Recipe) {
         let (lock, wake) = &*self.pending;
         lock.lock().unwrap().saves.insert(path, settings);
         wake.notify_one();
@@ -287,12 +287,12 @@ pub struct Session {
     defaults: RecipeDefaults,
     store: Store,
     enabled: bool,
-    unsaved: BTreeMap<PathBuf, Settings>,
+    unsaved: BTreeMap<PathBuf, Recipe>,
     /// Photos whose unsaved edit waits for `commit` before it is written.
     held: BTreeSet<PathBuf>,
     errors: BTreeMap<PathBuf, String>,
     memory_only: bool,
-    requested: BTreeMap<PathBuf, Settings>,
+    requested: BTreeMap<PathBuf, Recipe>,
     resolve_generation: u64,
     resolved: Vec<(PathBuf, Found)>,
     /// Entries for each photo that the writer has not applied yet, the first
@@ -332,13 +332,15 @@ impl Session {
     /// Ordinary-folder edits already recorded are still saved.
     pub fn set_memory_only(&mut self, enabled: bool) {
         self.memory_only = enabled;
-        self.requested.clear();
+        // The new folder can scan an older sidecar before a pending Browse save lands.
+        // Keep that live recipe even after the save is acknowledged.
+        self.requested.clone_from(&self.unsaved);
         self.resolve_settings(&[]);
     }
 
     /// Batch submission uses the latest controls even after an asynchronous save finishes.
-    pub fn requested_settings(&self, path: &std::path::Path) -> Option<&Settings> {
-        self.requested.get(path).or_else(|| self.unsaved.get(path))
+    pub fn requested_settings(&self, path: &std::path::Path) -> Option<&Recipe> {
+        self.requested.get(path)
     }
 
     /// Resolve one replaceable editing subset on the existing background recipe owner.
@@ -348,8 +350,7 @@ impl Session {
         let mut pending = VecDeque::new();
         for path in paths {
             if let Some(settings) = self.requested_settings(path).cloned() {
-                self.resolved
-                    .push((path.clone(), Found::Settings(settings)));
+                self.resolved.push((path.clone(), Found::Open(settings)));
             } else {
                 pending.push_back((self.resolve_generation, path.clone()));
             }
@@ -379,6 +380,11 @@ impl Session {
         let (lock, wake) = &*self.store.pending;
         lock.lock().unwrap().unloaded.push_back(unloaded);
         wake.notify_one();
+    }
+    /// A recipe can be used as soon as its last queued edit has been applied,
+    /// even if its sidecar has not been saved yet.
+    pub fn applying_to(&self, path: &std::path::Path) -> bool {
+        self.applying.contains_key(path)
     }
     /// Whether the writer is still applying entries to any photo.
     pub fn applying(&self) -> bool {
@@ -412,14 +418,14 @@ impl Session {
     ) -> Vec<Resolved> {
         let (taken, waiting) = std::mem::take(&mut self.resolved)
             .into_iter()
-            .partition::<Vec<_>, _>(|(path, _)| !self.applying.contains_key(path) && ready(path));
+            .partition::<Vec<_>, _>(|(path, _)| !self.applying_to(path) && ready(path));
         self.resolved = waiting;
         taken
             .into_iter()
             .map(|(path, found)| {
                 let settings = match (self.requested_settings(&path), found) {
                     (Some(settings), _) => settings.clone(),
-                    (None, Found::Settings(settings)) => settings,
+                    (None, Found::Open(settings)) => settings,
                     (None, Found::Recipe(saved)) => {
                         open(&path, saved, &self.defaults, record(&path))
                     }
@@ -493,7 +499,7 @@ impl Session {
         }
     }
     /// Record a photo's edited settings. `commit` saves them.
-    pub fn apply(&mut self, path: PathBuf, settings: Settings) {
+    pub fn apply(&mut self, path: PathBuf, settings: Recipe) {
         if self.requested.get(&path) == Some(&settings) {
             return;
         }

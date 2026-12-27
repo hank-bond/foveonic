@@ -112,7 +112,7 @@ impl Host<TestJob> for RecordingHost {
             settings: {
                 let mut settings = edit(self.exposure);
                 if self.shadows != 0.0 {
-                    settings.tone.shadows = self.shadows;
+                    settings.recipe.tone.shadows = self.shadows;
                 }
                 settings
             },
@@ -152,10 +152,10 @@ impl Host<TestJob> for RecordingHost {
 }
 
 /// The settings of every test job's render.
-fn edit(exposure: f32) -> Settings {
+fn edit(exposure: f32) -> RenderRequest {
     let mut settings = settings();
     settings.parameters.preview_region = Some([0, 0, 64, 64]);
-    settings.exposure += exposure;
+    settings.recipe.exposure += exposure;
     settings
 }
 
@@ -956,7 +956,7 @@ fn other_optional_bytes(working: &WorkingSet, photo: u64) -> u64 {
 fn render(
     scheduler: &mut Scheduler<TestJob>,
     photo: u64,
-    settings: &Settings,
+    settings: &RenderRequest,
 ) -> (Box<crate::image::RenderedImage>, Profile) {
     let (engine, working) = scheduler.engine_and_working();
     let mut profile = Profile::new(crate::profile::Mode::Wall);
@@ -987,11 +987,17 @@ fn render(
 
 /// Settings before and after a noise edit, so the finishing input is an
 /// optional checkpoint.
-fn noise_edits() -> (Settings, Settings) {
+fn noise_edits() -> (RenderRequest, RenderRequest) {
     let mut initial = settings();
-    initial.reconstruction = Some(Default::default());
+    initial.recipe.reconstruction = Some(Default::default());
     let mut noise_edited = initial.clone();
-    noise_edited.reconstruction.as_mut().unwrap().texture.fine = 0.1;
+    noise_edited
+        .recipe
+        .reconstruction
+        .as_mut()
+        .unwrap()
+        .texture
+        .fine = 0.1;
     (initial, noise_edited)
 }
 
@@ -1004,7 +1010,7 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
     };
     let (initial, noise_edited) = noise_edits();
     let mut exposed = noise_edited.clone();
-    exposed.exposure = 0.5;
+    exposed.recipe.exposure = 0.5;
     let mut executed = Vec::new();
     for room in [true, false] {
         let mut scheduler = scheduler();
@@ -1509,7 +1515,7 @@ fn a_shortfall_releases_only_from_its_side() {
     // After an exposure edit, the noise edit's stages are optional.
     let (initial, noise_edited) = noise_edits();
     let mut exposed = noise_edited.clone();
-    exposed.exposure = 0.5;
+    exposed.recipe.exposure = 0.5;
     for settings in [&initial, &noise_edited, &exposed] {
         render(&mut scheduler, 1, settings);
     }
@@ -1892,7 +1898,7 @@ fn overlapping_renders_share_only_verified_uploads() {
 
     let (engine, working) = scheduler.engine_and_working();
     let mut settings = edit(0.);
-    settings.tone.shadows = 0.25;
+    settings.recipe.tone.shadows = 0.25;
     let mut start = |photo| {
         let mut profile = Profile::default();
         let RenderExecutionStart::Ready(execution) = engine

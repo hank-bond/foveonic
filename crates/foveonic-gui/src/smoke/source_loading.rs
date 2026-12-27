@@ -120,7 +120,7 @@ impl SourceLoading {
                     return Ok(false);
                 };
                 if frame.diagnostic_task.revision <= self.previous_revision
-                    || frame.request.settings.exposure != self.model.exposures()[1]
+                    || frame.request.settings.recipe.exposure != self.model.exposures()[1]
                     || !app.shows_current_view(frame)
                 {
                     return Ok(false);
@@ -128,7 +128,7 @@ impl SourceLoading {
                 if !app.view_busy() {
                     return Err("source A stopped being requested before B completed".into());
                 }
-                self.events.push(serde_json::json!({"observation":"rendered_while_source_held","photo":1,"task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,"exposure":frame.request.settings.exposure}));
+                self.events.push(serde_json::json!({"observation":"rendered_while_source_held","photo":1,"task":frame.diagnostic_task.id,"revision":frame.diagnostic_task.revision,"exposure":frame.request.settings.recipe.exposure}));
                 self.release();
                 crate::automation::reveal(None);
                 self.stage += 1;

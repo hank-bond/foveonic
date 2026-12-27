@@ -188,7 +188,7 @@ mod tests {
     fn tiger_fast_blue_repairs_phase_detection_pairs_before_reduction() {
         use crate::{
             profile::Profile,
-            render::{execute::Input, Engine, Scale, Settings},
+            render::{execute::Input, Engine, RenderRequest, Scale},
             source::Source,
         };
         use std::sync::Arc;
@@ -206,7 +206,7 @@ mod tests {
         for cell in source.samples_mut().as_chunks_mut::<6>().0 {
             cell[2..].fill(flat_code);
         }
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(2).unwrap();
         let blue_for_reduction = |source: &Source| {
             let built = super::super::Quattro

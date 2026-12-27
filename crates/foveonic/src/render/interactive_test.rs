@@ -40,7 +40,7 @@ fn assert_same_pixels(label: &str, actual: &[u8], expected: &[u8]) {
 fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let mut artifacts = engine
         .render_artifacts(
             &source,
@@ -103,7 +103,7 @@ fn bright_neutral_patches_above_nominal_white_remain_sampleable() {
         ("sd10.x3f", "Sunlight"),
     ] {
         let source = Source::open(dir.join(file)).unwrap();
-        let settings = Settings::new(preset, "Standard");
+        let settings = RenderRequest::new(preset, "Standard");
         let mut artifacts = engine
             .render_artifacts(
                 &source,
@@ -155,13 +155,16 @@ fn bright_neutral_patches_above_nominal_white_remain_sampleable() {
 
 #[test]
 fn column_banding_changes_have_a_distinct_parameter_identity() {
-    let settings = Settings {
-        reconstruction: Some(Default::default()),
+    let settings = RenderRequest {
+        recipe: crate::render::Recipe {
+            reconstruction: Some(Default::default()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     for banding in 0..=4 {
         let mut edited = settings.clone();
-        edited.reconstruction.as_mut().unwrap().banding = banding;
+        edited.recipe.reconstruction.as_mut().unwrap().banding = banding;
         assert_eq!(
             settings.changed_parameters(&edited),
             if banding == 2 {
@@ -170,17 +173,20 @@ fn column_banding_changes_have_a_distinct_parameter_identity() {
                 vec!["banding-noise"]
             }
         );
-        assert_eq!(settings.row_correction, edited.row_correction);
+        assert_eq!(settings.recipe.row_correction, edited.recipe.row_correction);
     }
 }
 
 #[test]
 fn recovery_threshold_changes_have_a_distinct_parameter_identity() {
-    let automatic = Settings::default();
+    let automatic = RenderRequest::default();
     for value in [Some(0.), Some(1.), Some(-2.), Some(2.)] {
-        let manual = Settings {
-            highlight_threshold_ev: value,
-            ..automatic.clone()
+        let manual = RenderRequest {
+            recipe: crate::render::Recipe {
+                highlight_threshold_ev: value,
+                ..automatic.recipe.clone()
+            },
+            ..Default::default()
         };
         assert_eq!(
             automatic.changed_parameters(&manual),
@@ -200,17 +206,17 @@ fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
     let dir = crate::test_originals();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(dir.join("sunlit-red-flower.x3f")).unwrap());
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([313, 470]);
     for reconstruction in [false, true] {
-        settings.reconstruction = reconstruction.then(Default::default);
-        settings.highlight_threshold_ev = None;
-        settings.highlight_restoration = true;
+        settings.recipe.reconstruction = reconstruction.then(Default::default);
+        settings.recipe.highlight_threshold_ev = None;
+        settings.recipe.highlight_restoration = true;
         let retained = session_image(&engine, &mut session, &settings);
         let before = engine.readback_image(&retained).unwrap();
         let mut changed = false;
         for ev in [Some(0.), Some(1.), Some(-2.), Some(2.), None] {
-            settings.highlight_threshold_ev = ev;
+            settings.recipe.highlight_threshold_ev = ev;
             let cached = session_image(&engine, &mut session, &settings);
             let actual = engine.readback_image(&cached).unwrap();
             let fresh = engine
@@ -228,17 +234,17 @@ fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
             }
         }
         assert!(changed, "threshold did not change the red-flower render");
-        settings.highlight_restoration = false;
-        settings.highlight_threshold_ev = Some(1.);
+        settings.recipe.highlight_restoration = false;
+        settings.recipe.highlight_threshold_ev = Some(1.);
         let off = session_image(&engine, &mut session, &settings);
-        settings.highlight_threshold_ev = Some(-1.);
+        settings.recipe.highlight_threshold_ev = Some(-1.);
         let still_off = session_image(&engine, &mut session, &settings);
         assert_same_pixels(
             "disabled threshold",
             &engine.readback_image(&off).unwrap(),
             &engine.readback_image(&still_off).unwrap(),
         );
-        settings.highlight_restoration = true;
+        settings.recipe.highlight_restoration = true;
         let on = session_image(&engine, &mut session, &settings);
         let fresh = engine
             .render(&session.source, &settings, &mut Profile::default())
@@ -256,14 +262,18 @@ fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
     }
 }
 
-fn session_image(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> RenderedImage {
+fn session_image(
+    engine: &Engine,
+    session: &mut NativePhoto,
+    settings: &RenderRequest,
+) -> RenderedImage {
     session_image_profiled(engine, session, settings, &mut Profile::default())
 }
 
 fn session_image_profiled(
     engine: &Engine,
     session: &mut NativePhoto,
-    settings: &Settings,
+    settings: &RenderRequest,
     profile: &mut Profile,
 ) -> RenderedImage {
     let mut artifacts = engine
@@ -285,7 +295,7 @@ fn a_repair_copies_its_input_only_for_an_owner_the_profile_names() {
     let dir = crate::test_originals();
     let engine = Engine::test_executor();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = crate::render::Scale::new(4).unwrap();
     // Nothing else holds the calibrated sensor in a one-off render.
     let mut profile = Profile::new(Mode::Wall);
@@ -337,18 +347,18 @@ fn merrill_sharpen_session_matches_fresh_for_auto_and_explicit_off() {
     let dir = crate::test_originals();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(dir.join("blue-parking-sign.x3f")).unwrap());
-    let mut settings = Settings::new("Sunlight", "Standard");
-    let fresh = |settings: &Settings| {
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    let fresh = |settings: &RenderRequest| {
         let image = engine
             .render(&session.source, settings, &mut Profile::default())
             .unwrap();
         engine.readback_image(&image).unwrap()
     };
     let auto = fresh(&settings);
-    settings.sharpen_amount = Some(0.);
+    settings.recipe.sharpen_amount = Some(0.);
     let off = fresh(&settings);
     assert_ne!(auto, off, "Auto follows the original and sharpens");
-    settings.sharpen_amount = None;
+    settings.recipe.sharpen_amount = None;
     for _ in 0..2 {
         let image = session_image(&engine, &mut session, &settings);
         assert_same_pixels(
@@ -357,7 +367,7 @@ fn merrill_sharpen_session_matches_fresh_for_auto_and_explicit_off() {
             &auto,
         );
     }
-    settings.sharpen_amount = Some(0.);
+    settings.recipe.sharpen_amount = Some(0.);
     let image = session_image(&engine, &mut session, &settings);
     assert_same_pixels(
         "explicit off session/fresh",
@@ -380,14 +390,14 @@ fn active_inputs_match_fresh_outputs_and_keep_retained_images_immutable() {
         "yellow-flowers-and-stroller",
     ] {
         let mut session = NativePhoto::new(Source::open(dir.join(format!("{name}.x3f"))).unwrap());
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
-        settings.exposure = 0.5;
-        settings.tone.contrast = 0.25;
-        settings.tone.shadows = 0.1;
-        settings.tone.highlights = -0.2;
-        settings.saturation = 1.2;
-        settings.sharpen_amount = Some(0.75);
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.exposure = 0.5;
+        settings.recipe.tone.contrast = 0.25;
+        settings.recipe.tone.shadows = 0.1;
+        settings.recipe.tone.highlights = -0.2;
+        settings.recipe.saturation = 1.2;
+        settings.recipe.sharpen_amount = Some(0.75);
         settings.parameters.output_size = Some(
             if session.metadata().record.extent.orientation % 180 == 90 {
                 [800, 1200]
@@ -440,26 +450,34 @@ fn active_inputs_match_fresh_outputs_and_keep_retained_images_immutable() {
         drop(warm);
         for step in 0..15 {
             match step {
-                0..=4 => settings.reconstruction.as_mut().unwrap().texture.fine = step as f32 * 0.4,
-                5 => settings.exposure = 0.7,
-                6 => settings.tone.shadows = 0.2,
-                7 => settings.saturation = 0.8,
-                8 => settings.sharpen_amount = Some(0.),
-                9 => settings.sharpen_amount = Some(0.6),
-                10 => settings.reconstruction = None,
-                11 => settings.white_balance = "Overcast".into(),
+                0..=4 => {
+                    settings
+                        .recipe
+                        .reconstruction
+                        .as_mut()
+                        .unwrap()
+                        .texture
+                        .fine = step as f32 * 0.4
+                }
+                5 => settings.recipe.exposure = 0.7,
+                6 => settings.recipe.tone.shadows = 0.2,
+                7 => settings.recipe.saturation = 0.8,
+                8 => settings.recipe.sharpen_amount = Some(0.),
+                9 => settings.recipe.sharpen_amount = Some(0.6),
+                10 => settings.recipe.reconstruction = None,
+                11 => settings.recipe.white_balance = "Overcast".into(),
                 12 => {
-                    settings.repair = None;
-                    settings.despeckle = false;
-                    settings.row_correction = false;
-                    settings.highlight_restoration = false;
+                    settings.recipe.repair = None;
+                    settings.recipe.despeckle = false;
+                    settings.recipe.row_correction = false;
+                    settings.recipe.highlight_restoration = false;
                 }
                 13 => {
-                    settings.reconstruction = Some(Default::default());
-                    settings.color_dq_gain = Some(0.);
+                    settings.recipe.reconstruction = Some(Default::default());
+                    settings.recipe.color_dq_gain = Some(0.);
                 }
                 14 => {
-                    settings.white_balance = session.metadata().lists["WhiteBalanceGains"]
+                    settings.recipe.white_balance = session.metadata().lists["WhiteBalanceGains"]
                         .names()
                         .into_iter()
                         .find(|name| *name != "Sunlight")
@@ -567,33 +585,39 @@ fn noise_and_texture_inputs_match_fresh_outputs() {
     let path = crate::test_originals().join("blue-parking-sign.x3f");
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(path).unwrap());
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
-    settings.sharpen_amount = Some(0.75);
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.sharpen_amount = Some(0.75);
     let retained = session_image(&engine, &mut session, &settings);
     let original = engine.gpu.readback(&retained.buffer).unwrap();
     let mut cases = Vec::new();
     for choice in [0, 1, 3, 4] {
         let mut chroma = settings.clone();
-        chroma.reconstruction.as_mut().unwrap().chroma = choice;
+        chroma.recipe.reconstruction.as_mut().unwrap().chroma = choice;
         cases.push((format!("chroma-{choice}"), chroma));
         let mut luma = settings.clone();
-        luma.reconstruction.as_mut().unwrap().luminance = choice;
+        luma.recipe.reconstruction.as_mut().unwrap().luminance = choice;
         cases.push((format!("luma-{choice}"), luma));
         let mut banding = settings.clone();
-        banding.reconstruction.as_mut().unwrap().banding = choice;
+        banding.recipe.reconstruction.as_mut().unwrap().banding = choice;
         cases.push((format!("banding-{choice}"), banding));
     }
     for amount in [0.25, 1.75] {
         let mut changed = settings.clone();
-        changed.reconstruction.as_mut().unwrap().texture.coarse = amount;
+        changed
+            .recipe
+            .reconstruction
+            .as_mut()
+            .unwrap()
+            .texture
+            .coarse = amount;
         cases.push((format!("coarse-{amount}"), changed));
     }
     for (label, settings) in cases {
         for movement in 0..2 {
             let mut edited = settings.clone();
             if movement == 1 {
-                edited.reconstruction.as_mut().unwrap().texture.fine = 1.4;
+                edited.recipe.reconstruction.as_mut().unwrap().texture.fine = 1.4;
             }
             let cached = session_image(&engine, &mut session, &edited);
             let bytes = engine.gpu.readback(&cached.buffer).unwrap();
@@ -619,7 +643,7 @@ fn noise_and_texture_inputs_match_fresh_outputs() {
 fn sessions_bind_inputs_to_engine_and_selective_roots() {
     let path = crate::test_originals().join("blue-parking-sign.x3f");
     let mut session = NativePhoto::new(Source::open(path).unwrap());
-    let settings = Settings::new("Sunlight", "Standard");
+    let settings = RenderRequest::new("Sunlight", "Standard");
     let first = Engine::test_executor();
     let retained = session_image(&first, &mut session, &settings);
     let original = first.gpu.readback(&retained.buffer).unwrap();
@@ -658,7 +682,7 @@ fn sessions_bind_inputs_to_engine_and_selective_roots() {
     // Uploading the sensor layers widens their 16-bit codes in one dispatch.
     assert_eq!(second.gpu_activity().since(before).dispatches, 1);
     let mut changed = settings.clone();
-    changed.reconstruction = Some(Default::default());
+    changed.recipe.reconstruction = Some(Default::default());
     let before = second.gpu_activity();
     let cancelled = second
         .render_native_photo(
@@ -688,8 +712,8 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(source);
-    let mut settings = Settings::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
+    settings.recipe.reconstruction = Some(Default::default());
     let retained = session_image(&engine, &mut session, &settings);
     let retained_pixels = engine.readback_image(&retained).unwrap();
     let [width, height] = retained.description().extent;
@@ -704,7 +728,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
     settings.parameters.preview_region = None;
     session_image(&engine, &mut session, &settings);
     for (exposure, rect) in [(0.5, region), (0.5, None), (0.75, region), (0.75, None)] {
-        settings.exposure = exposure;
+        settings.recipe.exposure = exposure;
         settings.parameters.preview_region = rect;
         let mut profile = Profile::new(crate::profile::Mode::Gpu);
         let results = engine
@@ -735,7 +759,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
     }
     // A cancelled reconstruction edit in one grid must not poison either
     // grid's generations. Resuming both must use the new noise settings.
-    settings.reconstruction.as_mut().unwrap().chroma = 4;
+    settings.recipe.reconstruction.as_mut().unwrap().chroma = 4;
     settings.parameters.preview_region = region;
     let before = engine.gpu_activity();
     assert!(engine
@@ -770,9 +794,9 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
     let source = std::sync::Arc::new(Source::open(path).unwrap());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     let c = crate::noise::Controls::default();
-    settings.reconstruction = Some(c);
+    settings.recipe.reconstruction = Some(c);
     let base = crate::noise::prepare(&source.metadata, "Sunlight", c).unwrap();
     let pattern = crate::noise::pattern_parameters(&source.metadata, base)
         .unwrap()
@@ -801,7 +825,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
         (0., 0., 4, 4, 1., 1.),
         (1., 1., 0, 0, 1., 1.),
     ] {
-        let c = settings.reconstruction.as_mut().unwrap();
+        let c = settings.recipe.reconstruction.as_mut().unwrap();
         c.texture.fine = fine;
         c.texture.coarse = coarse;
         c.texture.fine_size = fine_size;
@@ -871,11 +895,23 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
                 .all(|v| *v == 1.));
         }
     }
-    settings.rendering = crate::render::Rendering::Monochrome;
-    let mono_auto = settings.effective_sharpen_amount(&source.metadata).unwrap();
-    settings.reconstruction.as_mut().unwrap().texture.fine = 0.4;
+    settings.recipe.rendering = crate::render::Rendering::Monochrome;
+    let mono_auto = settings
+        .recipe
+        .effective_sharpen_amount(&source.metadata)
+        .unwrap();
+    settings
+        .recipe
+        .reconstruction
+        .as_mut()
+        .unwrap()
+        .texture
+        .fine = 0.4;
     assert_eq!(
-        settings.effective_sharpen_amount(&source.metadata).unwrap(),
+        settings
+            .recipe
+            .effective_sharpen_amount(&source.metadata)
+            .unwrap(),
         mono_auto
     );
     assert_same_pixels(
@@ -893,7 +929,7 @@ fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
     let source = Arc::new(Source::open(dir.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = RenderRequest::new("Sunlight", "Standard");
     let early = engine
         .render_native_photo(
             &mut session,
@@ -924,7 +960,7 @@ fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
         Some(Threshold::Manual(15)),
         Some(Threshold::Camera),
     ] {
-        settings.repair = threshold;
+        settings.recipe.repair = threshold;
         let cached = session_image(&engine, &mut session, &settings);
         let fresh = engine
             .render(&source, &settings, &mut Profile::default())
@@ -976,24 +1012,26 @@ const FAMILY_ORIGINALS: [&str; 3] = ["blue-parking-sign", "dp1", "dp2-quattro"];
 
 /// An edit that reaches the tone equalizer, sharpening, local contrast,
 /// dehaze, adaptive tone and the resize, shifted by `exposure`.
-fn edited_for_display(source: &Source, exposure: f32) -> Settings {
+fn edited_for_display(source: &Source, exposure: f32) -> RenderRequest {
     let record = &source.metadata.record;
-    let mut settings = crate::render::camera_settings(record, None).unwrap();
+    let mut settings = crate::render::camera_settings(record, None)
+        .unwrap()
+        .into_request();
     {
-        let settings = &mut settings;
-        settings.exposure = exposure;
-        settings.tone.contrast = 0.25;
-        settings.tone.shadows = 0.1;
-        settings.tone.highlights = -0.2;
-        settings.saturation = 1.2;
-        settings.tonal_ranges.shadows = 0.5;
-        settings.tonal_ranges.highlights = -0.3;
-        settings.photographic.base_response = crate::render::BaseResponse::Natural;
-        settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-        settings.photographic.local_contrast = 0.5;
-        settings.photographic.sharpening.amount = 0.6;
-        settings.dehaze.amount = 0.4;
-        settings.dehaze.shadow = Some([0.3; 3]);
+        let recipe = &mut settings.recipe;
+        recipe.exposure = exposure;
+        recipe.tone.contrast = 0.25;
+        recipe.tone.shadows = 0.1;
+        recipe.tone.highlights = -0.2;
+        recipe.saturation = 1.2;
+        recipe.tonal_ranges.shadows = 0.5;
+        recipe.tonal_ranges.highlights = -0.3;
+        recipe.photographic.base_response = crate::render::BaseResponse::Natural;
+        recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
+        recipe.photographic.local_contrast = 0.5;
+        recipe.photographic.sharpening.amount = 0.6;
+        recipe.dehaze.amount = 0.4;
+        recipe.dehaze.shadow = Some([0.3; 3]);
         settings.parameters.output_size = Some(if record.extent.orientation % 180 == 90 {
             [800, 1200]
         } else {
@@ -1013,7 +1051,7 @@ fn a_render_on_reused_storage_matches_one_on_new_storage() {
     for name in FAMILY_ORIGINALS {
         let source = Source::open(dir.join(format!("{name}.x3f"))).unwrap();
         let settings = edited_for_display(&source, 0.4);
-        let render = |engine: &Engine, settings: &Settings| {
+        let render = |engine: &Engine, settings: &RenderRequest| {
             let image = engine
                 .render(&source, settings, &mut Profile::default())
                 .unwrap();

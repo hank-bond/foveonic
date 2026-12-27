@@ -1288,7 +1288,7 @@ mod observation_tests {
         image::{Description, Space, View},
         nodes::finish::root_detail,
         profile::Mode,
-        render::{Scale, Settings},
+        render::{RenderRequest, Scale},
     };
     use std::sync::Arc;
 
@@ -1476,7 +1476,7 @@ mod observation_tests {
                 extent,
                 Default::default(),
             )),
-            settings: Settings::new("Sunlight", "Standard"),
+            settings: RenderRequest::new("Sunlight", "Standard"),
             owner: engine.owner.clone(),
             regional: None,
             dehaze_basis: None,
@@ -2286,9 +2286,9 @@ mod observation_tests {
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
         let input = recipes::RecipeInput::Original(&source);
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(4).unwrap();
-        settings.reconstruction = Some(Default::default());
+        settings.recipe.reconstruction = Some(Default::default());
         let graph = recipes::build_camera(
             &engine,
             input,
@@ -2360,9 +2360,9 @@ mod observation_tests {
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
         let input = recipes::RecipeInput::Original(&source);
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(8).unwrap();
-        settings.reconstruction = Some(crate::noise::Controls {
+        settings.recipe.reconstruction = Some(crate::noise::Controls {
             chroma: 0,
             luminance: 0,
             detail_enabled: false,
@@ -2440,12 +2440,12 @@ mod observation_tests {
         let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
         let input = recipes::RecipeInput::Original(&source);
         let family = crate::render::family_of(&source.metadata).unwrap();
-        let mut settings = Settings::new(
+        let mut settings = RenderRequest::new(
             family.default_white_balance(&source.metadata).unwrap(),
             family.default_color_mode(&source.metadata),
         );
-        settings.photographic.tone_method = PhotographicMethod::Universal;
-        settings.photographic.base_response = BaseResponse::Natural;
+        settings.recipe.photographic.tone_method = PhotographicMethod::Universal;
+        settings.recipe.photographic.base_response = BaseResponse::Natural;
         let build = |divisor| {
             let mut settings = settings.clone();
             settings.parameters.working_scale = Scale::new(divisor).unwrap();
@@ -3387,7 +3387,7 @@ mod observation_tests {
                 [8, 8],
                 Default::default(),
             )),
-            settings: Settings::new("Sunlight", "Standard"),
+            settings: RenderRequest::new("Sunlight", "Standard"),
             owner: engine.owner.clone(),
             regional: None,
             dehaze_basis: None,
@@ -3851,11 +3851,11 @@ mod observation_tests {
         let source = Source::open(crate::test_originals().join(filename)).unwrap();
         let input = recipes::RecipeInput::Original(&source);
         let family = crate::render::family_of(&source.metadata).unwrap();
-        let mut settings = Settings::new(
+        let mut settings = RenderRequest::new(
             family.default_white_balance(&source.metadata).unwrap(),
             family.default_color_mode(&source.metadata),
         );
-        settings.reconstruction = Some(Default::default());
+        settings.recipe.reconstruction = Some(Default::default());
         settings.parameters.working_scale = Scale::new(4).unwrap();
         for names in [&pair[..1], &pair[1..], &pair[..]] {
             let graph = recipes::build_camera(
@@ -3917,12 +3917,12 @@ mod observation_tests {
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
         let input = recipes::RecipeInput::Original(&source);
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(4).unwrap();
-        settings.merrill_banding.enabled = true;
-        settings.merrill_banding.method = MerrillBandingMethod::Directional;
-        settings.merrill_banding.rows.bands[1].strength = 0.8;
-        let controls = settings.reconstruction.get_or_insert_default();
+        settings.recipe.merrill_banding.enabled = true;
+        settings.recipe.merrill_banding.method = MerrillBandingMethod::Directional;
+        settings.recipe.merrill_banding.rows.bands[1].strength = 0.8;
+        let controls = settings.recipe.reconstruction.get_or_insert_default();
         controls.texture.fine = 1.2;
         controls.texture.coarse = 0.5;
         for (view, tiles) in [
@@ -3954,8 +3954,8 @@ mod observation_tests {
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join(filename)).unwrap();
         let input = recipes::RecipeInput::Original(&source);
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
         settings.parameters.working_scale = scale;
         for &names in pairs {
             let graph = recipes::build_camera(
@@ -3995,7 +3995,7 @@ mod observation_tests {
         let graph = recipes::build_camera(
             &engine,
             input,
-            &Settings::new("Sunlight", "Standard"),
+            &RenderRequest::new("Sunlight", "Standard"),
             &names[..1],
             &mut Profile::default(),
             &mut Execution::default(),
@@ -4073,8 +4073,8 @@ mod observation_tests {
     fn inspecting_reconstruction_alongside_residual_rgb_needs_no_copy() {
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.reconstruction = Some(Default::default());
         settings.parameters.working_scale = Scale::new(4).unwrap();
         let mut profile = Profile::new(Mode::Wall);
         engine
@@ -4107,9 +4107,9 @@ mod observation_tests {
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
         let input = recipes::RecipeInput::Original(&source);
-        let mut settings = Settings::new("Sunlight", "Standard");
-        settings.rendering = Rendering::Monochrome;
-        settings.monochrome.noise = 2;
+        let mut settings = RenderRequest::new("Sunlight", "Standard");
+        settings.recipe.rendering = Rendering::Monochrome;
+        settings.recipe.monochrome.noise = 2;
         settings.parameters.working_scale = Scale::new(4).unwrap();
         let names = ["noise.rgb", "noise.source-after"];
         let graph = recipes::build_camera(

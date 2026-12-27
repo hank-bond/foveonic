@@ -47,7 +47,7 @@ fn native_named_outputs_match_ordinary_order_samples_and_warm_root_changes() {
     let source = fixture();
     let mut settings = settings();
     settings.parameters.working_scale = Scale::NATIVE;
-    settings.reconstruction.as_mut().unwrap().chroma = 1;
+    settings.recipe.reconstruction.as_mut().unwrap().chroma = 1;
     let mut ordinary = NativePhoto::new(source.clone());
     let mut working = WorkingSet::new();
     working
@@ -125,7 +125,7 @@ fn native_named_failure_and_submitted_cancel_preserve_attempts_profile_and_exact
     let source = fixture();
     let mut settings = settings();
     settings.parameters.working_scale = Scale::NATIVE;
-    settings.reconstruction.as_mut().unwrap().chroma = 1;
+    settings.recipe.reconstruction.as_mut().unwrap().chroma = 1;
     let names = ["color-dq.rgb", "color.rgb"];
     let mut working = WorkingSet::new();
     working
@@ -155,9 +155,9 @@ fn native_named_failure_and_submitted_cancel_preserve_attempts_profile_and_exact
         let mut requested = settings.clone();
         if submitted_cancel {
             // This camera white balance changes inputs upstream of both roots.
-            requested.white_balance = "Incandescent".into();
+            requested.recipe.white_balance = "Incandescent".into();
         } else {
-            requested.exposure = f32::NAN;
+            requested.recipe.exposure = f32::NAN;
         }
         let before = engine.gpu_activity().submissions;
         let stages_before = cache_stages(&profile).len();
@@ -196,6 +196,7 @@ fn native_named_failure_and_submitted_cancel_preserve_attempts_profile_and_exact
                 .last_settings
                 .as_ref()
                 .unwrap()
+                .recipe
                 .exposure
                 .is_nan());
         }

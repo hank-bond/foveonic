@@ -9,7 +9,7 @@ mod menus;
 mod sections;
 pub mod white_balance;
 
-pub(crate) use actions::set_default;
+pub(crate) use actions::{reset_recipe, set_default};
 pub use before::{Before, Rendition};
 pub use foveonic::shared_settings::Library;
 pub use menus::{listed, Action, Menus, State, ONE_PHOTO_ONLY};

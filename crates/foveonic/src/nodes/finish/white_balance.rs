@@ -203,12 +203,12 @@ mod tests {
             for channel in balanced {
                 assert!((channel - xyz[1]).abs() < 1e-6);
             }
-            let settings = crate::render::Settings {
+            let settings = crate::render::Recipe {
                 white_balance_bias: controls,
                 ..Default::default()
             };
             assert_eq!(
-                serde_json::from_str::<crate::render::Settings>(
+                serde_json::from_str::<crate::render::Recipe>(
                     &serde_json::to_string(&settings).unwrap()
                 )
                 .unwrap(),

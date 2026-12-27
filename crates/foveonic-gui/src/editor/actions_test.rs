@@ -1,14 +1,14 @@
 //! Checks what each photo receives from a menu reset, preset or default.
 
 use super::*;
-use foveonic::render::{camera_settings, RecipeDefaults, Settings};
+use foveonic::render::{camera_settings, Recipe, RecipeDefaults};
 use foveonic::source::{MetadataSummary, ProcessingFamily};
 use std::sync::Arc;
 
 type Photo = (
     PathBuf,
-    Settings,
-    Settings,
+    Recipe,
+    Recipe,
     Option<Arc<foveonic::source::Metadata>>,
 );
 
@@ -28,8 +28,8 @@ fn photo(
     compensation: &str,
 ) -> (
     PathBuf,
-    Settings,
-    Settings,
+    Recipe,
+    Recipe,
     Option<Arc<foveonic::source::Metadata>>,
 ) {
     let metadata = crate::metadata::test_metadata(
@@ -167,7 +167,7 @@ fn a_preset_gives_each_photo_what_its_family_holds_in_the_scope() {
 #[test]
 fn defaults_merge_a_section_and_replace_for_the_whole_editor() {
     let family = ProcessingFamily::Merrill;
-    let mut settings = Settings::new("Sunlight", "Standard");
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.exposure = 0.5;
     settings.saturation = 0.6;
     let mut defaults = Entries::new();
@@ -230,4 +230,52 @@ fn a_reset_to_defaults_starts_from_the_rendering_they_choose() {
     let baselines = reset_baselines(&runtime, Some(&defaults), &[path], Scope::All).unwrap();
 
     assert_eq!(baselines, [Scope::All.entries(&opened, record.family)]);
+}
+
+#[test]
+fn resetting_edited_quattro_noise_restores_capture_values() {
+    let mut edited = photo("q.x3f", "SIGMA sd Quattro H", "0");
+    let camera = edited.1.reconstruction.unwrap();
+    edited.1.reconstruction.as_mut().unwrap().chroma = 4;
+    let photos = [edited];
+    let records = records(&photos);
+    let paths = [photos[0].0.clone()];
+    let mut runtime = Runtime::rendered(photos);
+    let entries = reset_baselines(&runtime, None, &paths, Scope::All)
+        .unwrap()
+        .pop()
+        .unwrap();
+    runtime.edit(
+        &paths,
+        &Change::Apply {
+            entries,
+            within: Some(Scope::All),
+        },
+        &|p| records.get(p),
+        &mut sidecars(),
+    );
+    assert_eq!(
+        runtime
+            .settings(&paths[0])
+            .unwrap()
+            .reconstruction
+            .unwrap()
+            .chroma,
+        camera.chroma
+    );
+}
+
+#[test]
+fn mixer_header_leaves_inactive_mix_alone() {
+    let photos = [photo("color.x3f", "SIGMA DP2 Merrill", "0")];
+    let paths = [photos[0].0.clone()];
+    let runtime = Runtime::rendered(photos);
+    let entries = reset_baselines(
+        &runtime,
+        None,
+        &paths,
+        Scope::Tool(super::super::Section::Mix),
+    )
+    .unwrap();
+    assert!(entries[0].is_empty());
 }

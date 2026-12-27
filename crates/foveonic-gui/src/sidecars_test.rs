@@ -11,7 +11,7 @@ use web_time::{Duration, Instant};
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A photo's settings when the user has no default recipe.
-fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settings> {
+fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Recipe> {
     foveonic::render::RecipeDefaults::default()
         .open(None, &summary)
         .map(|(settings, _)| settings)
@@ -41,7 +41,7 @@ impl Drop for Directory {
 /// A photo's settings as the editing runtime resolves them.
 /// The photo's settings as the editor opens them, with the summary the
 /// editor reads first. A file that is no photo has none.
-fn load(session: &mut Session, path: &std::path::Path) -> Settings {
+fn load(session: &mut Session, path: &std::path::Path) -> Recipe {
     let record = foveonic::render::read_metadata(path)
         .ok()
         .map(|metadata| metadata.record);
@@ -99,7 +99,7 @@ fn pasted_settings_reach_every_photo_and_freeze_independently() {
         .map(|name| directory.input(name))
         .into();
     let mut session = session(true);
-    let mut copied = Settings::new("Shade", "Vivid");
+    let mut copied = Recipe::new("Shade", "Vivid");
     copied.exposure = 0.7;
     for path in &paths {
         session.apply(path.clone(), copied.clone());
@@ -109,12 +109,9 @@ fn pasted_settings_reach_every_photo_and_freeze_independently() {
     session.apply(paths[0].clone(), copied.clone());
     assert_eq!(load(&mut session, &paths[1]), frozen);
     drop(session);
-    assert_eq!(sidecar::load(&paths[0]).unwrap().settings(), Some(copied));
+    assert_eq!(sidecar::load(&paths[0]).unwrap().recipe(), Some(copied));
     for path in &paths[1..] {
-        assert_eq!(
-            sidecar::load(path).unwrap().settings(),
-            Some(frozen.clone())
-        );
+        assert_eq!(sidecar::load(path).unwrap().recipe(), Some(frozen.clone()));
     }
 }
 
@@ -122,13 +119,13 @@ fn pasted_settings_reach_every_photo_and_freeze_independently() {
 fn an_edit_recorded_after_a_read_finishes_replaces_what_was_read() {
     let directory = Directory::new();
     let a = directory.input("a.x3f");
-    sidecar::save(&a, &Settings::new("Shade", "Vivid")).unwrap();
+    sidecar::save(&a, &Recipe::new("Shade", "Vivid")).unwrap();
     let mut session = session(true);
     session.resolve_settings(std::slice::from_ref(&a));
     wait(&mut session, "the read did not finish", |session| {
         !session.resolved.is_empty()
     });
-    let mut pasted = Settings::new("Sunlight", "Standard");
+    let mut pasted = Recipe::new("Sunlight", "Standard");
     pasted.exposure = 0.7;
     session.apply(a.clone(), pasted.clone());
     let taken = session.take_resolved(|_| true, |_| None);
@@ -142,7 +139,7 @@ fn an_edit_recorded_after_a_read_finishes_replaces_what_was_read() {
 fn read_recipes_open_for_the_summary_the_caller_gives() {
     let directory = Directory::new();
     let [saved_path, fresh_path] = ["saved.x3f", "fresh.x3f"].map(|name| directory.input(name));
-    let saved = Settings {
+    let saved = Recipe {
         exposure: 0.3,
         merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
         ..Default::default()
@@ -187,7 +184,7 @@ fn pasted_import_settings_stay_in_memory_without_source_writes() {
     let b = directory.input("b.x3f");
     let mut session = session(true);
     session.set_memory_only(true);
-    let mut copied = Settings::new("Shade", "Vivid");
+    let mut copied = Recipe::new("Shade", "Vivid");
     copied.exposure = 0.7;
     session.apply(a.clone(), copied.clone());
     session.apply(b.clone(), copied.clone());
@@ -202,7 +199,7 @@ fn pasted_import_settings_stay_in_memory_without_source_writes() {
 fn import_edits_stay_in_memory_and_are_discarded_on_exit() {
     let directory = Directory::new();
     let a = directory.input("a.x3f");
-    let saved = Settings::new("Shade", "Vivid");
+    let saved = Recipe::new("Shade", "Vivid");
     sidecar::save(&a, &saved).unwrap();
     let before = fs::read(sidecar::path(&a)).unwrap();
     let mut session = session(true);
@@ -222,13 +219,13 @@ fn restore_per_photo_choices_and_do_not_write_just_by_viewing() {
     let directory = Directory::new();
     let a = directory.input("a.x3f");
     let b = directory.input("b.x3f");
-    let mut saved = Settings::new("Shade", "Vivid");
+    let mut saved = Recipe::new("Shade", "Vivid");
     saved.exposure = 1.5;
     sidecar::save(&a, &saved).unwrap();
     let before = fs::read(sidecar::path(&a)).unwrap();
     let mut session = session(true);
     assert_eq!(load(&mut session, &a), saved);
-    assert_eq!(load(&mut session, &b), Settings::new("", ""));
+    assert_eq!(load(&mut session, &b), Recipe::new("", ""));
     drop(session);
     assert_eq!(fs::read(sidecar::path(&a)).unwrap(), before);
     assert!(!sidecar::path(&b).exists());
@@ -260,7 +257,7 @@ fn a_drag_across_photos_writes_each_recipe_once_it_ends() {
     settle_saves(&mut session);
     for path in &paths {
         assert_eq!(
-            sidecar::load(path).unwrap().settings(),
+            sidecar::load(path).unwrap().recipe(),
             Some(settings.clone())
         );
     }
@@ -286,8 +283,8 @@ fn latest_edits_survive_reloading_and_orderly_shutdown() {
     session.commit(false);
     assert_eq!(load(&mut session, &a), a_settings);
     drop(session);
-    assert_eq!(sidecar::load(&a).unwrap().settings(), Some(a_settings));
-    assert_eq!(sidecar::load(&b).unwrap().settings(), Some(b_settings));
+    assert_eq!(sidecar::load(&a).unwrap().recipe(), Some(a_settings));
+    assert_eq!(sidecar::load(&b).unwrap().recipe(), Some(b_settings));
 }
 
 #[test]
@@ -305,8 +302,60 @@ fn batch_recipes_retain_latest_browse_edits_after_save_and_freeze_independently(
     session.apply(path.clone(), settings.clone());
     assert_eq!(frozen.exposure, 0.7);
     assert_eq!(session.requested_settings(&path), Some(&settings));
+    settle_saves(&mut session);
     session.set_memory_only(false);
-    assert!(session.requested.is_empty());
+    assert!(session.requested_settings(&path).is_none());
+}
+
+#[test]
+fn a_reopened_batch_keeps_the_live_recipe_after_a_browse_save_finishes() {
+    use crate::browser::{Browser, Mark};
+    let directory = Directory::new();
+    let path = directory.input("photo.x3f");
+    fs::write(&path, b"copy only").unwrap();
+    let mut recipe = Recipe::new("Sunlight", "Standard");
+    recipe.exposure = 0.6;
+    sidecar::save(&path, &recipe).unwrap();
+
+    let context = egui::Context::default();
+    let cache = Arc::new(foveonic::disk_cache::Cache::new());
+    let mut edits = Session::new(context.clone(), true, cache.clone());
+    recipe.exposure = 1.7;
+    edits.apply(path.clone(), recipe.clone());
+    edits.set_memory_only(true);
+
+    // Reopen the same folder for Import and let its scan read the old sidecar.
+    let exports = crate::rendering::worker::Exports::disconnected();
+    let mut review = crate::import_review::Review::new(exports, cache, context.clone());
+    let mut browser = Browser::new(context);
+    browser.import_mode = true;
+    browser.files = vec![path.clone()];
+    browser.reindex_files();
+    browser.marks.insert(path.clone(), Mark::Pick);
+    let destination = tempfile::tempdir().unwrap();
+    review.rescan(&mut browser, Some(destination.path()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !review.ready(&browser, &edits) {
+        review.update(&mut browser);
+        assert!(Instant::now() < deadline, "batch scan timed out");
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
+    }
+    settle_saves(&mut edits);
+    review.submit(
+        Default::default(),
+        &browser,
+        &edits,
+        &crate::processing::Settings {
+            copy_only: true,
+            ..Default::default()
+        },
+    );
+    while review.smoke_batch_progress().running {
+        assert!(Instant::now() < deadline, "copy timed out");
+        foveonic::platform::thread::sleep(Duration::from_millis(1));
+    }
+    let copied = sidecar::load(&destination.path().join("photo.x3f")).unwrap();
+    assert_eq!(copied.recipe().unwrap().exposure, 1.7);
 }
 
 #[test]
@@ -330,7 +379,7 @@ fn failed_saves_remain_visible_and_can_retry_latest_edits() {
     );
     session.retry();
     drop(session);
-    assert_eq!(sidecar::load(&input).unwrap().settings(), Some(settings));
+    assert_eq!(sidecar::load(&input).unwrap().recipe(), Some(settings));
 }
 
 #[test]
@@ -339,9 +388,9 @@ fn smoke_sessions_neither_read_nor_write_fixture_recipes() {
     let input = directory.input("a.x3f");
     fs::write(sidecar::path(&input), b"fixture recipe").unwrap();
     let mut session = session(false);
-    assert_eq!(load(&mut session, &input), Settings::new("", ""));
+    assert_eq!(load(&mut session, &input), Recipe::new("", ""));
     assert!(session.warning().is_none());
-    session.apply(input.clone(), Settings::new("Sunlight", "Standard"));
+    session.apply(input.clone(), Recipe::new("Sunlight", "Standard"));
     drop(session);
     assert_eq!(fs::read(sidecar::path(&input)).unwrap(), b"fixture recipe");
 }
@@ -432,12 +481,15 @@ fn a_saved_recipe_opens_with_only_its_familys_controls() {
     let mut saved = camera.clone();
     saved.exposure = 0.5;
     saved.merrill_noise_method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
-    saved.monochrome_smoothness = Some(0.25);
+    saved.monochrome_smooth_crisp = Some(0.25);
     sidecar::save(&path, &saved).unwrap();
     let opened = load(&mut session, &path);
     assert_eq!(opened.exposure, 0.5);
     assert_eq!(opened.merrill_noise_method, camera.merrill_noise_method);
-    assert_eq!(opened.monochrome_smoothness, camera.monochrome_smoothness);
+    assert_eq!(
+        opened.monochrome_smooth_crisp,
+        camera.monochrome_smooth_crisp
+    );
 }
 
 #[test]
@@ -509,7 +561,7 @@ fn a_recorded_exposure_beyond_the_quattro_range_opens_at_its_limit() {
 fn neutral_saved_recipe_is_not_reinitialized_from_capture() {
     let directory = Directory::new();
     let path = directory.input("neutral.x3f");
-    let saved = Settings::default();
+    let saved = Recipe::default();
     sidecar::save(&path, &saved).unwrap();
     let mut session = session(true);
     assert_eq!(load(&mut session, &path), saved);
@@ -562,7 +614,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     let directory = Directory::new();
     let a = directory.input("a.x3f");
     let b = directory.input("b.x3f");
-    let mut saved = Settings::new("Sunlight", "Standard");
+    let mut saved = Recipe::new("Sunlight", "Standard");
     saved.exposure = 0.3;
     sidecar::save(&a, &saved).unwrap();
     sidecar::save(&b, &saved).unwrap();
@@ -594,7 +646,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     let resolved = session.take_resolved(|_| true, |_| None);
     assert_eq!(resolved[0].settings, edited);
     drop(session);
-    assert_eq!(sidecar::load(&b).unwrap().settings(), Some(saved));
+    assert_eq!(sidecar::load(&b).unwrap().recipe(), Some(saved));
 }
 
 #[test]
@@ -610,20 +662,20 @@ fn malformed_recipes_open_with_defaults_and_a_warning_until_the_next_edit_replac
         let input = directory.input(name);
         fs::write(sidecar::path(&input), bytes).unwrap();
         let mut session = session(true);
-        assert_eq!(load(&mut session, &input), Settings::new("", ""), "{name}");
+        assert_eq!(load(&mut session, &input), Recipe::new("", ""), "{name}");
         assert!(
             session
                 .warning()
                 .is_some_and(|warning| warning.contains("opened with defaults")),
             "{name}"
         );
-        let edited = Settings::new("Shade", "Vivid");
+        let edited = Recipe::new("Shade", "Vivid");
         session.apply(input.clone(), edited.clone());
         settle_saves(&mut session);
         assert!(session.warning().is_none(), "{name}: the edit replaced it");
         drop(session);
         assert_eq!(
-            sidecar::load(&input).unwrap().settings(),
+            sidecar::load(&input).unwrap().recipe(),
             Some(edited),
             "{name}"
         );
@@ -636,7 +688,7 @@ fn a_recipe_that_cannot_be_read_opens_with_defaults_and_is_not_replaced() {
     use std::os::unix::fs::PermissionsExt;
     let directory = Directory::new();
     let input = directory.input("a.x3f");
-    let saved = Settings::new("Shade", "Vivid");
+    let saved = Recipe::new("Shade", "Vivid");
     sidecar::save(&input, &saved).unwrap();
     let recipe = sidecar::path(&input);
     fs::set_permissions(&recipe, fs::Permissions::from_mode(0o000)).unwrap();
@@ -644,13 +696,13 @@ fn a_recipe_that_cannot_be_read_opens_with_defaults_and_is_not_replaced() {
         return; // Permissions do not restrict this user, such as root.
     }
     let mut session = session(true);
-    assert_eq!(load(&mut session, &input), Settings::new("", ""));
+    assert_eq!(load(&mut session, &input), Recipe::new("", ""));
     assert!(session.warning().is_some());
-    session.apply(input.clone(), Settings::new("Sunlight", "Standard"));
+    session.apply(input.clone(), Recipe::new("Sunlight", "Standard"));
     failure(&mut session);
     drop(session);
     fs::set_permissions(&recipe, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(sidecar::load(&input).unwrap().settings(), Some(saved));
+    assert_eq!(sidecar::load(&input).unwrap().recipe(), Some(saved));
 }
 
 #[test]

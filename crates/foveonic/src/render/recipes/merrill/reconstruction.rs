@@ -11,14 +11,14 @@ use crate::{
     nodes::color::directional_banding::{Pass, Plane},
     noise::{Controls, Parameters},
     profile::Profile,
-    render::Settings,
+    render::RenderRequest,
     source::Result,
 };
 use std::sync::Arc;
 
 pub(super) struct Request<'a> {
     pub source: super::super::RecipeInput<'a>,
-    pub settings: &'a Settings,
+    pub settings: &'a RenderRequest,
     pub names: &'a [&'a str],
     pub space: crate::color_space::ColorSpace,
     pub preview: Option<&'a preview::Grid>,
@@ -73,7 +73,7 @@ pub(super) fn append(
     let native_params = profile.measure("prepare reference noise", || {
         crate::noise::prepare(
             request.source.metadata(),
-            &request.settings.white_balance,
+            &request.settings.recipe.white_balance,
             prepared_controls,
         )
     })?;
@@ -150,7 +150,7 @@ pub(super) fn append(
                 } else {
                     column_params
                 },
-                request.settings.merrill_banding,
+                request.settings.recipe.merrill_banding,
                 request.preview.map(|grid| grid.grid),
             )?),
         )?;
@@ -165,7 +165,7 @@ pub(super) fn append(
                 prepared: Arc::new(crate::noise::banding_parameters(
                     request.source.metadata(),
                     column_params,
-                    request.settings.merrill_banding,
+                    request.settings.recipe.merrill_banding,
                     None,
                 )?),
             };
