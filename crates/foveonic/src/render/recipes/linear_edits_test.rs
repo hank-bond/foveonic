@@ -543,8 +543,8 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
             highlights: -1.,
             whites: -0.63,
         };
-        s.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-        s.recipe.photographic.sharpening.amount = 0.;
+        s.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+        s.recipe.detail.sharpening.universal.amount = 0.;
         s.recipe.photographic.brightness = 0.25;
         let mut neutral = s.clone();
         neutral.recipe.photographic.brightness = 0.;
@@ -559,7 +559,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
         drop(plain);
         for amount in [0.21, 1., -1.] {
             s.recipe.photographic.local_contrast = amount;
-            s.recipe.photographic.sharpening.amount = 0.8;
+            s.recipe.detail.sharpening.universal.amount = 0.8;
             let mut a = engine
                 .render_artifacts(
                     &source,
@@ -616,7 +616,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
         let mut hidden = s.clone();
         hidden.recipe.tone_enabled = false;
         hidden.recipe.color_editor_enabled = false;
-        hidden.recipe.sharpening_enabled = false;
+        hidden.recipe.detail.sharpening.enabled = false;
         let bypass = engine
             .render_dng_base(&source, &hidden, &mut Profile::default())
             .unwrap();
@@ -689,13 +689,13 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
         settings.recipe.photographic.color_editor.bands[0].lightness = 0.4;
         settings.recipe.tonal_ranges.shadows = 0.3;
         settings.recipe.photographic.local_contrast = 0.2;
-        settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-        settings.recipe.photographic.sharpening.amount = 0.6;
+        settings.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+        settings.recipe.detail.sharpening.universal.amount = 0.6;
         let authored = serde_json::to_vec(&settings.recipe).unwrap();
         let mut explicit = settings.clone();
         explicit.recipe.tone_enabled = false;
         explicit.recipe.saturation_enabled = false;
-        explicit.recipe.sharpening_enabled = false;
+        explicit.recipe.detail.sharpening.enabled = false;
         let expected_image = engine
             .render_dng_base(&source, &explicit, &mut Profile::default())
             .unwrap();
@@ -878,16 +878,16 @@ fn original_reference_sharpening_bypass_matches_neutral_universal() {
             .into_request();
         settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
         settings.recipe.color_mode = family.default_color_mode(&source.metadata);
-        settings.recipe.sharpen_amount = Some(1.3);
-        settings.recipe.sharpening_enabled = false;
+        settings.recipe.detail.sharpening.camera_amount = Some(1.3);
+        settings.recipe.detail.sharpening.enabled = false;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
         let baseline = engine.readback_image(&image).unwrap();
         drop(image);
-        settings.recipe.sharpening_enabled = true;
-        settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-        settings.recipe.photographic.sharpening.amount = 0.;
+        settings.recipe.detail.sharpening.enabled = true;
+        settings.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+        settings.recipe.detail.sharpening.universal.amount = 0.;
         let image = engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -968,8 +968,8 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
     }
     settings.recipe.tonal_ranges.shadows = 0.2;
     settings.recipe.photographic.local_contrast = 0.2;
-    settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-    settings.recipe.photographic.sharpening.amount = 0.3;
+    settings.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+    settings.recipe.detail.sharpening.universal.amount = 0.3;
     let mut artifacts = engine
         .render_artifacts(
             &source,

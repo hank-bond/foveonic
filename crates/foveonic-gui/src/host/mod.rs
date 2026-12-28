@@ -1,5 +1,8 @@
 //! Starts the interface in a native window or a browser page, and owns the dialogs and storage location that differ between them.
 
+// A browser page can keep edits in page storage instead of the source folder.
+pub const UPGRADE_SIDECARS: bool = !cfg!(browser);
+
 pub mod appearance;
 #[cfg(browser)]
 mod browser;

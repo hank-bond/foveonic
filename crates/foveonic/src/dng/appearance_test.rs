@@ -264,8 +264,8 @@ fn classic_original_profile_appearance_residuals() {
     let source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
     let engine = Engine::test_executor();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
-    settings.recipe.sharpen_amount = Some(1.);
+    settings.recipe.set_layer_controls(Default::default());
+    settings.recipe.detail.sharpening.camera_amount = Some(1.);
     let mut reports = Vec::new();
     for adjusted in [false, true] {
         if adjusted {

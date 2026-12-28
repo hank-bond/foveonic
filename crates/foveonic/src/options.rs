@@ -92,7 +92,7 @@ mod tests {
         let defaults = parse(&[]);
         assert_eq!(defaults, camera);
         assert_eq!(defaults.rendering, Rendering::Monochrome);
-        assert!(defaults.reconstruction.is_some(), "Merrill noise reduction");
+        assert!(defaults.noise.enabled, "Merrill noise reduction");
         assert_eq!(defaults.white_balance, foveonic::render::AS_SHOT);
         assert_eq!(
             parse(&["--rendering", "color"]),
@@ -102,22 +102,13 @@ mod tests {
     }
 
     #[test]
-    fn noise_and_detail_turn_off_the_way_each_family_stores_off() {
-        assert!(settings(Classic, &[]).reconstruction.is_some());
-        assert_eq!(
-            settings(Classic, &["--no-reconstruction"]).reconstruction,
-            None
-        );
-        let off = settings(Merrill, &["--no-noise", "--no-detail-restoration"])
-            .reconstruction
-            .unwrap();
-        assert!(!off.noise_enabled && !off.detail_enabled);
-        // Merrill stores off by its own switches, so the Classic flag skips it.
-        let options = parse(&args(&["--no-reconstruction"])).unwrap();
-        let (merrill, skipped) =
-            camera_settings_with(&options.entries, &camera(Merrill, "Standard").record).unwrap();
-        assert!(merrill.reconstruction.is_some());
-        assert_eq!(skipped[0].why, Why::NotOffered);
+    fn the_noise_flag_reaches_every_family() {
+        for family in [Classic, Merrill, Quattro] {
+            assert!(settings(family, &[]).noise.enabled);
+            assert!(!settings(family, &["--no-noise"]).noise.enabled);
+        }
+        let off = settings(Merrill, &["--no-noise", "--no-detail-restoration"]);
+        assert!(!off.noise.enabled && !off.detail.restoration.enabled);
     }
 
     #[test]
@@ -130,15 +121,12 @@ mod tests {
         let options = parse(&args(&["--chroma-noise", "3"])).unwrap();
         let edited = camera_settings_with(&options.entries, &metadata.record)
             .unwrap()
-            .0
-            .reconstruction
-            .unwrap();
+            .0;
+        assert_eq!(edited.noise.chroma, 3);
+        assert_eq!(edited.noise.color_luminance, recorded.luminance);
         assert_eq!(
-            edited,
-            foveonic::noise::Controls {
-                chroma: 3,
-                ..recorded
-            }
+            edited.detail.restoration.color_smooth_crisp,
+            recorded.color_smooth_crisp
         );
     }
 
@@ -162,9 +150,9 @@ mod tests {
             [("/exposure_auto".into(), false.into())].into()
         );
         let banding = settings(Merrill, &["--merrill-banding-method", "directional"]);
-        assert!(banding.merrill_banding.enabled);
+        assert!(banding.noise.banding.enabled);
         assert_eq!(
-            banding.merrill_banding.method,
+            banding.noise.banding.method,
             MerrillBandingMethod::Directional
         );
         let haze = |flags: &[&str]| settings(Merrill, flags).dehaze.shadow;
@@ -209,28 +197,31 @@ mod tests {
         let section = parse(&args(&["--no-sharpening-section"])).unwrap();
         assert_eq!(off.entries, section.entries);
         let saved = settings(Merrill, &["--sharpen", "0.75", "--sharpen", "off"]);
-        assert_eq!(saved.sharpen_amount, Some(0.75));
-        assert!(!saved.sharpening_enabled);
+        assert_eq!(saved.detail.sharpening.camera_amount, Some(0.75));
+        assert!(!saved.detail.sharpening.enabled);
     }
 
     #[test]
-    fn sharpening_repair_and_color_sensitivity_write_their_fields() {
+    fn sharpening_and_color_sensitivity_write_their_fields() {
         for (option, amount) in [("auto", None), ("0", Some(0.)), ("0.75", Some(0.75))] {
             assert_eq!(
-                settings(Merrill, &["--sharpen", option]).sharpen_amount,
+                settings(Merrill, &["--sharpen", option])
+                    .detail
+                    .sharpening
+                    .camera_amount,
                 amount
             );
         }
-        use foveonic::render::RepairThreshold;
-        assert_eq!(settings(Merrill, &["--no-repair"]).repair, None);
-        assert_eq!(
-            settings(Merrill, &["--no-repair", "--repair"]).repair,
-            Some(RepairThreshold::Camera)
-        );
-        assert_eq!(
-            settings(Merrill, &["--repair-badness", "2"]).repair,
-            Some(RepairThreshold::Manual(2))
-        );
+        for retired in [
+            "--no-repair",
+            "--repair",
+            "--repair-badness",
+            "--no-reconstruction",
+            "--color-dq-gain",
+            "--corrections-section",
+        ] {
+            assert!(parse(&args(&[retired])).is_err());
+        }
         let lightness = [0.2, 0.1, 0., -0.3, 0., 0., 0.05, 0.1];
         let colors = settings(
             Merrill,

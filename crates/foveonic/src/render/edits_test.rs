@@ -18,12 +18,13 @@ fn classic_metadata() -> Metadata {
 
 #[test]
 fn numeric_snapshots_leave_authored_automatic_choices_unchanged() {
-    let settings = Recipe {
+    let mut settings = Recipe {
         exposure_auto: true,
         exposure: 0.123,
-        sharpening_enabled: false,
         ..Default::default()
     };
+    settings.noise.enabled = false;
+    settings.detail.sharpening.enabled = false;
     let before = settings.clone();
     let metadata = classic_metadata();
     let reset = editing_defaults(&settings, &metadata).unwrap();
@@ -31,33 +32,32 @@ fn numeric_snapshots_leave_authored_automatic_choices_unchanged() {
     assert_eq!(settings, before);
     assert_eq!(numeric.exposure, 1.5);
     assert!(numeric.exposure_auto);
-    assert_eq!(numeric.sharpen_amount, Some(1.));
-    assert!(numeric.reconstruction.is_none(), "Classic stays off");
-    assert_eq!(reset.sharpen_amount, Some(1.));
-    assert!(settings.sharpen_amount.is_none());
-    assert!(settings.reconstruction.is_none());
+    assert_eq!(numeric.detail.sharpening.camera_amount, Some(1.));
+    assert!(!numeric.noise.enabled, "Classic stays off");
+    assert_eq!(reset.detail.sharpening.camera_amount, Some(1.));
+    assert!(settings.detail.sharpening.camera_amount.is_none());
+    assert!(!settings.noise.enabled);
 }
 
 #[test]
 fn explicit_numeric_values_do_not_become_reset_values() {
     let mut settings = Recipe {
         exposure: -0.712345,
-        reconstruction: Some(Default::default()),
-        sharpen_amount: Some(0.37),
         highlight_threshold_ev: Some(0.8),
         highlight_amount: Some(0.42),
-        monochrome_smooth_crisp: Some(0.23),
         ..Default::default()
     };
+    settings.detail.sharpening.camera_amount = Some(0.37);
+    settings.detail.restoration.monochrome_smooth_crisp = Some(0.23);
     settings.dehaze.shadow = Some([0.1, 0.2, 0.3]);
     let metadata = classic_metadata();
     let reset = editing_defaults(&settings, &metadata).unwrap();
     let numeric = numeric_settings(&settings, Some(&metadata.record), Some(&reset));
     assert_eq!(numeric, settings);
-    assert_eq!(reset.sharpen_amount, Some(1.));
+    assert_eq!(reset.detail.sharpening.camera_amount, Some(1.));
     assert_eq!(reset.highlight_threshold_ev, Some(0.));
     assert_eq!(reset.highlight_amount, Some(1.));
-    assert_eq!(reset.monochrome_smooth_crisp, Some(0.5));
+    assert_eq!(reset.detail.restoration.monochrome_smooth_crisp, Some(0.5));
     assert!(reset.dehaze.shadow.is_none());
 }
 
@@ -125,12 +125,12 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
         &["Standard", "Vivid"],
     ));
     let camera = camera_settings(&metadata.record, None).unwrap();
-    let saved = Recipe {
+    let mut saved = Recipe {
         white_balance: "Tungsten".into(),
         exposure: 0.5,
-        monochrome_smooth_crisp: Some(0.25),
         ..camera.clone()
     };
+    saved.detail.restoration.monochrome_smooth_crisp = Some(0.25);
     assert!(saved.validate_for_camera(&metadata).is_err());
     let (taken, skipped) = RecipeDefaults::default()
         .open(Some(&saved), &metadata.record)
@@ -139,8 +139,8 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
     assert_eq!(taken.exposure, 0.5);
     assert_eq!(taken.white_balance, camera.white_balance);
     assert_eq!(
-        taken.monochrome_smooth_crisp,
-        camera.monochrome_smooth_crisp
+        taken.detail.restoration.monochrome_smooth_crisp,
+        camera.detail.restoration.monochrome_smooth_crisp
     );
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert_eq!(
@@ -152,12 +152,29 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
 }
 
 #[test]
+fn recommendations_wait_only_for_their_own_inputs() {
+    let record = classic_metadata().record;
+    let recipe = Recipe::default();
+    let recommendation = |id| {
+        super::super::controls::find(id)
+            .unwrap()
+            .automatic_number(&recipe, &record, None)
+    };
+    assert_eq!(
+        recommendation("/exposure"),
+        Some((recipe.exposure_auto, Some(1.5)))
+    );
+    assert_eq!(
+        recommendation("/detail/sharpening/camera_amount"),
+        Some((recipe.detail.sharpening.camera_amount.is_none(), None))
+    );
+}
+
+#[test]
 fn recommendations_follow_camera_support_and_remain_visible_in_manual_mode() {
     let metadata = classic_metadata();
-    let settings = Recipe {
-        sharpen_amount: Some(0.37),
-        ..Default::default()
-    };
+    let mut settings = Recipe::default();
+    settings.detail.sharpening.camera_amount = Some(0.37);
     let defaults = editing_defaults(&settings, &metadata).unwrap();
     let recommendation = |id| {
         super::super::controls::find(id).unwrap().automatic_number(
@@ -166,9 +183,12 @@ fn recommendations_follow_camera_support_and_remain_visible_in_manual_mode() {
             Some(&defaults),
         )
     };
-    assert_eq!(recommendation("/sharpen_amount"), Some((false, Some(1.))));
+    assert_eq!(
+        recommendation("/detail/sharpening/camera_amount"),
+        Some((false, Some(1.)))
+    );
     assert_eq!(recommendation("/highlight_threshold_ev"), None);
-    assert_eq!(recommendation("/color_dq_gain"), None);
+    assert!(super::super::controls::find("/color_dq_gain").is_none());
 }
 
 #[test]
@@ -198,7 +218,7 @@ fn control_sources_cover_implicit_numbers_and_the_requested_graph_output() {
     settings.recipe.dehaze.shadow = None;
     settings.request_editing_feedback();
     assert!(settings.parameters.dehaze_estimate);
-    settings.recipe.corrections_enabled = false;
+    settings.parameters.processing_sections.corrections = false;
     settings.request_editing_feedback();
     assert!(!settings.parameters.dehaze_estimate);
 }

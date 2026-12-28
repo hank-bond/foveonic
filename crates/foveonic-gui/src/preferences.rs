@@ -1218,7 +1218,7 @@ mod editing_order_tests {
         crate::editor::move_section(
             &mut prefs.editing_sections,
             EditingSection::ColorEditor,
-            EditingSection::Corrections,
+            EditingSection::Dehaze,
             true,
         );
         let saved = serde_json::to_vec(&prefs).unwrap();

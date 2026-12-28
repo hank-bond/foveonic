@@ -10,7 +10,7 @@
     "universal",
     "--tiff-color-space",
     "srgb",
-    "--reconstruction",
+    "--noise",
     "--highlight-mode",
     "color-field-local"
   ],

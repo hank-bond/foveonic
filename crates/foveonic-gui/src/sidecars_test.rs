@@ -26,7 +26,7 @@ impl Directory {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
-        fs::create_dir(path.join("foveonic")).unwrap();
+        fs::create_dir_all(sidecar::path(&path.join("photo.x3f")).parent().unwrap()).unwrap();
         Self(path)
     }
     fn input(&self, name: &str) -> PathBuf {
@@ -141,7 +141,10 @@ fn read_recipes_open_for_the_summary_the_caller_gives() {
     let [saved_path, fresh_path] = ["saved.x3f", "fresh.x3f"].map(|name| directory.input(name));
     let saved = Recipe {
         exposure: 0.3,
-        merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
+        noise: foveonic::render::Noise {
+            method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
+            ..Default::default()
+        },
         ..Default::default()
     };
     sidecar::save(&saved_path, &saved).unwrap();
@@ -167,7 +170,7 @@ fn read_recipes_open_for_the_summary_the_caller_gives() {
         defaults.open(Some(&saved), &quattro).unwrap().0
     );
     assert_eq!(
-        opened[&saved_path].merrill_noise_method,
+        opened[&saved_path].noise.method,
         foveonic::render::MerrillNoiseMethod::Reference,
         "a Quattro photo does not take a Merrill noise method"
     );
@@ -414,7 +417,7 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(fresh.reconstruction, Some(Default::default()), "{model}");
+        assert_eq!(fresh.noise, Default::default(), "{model}");
     }
 }
 
@@ -435,10 +438,7 @@ fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
     let mut session = session(true);
     let pasted: foveonic::render::controls::Entries = [
         ("/exposure".into(), serde_json::json!(0.5)),
-        (
-            "/merrill_noise_method".into(),
-            serde_json::json!("multiscale_rows"),
-        ),
+        ("/noise/method".into(), serde_json::json!("multiscale_rows")),
     ]
     .into();
     session.apply_unloaded(merrill.clone(), pasted.clone());
@@ -446,7 +446,12 @@ fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
     wait(&mut session, "the writer applied nothing", |session| {
         !session.applying()
     });
-    let (applied, kept) = session.take_applied();
+    let PasteReport {
+        applied,
+        kept,
+        warnings,
+    } = session.take_applied();
+    assert!(warnings.is_empty());
     assert_eq!(applied, [merrill.clone(), quattro.clone()].into());
     assert!(
         kept.iter().all(|(_, skipped)| !skipped.why.reported()),
@@ -459,11 +464,11 @@ fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
         (0.5, 0.5)
     );
     assert_eq!(
-        merrill_settings.merrill_noise_method,
+        merrill_settings.noise.method,
         foveonic::render::MerrillNoiseMethod::MultiscaleRows
     );
     assert_eq!(
-        quattro_settings.merrill_noise_method,
+        quattro_settings.noise.method,
         foveonic::render::MerrillNoiseMethod::default()
     );
 }
@@ -480,15 +485,15 @@ fn a_saved_recipe_opens_with_only_its_familys_controls() {
     let camera = load(&mut session, &path);
     let mut saved = camera.clone();
     saved.exposure = 0.5;
-    saved.merrill_noise_method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
-    saved.monochrome_smooth_crisp = Some(0.25);
+    saved.noise.method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
+    saved.detail.restoration.monochrome_smooth_crisp = Some(0.25);
     sidecar::save(&path, &saved).unwrap();
     let opened = load(&mut session, &path);
     assert_eq!(opened.exposure, 0.5);
-    assert_eq!(opened.merrill_noise_method, camera.merrill_noise_method);
+    assert_eq!(opened.noise.method, camera.noise.method);
     assert_eq!(
-        opened.monochrome_smooth_crisp,
-        camera.monochrome_smooth_crisp
+        opened.detail.restoration.monochrome_smooth_crisp,
+        camera.detail.restoration.monochrome_smooth_crisp
     );
 }
 
@@ -503,7 +508,7 @@ fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
     );
     let mut session = session(true);
     let mut settings = load(&mut session, &path);
-    assert!(settings.reconstruction.is_some());
+    assert!(settings.noise.enabled);
     drop(session);
     assert!(
         !sidecar::path(&path).exists(),
@@ -512,17 +517,16 @@ fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
 
     // Merrill stores off as controls with noise and detail disabled.
     let mut session = self::session(true);
-    let off = settings.reconstruction.as_mut().unwrap();
-    off.noise_enabled = false;
-    off.detail_enabled = false;
-    let off = settings.reconstruction;
+    settings.noise.enabled = false;
+    settings.detail.restoration.enabled = false;
+    let off = settings.clone();
     session.apply(path.clone(), settings);
     drop(session);
     let saved = fs::read(sidecar::path(&path)).unwrap();
-    assert_eq!(sidecar::decode(&saved).unwrap().reconstruction, off);
+    assert_eq!(sidecar::decode(&saved).unwrap(), off);
 
     let mut session = self::session(true);
-    assert_eq!(load(&mut session, &path).reconstruction, off);
+    assert_eq!(load(&mut session, &path), off);
     drop(session);
     assert_eq!(fs::read(sidecar::path(&path)).unwrap(), saved);
 }
@@ -542,7 +546,7 @@ fn fresh_capture_defaults_follow_the_recorded_adjustments() {
     assert_eq!(fresh.exposure, 0.75);
     assert_eq!(fresh.tone.contrast, -0.5);
     assert_eq!(fresh.saturation, 1.5);
-    assert_eq!(fresh.sharpen_amount, None);
+    assert_eq!(fresh.detail.sharpening.camera_amount, None);
 }
 
 #[test]
@@ -656,7 +660,7 @@ fn malformed_recipes_open_with_defaults_and_a_warning_until_the_next_edit_replac
         ("broken.x3f", b"broken recipe".as_slice()),
         (
             "future.x3f",
-            b"{\"format\":\"foveonic-editing\",\"version\":2}".as_slice(),
+            b"{\"format\":\"foveonic-editing\",\"version\":3}".as_slice(),
         ),
     ] {
         let input = directory.input(name);
@@ -738,4 +742,266 @@ fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
     if std::fs::hard_link(&original, path).is_err() {
         std::fs::copy(original, path).unwrap();
     }
+}
+
+fn open_folder(session: &mut Session, path: PathBuf, mode: crate::FolderMode) {
+    use crate::folder_loader::{Loader, Mode};
+    let loader = Loader::new(egui::Context::default(), session.enabled);
+    loader.request(path, Mode::Fixed(mode));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(reply) = crate::next_folder(&loader, session) {
+            assert_eq!(reply.result.unwrap().1, mode);
+            break;
+        }
+        assert!(Instant::now() < deadline, "folder did not open");
+        foveonic::platform::thread::yield_now();
+    }
+}
+
+/// Let the modal size itself, then click its actual button.
+fn answer_upgrade(session: &mut Session, label: &str) {
+    let ctx = egui::Context::default();
+    let mut frame = |events| {
+        let output = ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| session.upgrade_dialog(ui.ctx()),
+            )
+            .discard_textures();
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+    };
+    frame(vec![]);
+    let pos = frame(vec![]).unwrap_or_else(|| panic!("missing button {label}"));
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    frame(vec![button(true)]);
+    frame(vec![button(false)]);
+    assert!(frame(vec![]).is_none());
+}
+
+const EARLIER_RECIPE: &[u8] = include_bytes!("../../foveonic/src/sidecar/fixtures/editing-v1.json");
+
+#[test]
+#[ignore = "originals"]
+fn only_confirming_in_browse_upgrades_and_a_newer_edit_always_wins() {
+    use crate::FolderMode::{Browse, Import};
+    let directory = Directory::new();
+    let original = foveonic::test_originals().join("blue-parking-sign.x3f");
+    let photo = directory.input("one.x3f");
+    let other = directory.input("two.x3f");
+    for path in [&photo, &other] {
+        link_or_copy(&original, path);
+    }
+    let earlier = directory.input("foveonic/one.x3f.foveonic.json");
+    fs::write(&earlier, EARLIER_RECIPE).unwrap();
+    fs::write(
+        directory.input("foveonic/two.x3f.foveonic.json"),
+        EARLIER_RECIPE,
+    )
+    .unwrap();
+    let mut session = session(true);
+    open_folder(&mut session, directory.0.clone(), Browse);
+    let loaded = load(&mut session, &photo);
+    assert_eq!(loaded.detail.restoration.texture.fine, 1.75);
+    assert!(!sidecar::path(&photo).exists());
+    answer_upgrade(&mut session, "Not now");
+    assert!(!sidecar::path(&photo).exists());
+
+    open_folder(&mut session, photo.clone(), Browse);
+    assert_eq!(session.earlier.len(), 2);
+    open_folder(&mut session, directory.0.clone(), Import);
+    assert!(session.earlier.is_empty());
+    let mut temporary = load(&mut session, &photo);
+    assert_eq!(temporary, loaded);
+    temporary.exposure = 0.5;
+    session.apply(photo.clone(), temporary);
+    session.commit(false);
+    open_folder(&mut session, directory.0.clone(), Browse);
+    assert_eq!(load(&mut session, &photo), loaded);
+    assert!(!sidecar::path(&photo).exists());
+
+    // Another writer saved after discovery but before confirmation.
+    let mut current = loaded.clone();
+    current.exposure = 1.25;
+    sidecar::save(&other, &current).unwrap();
+    answer_upgrade(&mut session, "Save copies");
+    drop(session);
+    assert_eq!(sidecar::load(&photo).unwrap().recipe(), Some(loaded));
+    assert_eq!(sidecar::load(&other).unwrap().recipe(), Some(current));
+    assert_eq!(fs::read(earlier).unwrap(), EARLIER_RECIPE);
+}
+
+#[test]
+#[ignore = "originals"]
+fn declining_the_upgrade_still_saves_an_ordinary_edit_in_browse() {
+    let directory = Directory::new();
+    let photo = directory.input("photo.x3f");
+    link_or_copy(
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
+        &photo,
+    );
+    let earlier = directory.input("foveonic/photo.x3f.foveonic.json");
+    fs::write(&earlier, EARLIER_RECIPE).unwrap();
+    let mut session = session(true);
+    open_folder(&mut session, directory.0.clone(), crate::FolderMode::Browse);
+    answer_upgrade(&mut session, "Not now");
+    let mut edited = load(&mut session, &photo);
+    assert!(!sidecar::path(&photo).exists());
+    edited.exposure = 0.7;
+    session.apply(photo.clone(), edited.clone());
+    session.commit(false);
+    settle_saves(&mut session);
+    assert_eq!(sidecar::load(&photo).unwrap().recipe(), Some(edited));
+    assert_eq!(fs::read(earlier).unwrap(), EARLIER_RECIPE);
+    open_folder(&mut session, directory.0.clone(), crate::FolderMode::Browse);
+    assert!(session.earlier.is_empty());
+}
+
+#[test]
+fn browse_skips_an_unreadable_earlier_recipe_when_offering_upgrades() {
+    let directory = Directory::new();
+    let photo = directory.input("photo.x3f");
+    fs::write(&photo, []).unwrap();
+    let earlier = directory.input("foveonic/photo.x3f.foveonic.json");
+    fs::write(&earlier, b"{").unwrap();
+    let mut session = session(true);
+    open_folder(&mut session, directory.0.clone(), crate::FolderMode::Browse);
+    assert!(session.earlier.is_empty());
+    assert!(!sidecar::path(&photo).exists());
+    assert_eq!(fs::read(&earlier).unwrap(), b"{");
+}
+
+#[test]
+#[ignore = "originals"]
+fn unopened_paste_only_saves_an_actual_edit() {
+    let directory = Directory::new();
+    let photo = directory.input("photo.x3f");
+    link_or_copy(
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
+        &photo,
+    );
+    let broken = directory.input("broken.x3f");
+    fs::write(&broken, b"truncated").unwrap();
+    for name in ["photo", "broken"] {
+        fs::write(
+            directory.input(&format!("foveonic/{name}.x3f.foveonic.json")),
+            EARLIER_RECIPE,
+        )
+        .unwrap();
+    }
+    let mut editor = session(true);
+    for (path, id) in [
+        (&photo, "/detail/restoration/texture/fine"),
+        (&photo, "/detail/restoration/color_smooth_crisp"),
+        (&broken, "/exposure"),
+    ] {
+        editor.apply_unloaded(path.clone(), [(id.into(), serde_json::json!(1.75))].into());
+    }
+    wait(&mut editor, "pastes did not finish", |s| !s.applying());
+    drop(editor);
+    assert!(!sidecar::path(&broken).exists());
+    assert!(!sidecar::path(&photo).exists());
+}
+
+#[test]
+fn a_turn_cannot_mask_earlier_edits_when_the_source_cannot_be_read() {
+    use crate::{
+        browser::Summary,
+        multi_edit_runtime::{Change, Runtime},
+    };
+    let directory = Directory::new();
+    let photo = directory.input("photo.x3f");
+    fs::write(&photo, []).unwrap();
+    let earlier = directory.input("foveonic/photo.x3f.foveonic.json");
+    fs::write(&earlier, EARLIER_RECIPE).unwrap();
+    let mut session = session(true);
+    let mut runtime = Runtime::default();
+    let paths = std::slice::from_ref(&photo);
+    runtime.sync(paths, paths, 1, &mut session);
+    wait(&mut session, "missing read failure", |session| {
+        session.warning().is_some()
+    });
+    runtime.resolve(|_| Summary::Unreadable, &mut session);
+    assert!(runtime
+        .edit(
+            paths,
+            &Change::Turn { clockwise: true },
+            &|_| None,
+            &mut session
+        )
+        .render_changed());
+    failure(&mut session);
+    assert!(!sidecar::path(&photo).exists());
+    assert_eq!(fs::read(earlier).unwrap(), EARLIER_RECIPE);
+}
+
+#[test]
+#[ignore = "originals"]
+fn unloaded_paste_reports_replacing_a_newer_recipe() {
+    let directory = Directory::new();
+    let photo = directory.input("merrill.x3f");
+    link_or_copy(
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
+        &photo,
+    );
+    let dest = sidecar::path(&photo);
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    fs::write(&dest, br#"{"version":999,"edit":"future"}"#).unwrap();
+    let mut session = session(true);
+    session.apply_unloaded(
+        photo.clone(),
+        [("/exposure".into(), serde_json::json!(0.5))].into(),
+    );
+    wait(&mut session, "paste timed out", |session| {
+        !session.applying()
+    });
+    settle_saves(&mut session);
+    assert_eq!(
+        sidecar::load(&photo).unwrap().recipe().unwrap().exposure,
+        0.5
+    );
+    let report = session.take_applied();
+    assert_eq!(report.applied, [photo].into());
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].contains("newer"));
+    assert!(!session.can_retry());
+}
+
+#[test]
+fn unloaded_paste_reports_a_missing_photo_as_a_failure() {
+    let directory = Directory::new();
+    let path = directory.input("disappeared.x3f");
+    let mut session = session(true);
+    session.apply_unloaded(
+        path.clone(),
+        [("/exposure".into(), serde_json::json!(0.5))].into(),
+    );
+    session.resolve_settings(std::slice::from_ref(&path));
+    wait(&mut session, "paste timed out", |s| {
+        !s.applying() && !s.resolved.is_empty()
+    });
+    let report = session.take_applied();
+    assert!(report.applied.is_empty());
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].contains("disappeared.x3f"));
+    assert!(!session.can_retry());
+    assert!(session.unsaved.is_empty());
 }

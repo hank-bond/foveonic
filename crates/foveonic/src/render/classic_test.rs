@@ -8,10 +8,10 @@ use crate::{inspection::Content, source::Source};
 fn classic_original_inspection_session_and_tiff() {
     let source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     // The recovered neutral request adds one unit of signed root-space detail.
-    settings.recipe.sharpen_amount = Some(1.);
+    settings.recipe.detail.sharpening.camera_amount = Some(1.);
     let engine = Engine::test_executor();
     let mut profile = Profile::default();
     let names = [
@@ -162,7 +162,7 @@ fn classic_gain_inspection_stops_before_root_detail() {
     metadata.redescribe();
     let engine = Engine::test_executor();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = None;
+    settings.recipe.noise.enabled = false;
     for divisor in [1, 4] {
         settings.parameters.working_scale = Scale::new(divisor).unwrap();
         let gained = engine
@@ -202,8 +202,8 @@ fn classic_low_iso_filter_toggle_preserves_photographic_and_dng_brightness() {
     let mut means = Vec::new();
     for enabled in [false, true] {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = enabled.then(Default::default);
-        settings.recipe.sharpen_amount = Some(0.);
+        settings.recipe.noise.enabled = enabled;
+        settings.recipe.detail.sharpening.camera_amount = Some(0.);
         let mut profile = Profile::default();
         let photograph = engine
             .render_artifacts(&source, &settings, &["final"], &mut profile)
@@ -246,8 +246,8 @@ fn classic_monochrome_original_renders_and_ignores_color_wb() {
     let engine = Engine::test_executor();
     let mut settings = RenderRequest::new("Auto", "Standard");
     settings.recipe.rendering = Rendering::Monochrome;
-    settings.recipe.reconstruction = Some(Default::default());
-    settings.recipe.sharpen_amount = Some(1.);
+    settings.recipe.noise.enabled = true;
+    settings.recipe.detail.sharpening.camera_amount = Some(1.);
     settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     let high_iso = source.metadata.scalar("CaptureISO").unwrap() >= 400.;
     let codes_name = if high_iso {

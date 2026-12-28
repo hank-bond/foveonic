@@ -1,93 +1,6 @@
-//! Checks batch output naming under both conflict policies and the checks an export plan makes before rendering.
+//! Checks conversion destinations and recipe validation before rendering.
 
 use super::*;
-
-#[test]
-fn repeated_processing_uses_free_output_names() {
-    let folder = tempfile::tempdir().unwrap();
-    let source = Path::new("card/photo.x3f");
-    for name in ["photo.dng", "photo-1.dng"] {
-        let output = output_path(
-            source,
-            folder.path(),
-            Format::Dng,
-            ConflictPolicy::Rename,
-            &Reserved::default(),
-        )
-        .unwrap();
-        assert_eq!(output, folder.path().join(name));
-        std::fs::write(output, b"existing output").unwrap();
-    }
-    assert_eq!(
-        output_path(
-            source,
-            folder.path(),
-            Format::Tiff,
-            ConflictPolicy::Rename,
-            &Reserved::default()
-        )
-        .unwrap(),
-        folder.path().join("photo.tiff")
-    );
-    assert_eq!(
-        std::fs::read(folder.path().join("photo.dng")).unwrap(),
-        b"existing output"
-    );
-}
-
-#[test]
-fn overwrite_reuses_existing_names_but_never_collides_with_another_photo_in_the_batch() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("photo.dng");
-    std::fs::write(&path, b"previous render").unwrap();
-    let source = Path::new("folder/photo.x3f");
-    assert_eq!(
-        output_path(
-            source,
-            folder.path(),
-            Format::Dng,
-            ConflictPolicy::Overwrite,
-            &Reserved::default()
-        )
-        .unwrap(),
-        path
-    );
-    let reserved = [&path].into_iter().collect();
-    assert_eq!(
-        output_path(
-            source,
-            folder.path(),
-            Format::Dng,
-            ConflictPolicy::Overwrite,
-            &reserved
-        )
-        .unwrap(),
-        folder.path().join("photo-1.dng")
-    );
-}
-
-#[test]
-fn sources_that_differ_only_by_case_get_distinct_names() {
-    let folder = tempfile::tempdir().unwrap();
-    let first = output_path(
-        Path::new("one/IMG.X3F"),
-        folder.path(),
-        Format::Tiff,
-        ConflictPolicy::Overwrite,
-        &Reserved::default(),
-    )
-    .unwrap();
-    let second = output_path(
-        Path::new("two/img.x3f"),
-        folder.path(),
-        Format::Tiff,
-        ConflictPolicy::Overwrite,
-        &[&first].into_iter().collect(),
-    )
-    .unwrap();
-    assert_eq!(first, folder.path().join("IMG.tiff"));
-    assert_eq!(second, folder.path().join("img-1.tiff"));
-}
 
 /// A choice the camera does not offer would fail partway through the render,
 /// so planning refuses it, naming the field and camera. The app and the
@@ -180,11 +93,12 @@ fn a_conversion_writes_beside_each_original_into_a_folder_or_to_a_file() {
     let input = root.path().join("card").join("photo.x3f");
     let path = |destination: Destination| {
         destination
-            .path(
+            .plan(
                 &input,
                 Format::Jpeg,
                 ConflictPolicy::Rename,
-                &Reserved::default(),
+                &mut Reservations::new([&input]).unwrap(),
+                Ok,
             )
             .unwrap()
     };
@@ -250,14 +164,16 @@ fn a_missing_preset_or_one_file_for_two_photos_fails_before_any_photo() {
 fn a_photo_without_a_sidecar_has_no_saved_recipe_and_a_malformed_one_fails() {
     let folder = tempfile::tempdir().unwrap();
     let input = folder.path().join("photo.x3f");
-    assert!(saved_recipe(&input).unwrap().is_none());
+    assert!(saved_recipe(crate::sidecar::load(&input).unwrap())
+        .unwrap()
+        .is_none());
     let sidecar = crate::sidecar::path(&input);
     std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
     std::fs::write(&sidecar, b"{not a recipe").unwrap();
-    assert!(saved_recipe(&input).is_err());
+    assert!(saved_recipe(crate::sidecar::load(&input).unwrap()).is_err());
     crate::sidecar::save(&input, &crate::render::Recipe::default()).unwrap();
     assert_eq!(
-        saved_recipe(&input).unwrap(),
+        saved_recipe(crate::sidecar::load(&input).unwrap()).unwrap(),
         Some(crate::render::Recipe::default())
     );
 }
@@ -370,4 +286,52 @@ fn a_refused_manual_override_keeps_auto_and_accepts_shadows() {
     assert_eq!(settings.tone.shadows, 0.25);
     assert!(settings.exposure_auto);
     assert_eq!(settings.exposure, 0.25);
+}
+
+#[test]
+#[ignore = "originals"]
+fn frozen_and_saved_edits_report_the_same_unsupported_camera_choice() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let photo = directory.path().join("photo.x3f");
+    std::fs::copy(
+        crate::test_originals().join("blue-parking-sign.x3f"),
+        &photo,
+    )?;
+    // This white balance comes from a Quattro, the photograph from a Merrill.
+    let mut recipe = render::Recipe::new("AutoLSP", "Standard");
+    recipe.tone.shadows = 0.25;
+    crate::sidecar::save(&photo, &recipe)?;
+    let conversion = conversion(RecipeSource::Sidecar, Destination::BesideOriginals);
+    let (saved, skipped) = plan_conversion(
+        std::slice::from_ref(&photo),
+        &conversion,
+        &Library::default(),
+    )?
+    .pop()
+    .unwrap()?;
+    let batch = BatchOutput {
+        format: Some(conversion.format),
+        parameters: conversion.parameters,
+        options: conversion.options,
+    };
+    let plan = plan_frozen(
+        std::iter::once((photo.as_path(), &recipe)),
+        directory.path(),
+        None,
+        &batch,
+    )?
+    .next()
+    .unwrap()?;
+    let (frozen, refused) = plan.render.unwrap();
+    assert!(
+        skipped
+            .iter()
+            .any(|entry| entry.id == "/white_balance" && entry.why.reported()),
+        "{skipped:?}"
+    );
+    assert_eq!(refused, skipped);
+    assert_eq!(frozen.settings, saved.settings);
+    assert_eq!(frozen.settings.recipe.tone.shadows, 0.25);
+    assert!(!frozen.output().path.exists());
+    Ok(())
 }

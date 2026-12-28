@@ -6,6 +6,7 @@ rust-version = "1.88"
 publish = false
 
 [dependencies]
+foveonic-widgets = { path = "../foveonic-widgets" }
 foveonic = { path = "../foveonic" }
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "persistence", "wgpu_no_default_features", "x11", "wayland"] }
 # eframe's `wgpu` feature, without WebGL: the engine needs WebGPU compute in a browser.

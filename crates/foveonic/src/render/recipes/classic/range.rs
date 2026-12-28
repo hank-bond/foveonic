@@ -145,8 +145,7 @@ pub(super) fn controls(
     // Each inline fallback below is the reference descriptor default for the
     // adjacent CAMF name. Numerical modes remain independent of camera identity.
     Ok(Controls {
-        enabled: settings.parameters.processing_sections.noise
-            && settings.recipe.reconstruction.is_some(),
+        enabled: settings.noise_enabled(),
         downsample: scalar(
             m,
             "DownSampleFactor",

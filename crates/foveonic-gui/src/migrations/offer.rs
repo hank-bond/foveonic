@@ -92,6 +92,10 @@ impl Offer {
         }
     }
 
+    pub fn asking(&self) -> bool {
+        self.asking
+    }
+
     /// The startup question, while it is open.
     pub fn dialog(&self, ctx: &egui::Context) -> Option<Choice> {
         if !self.asking {

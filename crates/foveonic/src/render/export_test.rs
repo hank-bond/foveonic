@@ -508,18 +508,14 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
     for route in 0..3 {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.output_size = Some([64, 96]);
-        settings.recipe.sharpen_amount = None;
-        if route == 1 {
-            settings.recipe.reconstruction = Some(Default::default());
-        }
+        settings.recipe.detail.sharpening.camera_amount = None;
+        settings.recipe.noise.enabled = route != 0;
         if route == 2 {
             settings.recipe.rendering = Rendering::Monochrome;
         }
         for choice in [0, 2, 4] {
-            if let Some(controls) = &mut settings.recipe.reconstruction {
-                controls.luminance = choice;
-            }
-            settings.recipe.monochrome.noise = choice;
+            settings.recipe.noise.color_luminance = choice;
+            settings.recipe.noise.monochrome_luminance = choice;
             let amount = settings
                 .recipe
                 .effective_sharpen_amount(&session.source.metadata)
@@ -528,7 +524,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
             let automatic = render(&mut session, &settings);
             let before = engine.readback_image(&automatic).unwrap();
             let mut manual = settings.clone();
-            manual.recipe.sharpen_amount = Some(amount);
+            manual.recipe.detail.sharpening.camera_amount = Some(amount);
             let matched = render(&mut session, &manual);
             assert!(
                 engine.readback_image(&matched).unwrap() == before,
@@ -554,7 +550,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
                 "cached/fresh Auto differ"
             );
             drop(fresh);
-            manual.recipe.sharpen_amount = Some(0.);
+            manual.recipe.detail.sharpening.camera_amount = Some(0.);
             let _off = render(&mut session, &manual);
             assert!(
                 engine.readback_image(&automatic).unwrap() == before,
@@ -566,7 +562,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
             .unwrap();
         let before = engine.readback_image(&base).unwrap();
         let mut manual = settings.clone();
-        manual.recipe.sharpen_amount = Some(
+        manual.recipe.detail.sharpening.camera_amount = Some(
             settings
                 .recipe
                 .effective_sharpen_amount(&session.source.metadata)

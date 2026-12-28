@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn catalogue_follows_iso_and_enabled_operations() {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         let low = metadata(100., 128., 0.);
         let names = outputs(Some(&low), &settings);
         assert!(names.contains(&"red-detail.layers"));
@@ -153,7 +153,7 @@ mod tests {
         assert!(!names.contains(&"color.codes"));
         assert!(!names.contains(&"chroma.layers"));
         assert_eq!(comparison(&high, &settings, "reconstruction.codes"), None);
-        settings.recipe.reconstruction = None;
+        settings.recipe.noise.enabled = false;
         assert!(!outputs(Some(&low), &settings).contains(&"reconstruction.codes"));
         assert!(!outputs(Some(&low), &settings).contains(&"chroma.layers"));
         assert!(outputs(Some(&low), &settings).contains(&"color.gained-codes"));
@@ -175,7 +175,7 @@ mod tests {
     fn monochrome_catalogue_matches_its_functional_stage_selection() {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.recipe.rendering = crate::render::Rendering::Monochrome;
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         let low = metadata(100., 128., 0.);
         let names = outputs(Some(&low), &settings);
         assert!(names.contains(&"chroma.small-layers"));
@@ -196,7 +196,7 @@ mod tests {
         let high = metadata(3200., 128., 0.);
         assert!(outputs(Some(&high), &settings).contains(&"reconstruction.codes"));
         assert!(!outputs(Some(&high), &settings).contains(&"color.codes"));
-        settings.recipe.reconstruction = None;
+        settings.recipe.noise.enabled = false;
         assert!(!outputs(Some(&low), &settings).contains(&"chroma.small-layers"));
         assert!(!outputs(Some(&low), &settings).contains(&"color.gained-codes"));
         // The high-ISO color conversion still runs without spatial filtering.
@@ -208,7 +208,7 @@ mod tests {
     fn every_catalogued_output_renders() {
         let source = crate::source::Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         let names = outputs(Some(&source.metadata), &settings);
         // Final aliases the photographic tone output. Request each alias separately.
         let intermediate: Vec<_> = names

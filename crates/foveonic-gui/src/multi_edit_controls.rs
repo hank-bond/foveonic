@@ -3,14 +3,24 @@
 use eframe::egui;
 use foveonic::render::{controls, Recipe};
 use foveonic::source::{Metadata, MetadataSummary};
+use foveonic_widgets::{Automatic, Gesture, Number};
 use serde::Serialize;
 use serde_json::Value;
 use std::{ops::RangeInclusive, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NumberChange {
-    Drag { start: Arc<[f64]>, offset: f64 },
+    Drag {
+        start: Arc<[f64]>,
+        offset: f64,
+    },
     Relative(f64),
+    Nudge {
+        coarse: f64,
+        fine: f64,
+        step: Option<f64>,
+        integral: bool,
+    },
     Set(f64),
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -37,24 +47,97 @@ impl Mapping {
         }
     }
 }
+/// The recipe field a widget addresses on each participating photograph.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Binding {
+    Fixed(String),
+    ByRendering {
+        color: &'static str,
+        monochrome: &'static str,
+    },
+    ByCaptureOrientation {
+        upright: String,
+        quarter_turn: String,
+    },
+}
+
+impl From<String> for Binding {
+    fn from(pointer: String) -> Self {
+        Self::Fixed(pointer)
+    }
+}
+
+impl From<&str> for Binding {
+    fn from(pointer: &str) -> Self {
+        Self::Fixed(pointer.to_owned())
+    }
+}
+
+impl Binding {
+    pub fn for_target(&self, target: &Target) -> &str {
+        self.resolve(&target.settings, target.camera.as_ref().map(Camera::record))
+    }
+
+    pub fn resolve(&self, settings: &Recipe, record: Option<&MetadataSummary>) -> &str {
+        match self {
+            Self::Fixed(pointer) => pointer,
+            Self::ByCaptureOrientation {
+                upright,
+                quarter_turn,
+            } => {
+                let capture = record.expect("orientation controls require a camera record");
+                if capture.extent.orientation.is_multiple_of(180) {
+                    upright
+                } else {
+                    quarter_turn
+                }
+            }
+            Self::ByRendering { color, monochrome } => {
+                if settings.is_monochrome() {
+                    monochrome
+                } else {
+                    color
+                }
+            }
+        }
+    }
+
+    fn check(&self) {
+        match self {
+            Self::Fixed(pointer) => check_path(pointer),
+            Self::ByCaptureOrientation {
+                upright,
+                quarter_turn,
+            } => {
+                check_path(upright);
+                check_path(quarter_turn);
+            }
+            Self::ByRendering { color, monochrome } => {
+                check_path(color);
+                check_path(monochrome);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Reset {
-        pointer: String,
+        pointer: Binding,
         camera: bool,
     },
     Optional {
-        pointer: String,
+        pointer: Binding,
         enabled: bool,
     },
     Number {
-        pointer: String,
+        pointer: Binding,
         change: NumberChange,
         range: [f64; 2],
         mapping: Mapping,
     },
     Assign {
-        pointer: String,
+        pointer: Binding,
         value: Value,
     },
 }
@@ -82,18 +165,27 @@ impl Edit {
             value: serde_json::to_value(value).expect("recipe fields serialize"),
         }
     }
-    pub fn can_apply(&self, values: &Value) -> bool {
+    pub fn can_apply(
+        &self,
+        values: &Value,
+        settings: &Recipe,
+        record: Option<&MetadataSummary>,
+    ) -> bool {
         match self {
-            Self::Number { pointer, .. } => values.pointer(pointer).is_some_and(Value::is_number),
+            Self::Number { pointer, .. } => values
+                .pointer(pointer.resolve(settings, record))
+                .is_some_and(Value::is_number),
             Self::Optional {
                 pointer,
                 enabled: true,
-            } => values.pointer(pointer).is_some_and(|v| !v.is_null()),
+            } => values
+                .pointer(pointer.resolve(settings, record))
+                .is_some_and(|v| !v.is_null()),
             _ => true,
         }
     }
 
-    pub fn pointer(&self) -> &str {
+    pub fn binding(&self) -> &Binding {
         match self {
             Self::Number { pointer, .. }
             | Self::Reset { pointer, .. }
@@ -103,31 +195,58 @@ impl Edit {
     }
 }
 
+/// A numeric row names its amount and any separate Auto switch together.
+pub struct Amount<T> {
+    field: Field<T>,
+    switch: Option<Field<bool>>,
+}
+impl<T> Amount<T> {
+    const fn new(pointer: &'static str) -> Self {
+        Self {
+            field: Field::new(pointer),
+            switch: None,
+        }
+    }
+}
+
 /// Fields that writers set as a whole.
 pub mod field {
-    use super::Field;
+    use super::{Amount, Field};
     use foveonic::render::{
-        AdvancedColorControls, AutoExposureCompensation, RepairThreshold, WhiteBalanceBias,
+        AdvancedColorControls, AutoExposureCompensation, MerrillBandingControls,
+        MerrillSpeckleControls, Noise, Restoration, Sharpening, WhiteBalanceBias,
     };
     pub const WHITE_BALANCE_BIAS: Field<WhiteBalanceBias> = Field::new("/white_balance_bias");
     pub const DEHAZE_SHADOW: Field<Option<[f32; 3]>> = Field::new("/dehaze/shadow");
     pub const COLOR_RANGES: Field<AdvancedColorControls> =
         Field::new("/photographic/color_editor/advanced");
     pub const PREVENT_COLOR_CLIPPING: Field<bool> = Field::new("/prevent_color_clipping");
-    pub const EXPOSURE: Field<f32> = Field::new("/exposure");
+    pub const EXPOSURE: Amount<f32> = Amount {
+        field: Field::new("/exposure"),
+        switch: Some(EXPOSURE_AUTO),
+    };
     pub const EXPOSURE_AUTO: Field<bool> = Field::new("/exposure_auto");
     pub const EXPOSURE_AUTO_COMPENSATION: Field<AutoExposureCompensation> =
         Field::new("/exposure_auto_compensation");
+    pub const CONTRAST: Amount<f64> = Amount::new("/tone/contrast");
+    pub const SHADOWS: Amount<f64> = Amount::new("/tone/shadows");
+    pub const HIGHLIGHTS: Amount<f64> = Amount::new("/tone/highlights");
+    pub const HDR_SHADOWS: Amount<f32> = Amount::new("/tonal_ranges/shadows");
+    pub const HDR_HIGHLIGHTS: Amount<f32> = Amount::new("/tonal_ranges/highlights");
+    pub const HDR_BLACKS: Amount<f32> = Amount::new("/tonal_ranges/blacks");
+    pub const HDR_WHITES: Amount<f32> = Amount::new("/tonal_ranges/whites");
+    pub const BRIGHTNESS: Amount<f32> = Amount::new("/photographic/brightness");
+    pub const CLARITY: Amount<f32> = Amount::new("/photographic/local_contrast");
     pub const TONE_ENABLED: Field<bool> = Field::new("/tone_enabled");
     pub const SATURATION_ENABLED: Field<bool> = Field::new("/saturation_enabled");
     pub const COLOR_EDITOR_ENABLED: Field<bool> = Field::new("/color_editor_enabled");
-    pub const SHARPENING_ENABLED: Field<bool> = Field::new(super::Recipe::SHARPENING_ENABLED.id);
-    pub const CORRECTIONS_ENABLED: Field<bool> = Field::new("/corrections_enabled");
-    pub const DESPECKLE: Field<bool> = Field::new("/despeckle");
+    pub const SHARPENING_ENABLED: Field<bool> = Field::new(Sharpening::ENABLED.id);
+    pub const NOISE_ENABLED: Field<bool> = Field::new(Noise::ENABLED.id);
+    pub const DETAIL_ENABLED: Field<bool> = Field::new(Restoration::ENABLED.id);
+    pub const SPECKLES_ENABLED: Field<bool> = Field::new(MerrillSpeckleControls::ENABLED.id);
     pub const HIGHLIGHT_RESTORATION: Field<bool> = Field::new("/highlight_restoration");
-    pub const REPAIR: Field<Option<RepairThreshold>> = Field::new("/repair");
-    pub const ROW_CORRECTION: Field<bool> = Field::new("/row_correction");
-    pub const BANDING_ENABLED: Field<bool> = Field::new("/merrill_banding/enabled");
+    pub const ROW_CORRECTION: Field<bool> = Field::new(MerrillBandingControls::ROW_CORRECTION.id);
+    pub const BANDING_ENABLED: Field<bool> = Field::new(MerrillBandingControls::ENABLED.id);
 }
 /// Project ordered widget edits onto the complete controls they touch.
 pub fn assignments(
@@ -140,7 +259,8 @@ pub fn assignments(
 ) -> Result<controls::Entries, controls::Skipped> {
     let mut exposure_auto = None;
     for edit in edits {
-        if let Edit::Assign { pointer, value } = edit {
+        let pointer = edit.binding().resolve(settings, Some(record));
+        if let Edit::Assign { value, .. } = edit {
             if encoded.pointer(pointer).is_none() {
                 if let Some((parent, key)) = pointer.rsplit_once('/') {
                     if let Some(object) = encoded.pointer_mut(parent).and_then(Value::as_object_mut)
@@ -150,23 +270,26 @@ pub fn assignments(
                 }
             }
         }
-        let Some(slot) = encoded.pointer_mut(edit.pointer()) else {
+        let Some(slot) = encoded.pointer_mut(pointer) else {
             continue;
         };
         let next = match edit {
-            Edit::Reset { pointer, camera } => {
-                let recipe = crate::editor::reset_recipe(
+            Edit::Reset { camera, .. } => {
+                let (recipe, skipped) = crate::editor::reset_recipe(
                     record,
                     settings,
                     false,
                     (!camera).then_some(defaults),
                 )
                 .map_err(|error| controls::Skipped {
-                    id: pointer.clone(),
+                    id: pointer.to_owned(),
                     value: Value::Null,
                     why: controls::Why::Invalid(error.to_string()),
                 })?;
-                if pointer == field::EXPOSURE.id() {
+                if let Some(refused) = skipped.into_iter().find(|skip| skip.id == pointer) {
+                    return Err(refused);
+                }
+                if pointer == field::EXPOSURE.field.id() {
                     exposure_auto = Some(recipe.exposure_auto);
                 }
                 let mut recipe = serde_json::to_value(recipe).expect("a recipe serializes");
@@ -176,7 +299,7 @@ pub fn assignments(
                 // Related controls can narrow the legal range independently on each photo.
                 if let (Some(amount), Some(bounds)) = (
                     value.as_f64(),
-                    crate::multi_edit_runtime::dependent_range(pointer, settings),
+                    foveonic::render::controls::dependent_range(pointer, settings),
                 ) {
                     let limited = amount.clamp(bounds[0], bounds[1]);
                     if limited != amount {
@@ -196,20 +319,11 @@ pub fn assignments(
                 change,
                 range,
                 mapping,
-                pointer,
+                ..
             } => {
                 let Some(old) = slot.as_f64() else { continue };
-                let start = match change {
-                    NumberChange::Drag { start, .. } => start[index],
-                    _ => old,
-                };
-                let bounds = crate::multi_edit_runtime::control_range(
-                    pointer,
-                    settings,
-                    record,
-                    Some(start),
-                )
-                .unwrap_or(*range);
+                let bounds = crate::multi_edit_runtime::control_range(pointer, settings, record)
+                    .unwrap_or(*range);
                 let value = change.applied(index, mapping.control(old), bounds);
                 let value = mapping.stored(value);
                 if !value.is_finite() {
@@ -226,8 +340,13 @@ pub fn assignments(
         };
         *slot = next;
     }
-    let mut entries =
-        controls::assignments(&encoded, record.family, edits.iter().map(Edit::pointer));
+    let mut entries = controls::assignments(
+        &encoded,
+        record.family,
+        edits
+            .iter()
+            .map(|edit| edit.binding().resolve(settings, Some(record))),
+    );
     if let Some(on) = exposure_auto {
         entries.insert(field::EXPOSURE_AUTO.id().into(), Value::Bool(on));
     }
@@ -236,7 +355,7 @@ pub fn assignments(
 
 #[derive(Clone)]
 struct Property {
-    pointer: String,
+    pointer: Binding,
     mapping: Mapping,
 }
 pub enum Camera {
@@ -265,6 +384,12 @@ pub struct Target {
 }
 
 impl Target {
+    pub fn offers(&self, pointer: &str) -> bool {
+        self.camera
+            .as_ref()
+            .is_some_and(|m| controls::offers(m.record().family, pointer))
+    }
+
     pub fn number(&self, pointer: &str) -> Option<f64> {
         self.numeric.pointer(pointer)?.as_f64()
     }
@@ -293,18 +418,7 @@ impl Targets {
     }
 
     pub fn supporting(&self, pointer: &str) -> Self {
-        Self(
-            self.0
-                .iter()
-                .filter(|target| {
-                    target
-                        .camera
-                        .as_ref()
-                        .is_some_and(|m| controls::offers(m.record().family, pointer))
-                })
-                .cloned()
-                .collect(),
-        )
+        self.filter(|t| t.offers(pointer))
     }
 
     pub fn matching(&self, accepts: impl Fn(&Recipe) -> bool) -> Self {
@@ -400,35 +514,18 @@ pub fn begin_with_numeric(ctx: &egui::Context, authored: Vec<Recipe>, numeric: V
 pub fn selection_id(ctx: &egui::Context) -> Option<egui::Id> {
     let targets = Targets::current(ctx);
     targets.first()?;
-    Some(targets.0.iter().fold(id(), |id, t| id.with(&t.path)))
+    let property = property(ctx);
+    Some(targets.iter().fold(id(), |id, t| {
+        let field = property.as_ref().map(|p| p.pointer.for_target(t));
+        id.with((&t.path, field))
+    }))
 }
-pub fn control_range<T: egui::emath::Numeric>(
-    ctx: &egui::Context,
-    fallback: RangeInclusive<T>,
-) -> RangeInclusive<T> {
-    property(ctx)
-        .and_then(|p| {
-            let targets = Targets::current(ctx);
-            targets
-                .0
-                .iter()
-                .filter_map(|target| {
-                    crate::multi_edit_runtime::control_range(
-                        &p.pointer,
-                        &target.settings,
-                        target.camera.as_ref()?.record(),
-                        target.number(&p.pointer),
-                    )
-                })
-                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
-        })
-        .map_or(fallback, |r| T::from_f64(r[0])..=T::from_f64(r[1]))
-}
-fn available(ctx: &egui::Context, pointer: &str) -> bool {
-    if !active(ctx) || pointer.is_empty() {
-        return true;
-    }
-    Targets::current(ctx).0.iter().all(|t| {
+fn available(ctx: &egui::Context, binding: &Binding) -> bool {
+    Targets::current(ctx).iter().all(|t| {
+        let pointer = binding.for_target(t);
+        if pointer.is_empty() {
+            return true;
+        }
         (t.values.pointer(pointer).is_some() || t.numeric.pointer(pointer).is_some())
             && t.camera
                 .as_ref()
@@ -444,7 +541,11 @@ pub fn camera_choice_available(ctx: &egui::Context, pointer: &str, option: &str)
     })
 }
 pub fn finish_panel(ctx: &egui::Context) -> Vec<Batch> {
+    let released = ctx.input(|i| !i.pointer.primary_down());
     ctx.data_mut(|data| {
+        if released {
+            data.remove::<Press>(press_id());
+        }
         data.remove_temp::<State>(id())
             .map_or_else(Vec::new, |s| s.batches)
     })
@@ -470,12 +571,28 @@ fn property(ctx: &egui::Context) -> Option<Property> {
     ctx.data_mut(|d| d.get_temp::<State>(id()))?.property
 }
 pub(crate) fn observed_property(ctx: &egui::Context) -> Option<(String, Mapping)> {
-    property(ctx).map(|property| (property.pointer, property.mapping))
+    let p = property(ctx)?;
+    Some((p.shared_pointer(&Targets::current(ctx))?, p.mapping))
+}
+impl Property {
+    fn within_color_range(&self) -> bool {
+        matches!(&self.pointer, Binding::Fixed(id) if id.starts_with(field::COLOR_RANGES.id()))
+    }
+
+    fn shared_pointer(&self, targets: &Targets) -> Option<String> {
+        let mut fields = targets.iter().map(|t| self.pointer.for_target(t));
+        let first = fields.next()?;
+        fields.all(|field| field == first).then(|| first.to_owned())
+    }
 }
 pub fn different(ctx: &egui::Context, pointer: &str) -> bool {
+    different_by(ctx, |_| pointer)
+}
+
+fn different_by<'a>(ctx: &egui::Context, pointer: impl Fn(&Target) -> &'a str) -> bool {
     ctx.data_mut(|d| d.get_temp::<State>(id()))
         .is_some_and(|s| {
-            let mut values = s.targets.0.iter().map(|t| t.values.pointer(pointer));
+            let mut values = s.targets.0.iter().map(|t| t.values.pointer(pointer(t)));
             let first = values.next();
             first.is_some() && values.any(|v| Some(v) != first)
         })
@@ -487,7 +604,7 @@ pub fn mixed(ctx: &egui::Context) -> bool {
     {
         return value;
     }
-    property(ctx).is_some_and(|p| different(ctx, &p.pointer))
+    property(ctx).is_some_and(|p| different_by(ctx, |t| p.pointer.for_target(t)))
 }
 pub fn compound<R>(
     ui: &mut egui::Ui,
@@ -534,14 +651,12 @@ pub fn choice_clicked(ctx: &egui::Context) {
 /// control may use resolves in it.
 static EVERY_FIELD: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     let mut recipe = Recipe {
-        reconstruction: Some(Default::default()),
         highlight_amount: Some(0.),
         highlight_threshold_ev: Some(0.),
-        color_dq_gain: Some(0.),
-        sharpen_amount: Some(0.),
-        monochrome_smooth_crisp: Some(0.),
         ..Default::default()
     };
+    recipe.detail.sharpening.camera_amount = Some(0.);
+    recipe.detail.restoration.monochrome_smooth_crisp = Some(0.);
     recipe.dehaze.shadow = Some([0.; 3]);
     let ranges = &mut recipe.photographic.color_editor.advanced;
     ranges.count = 1;
@@ -583,13 +698,16 @@ fn check_path(pointer: &str) {
 }
 
 fn push(ctx: &egui::Context, edit: Edit) {
-    if !active(ctx) {
+    push_for(ctx, &Targets::current(ctx), edit)
+}
+fn push_for(ctx: &egui::Context, targets: &Targets, edit: Edit) {
+    if targets.is_empty() {
         return;
     }
-    check_path(edit.pointer());
+    edit.binding().check();
     ctx.data_mut(|d| {
         let s = d.get_temp_mut_or_default::<State>(id());
-        let paths: Vec<_> = s.targets.0.iter().map(|t| t.path.clone()).collect();
+        let paths: Vec<_> = targets.iter().map(|t| t.path.clone()).collect();
         if let Some(batch) = s.batches.last_mut().filter(|b| b.paths == paths) {
             batch.edits.push(edit);
         } else {
@@ -602,7 +720,7 @@ fn push(ctx: &egui::Context, edit: Edit) {
 }
 pub fn field<R>(
     ui: &mut egui::Ui,
-    pointer: impl Into<String>,
+    pointer: impl Into<Binding>,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     mapped_field(ui, pointer, Mapping::Identity, contents)
@@ -622,7 +740,7 @@ pub fn bindings(ctx: &egui::Context) -> std::collections::BTreeSet<String> {
 
 pub fn mapped_field<R>(
     ui: &mut egui::Ui,
-    pointer: impl Into<String>,
+    pointer: impl Into<Binding>,
     mapping: Mapping,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
@@ -630,9 +748,11 @@ pub fn mapped_field<R>(
         return contents(ui);
     }
     let pointer = pointer.into();
-    check_path(&pointer);
+    pointer.check();
     #[cfg(test)]
-    record_binding(ui.ctx(), &pointer);
+    for t in Targets::current(ui.ctx()).iter() {
+        record_binding(ui.ctx(), pointer.for_target(t));
+    }
     let enabled = available(ui.ctx(), &pointer);
     let previous = property(ui.ctx());
     if active(ui.ctx()) {
@@ -664,7 +784,7 @@ pub fn mapped_field<R>(
 /// A choice drawn from `value`, the selected photo's. Choosing pushes the chosen value.
 pub fn choice<T: Serialize, R>(
     ui: &mut egui::Ui,
-    pointer: impl Into<String>,
+    pointer: impl Into<Binding>,
     mut value: T,
     contents: impl FnOnce(&mut egui::Ui, &mut T) -> R,
 ) -> R {
@@ -708,14 +828,6 @@ pub struct AutomaticValue {
     pub on: bool,
     pub value: Option<f64>,
 }
-pub fn automatic_photos(ctx: &egui::Context) -> Option<Vec<AutomaticValue>> {
-    let pointer = property(ctx)?.pointer;
-    Targets::current(ctx)
-        .0
-        .iter()
-        .map(|t| t.automatic.get(&pointer).copied())
-        .collect()
-}
 pub fn optional_current(ctx: &egui::Context, enabled: bool) {
     if let Some(p) = property(ctx) {
         optional(ctx, p.pointer, enabled);
@@ -724,7 +836,9 @@ pub fn optional_current(ctx: &egui::Context, enabled: bool) {
 /// Match the photo that supplies a grouped row's manual setting.
 pub fn first_number(ctx: &egui::Context) -> Option<f64> {
     let p = property(ctx)?;
-    let value = Targets::current(ctx).first()?.number(&p.pointer)?;
+    let targets = Targets::current(ctx);
+    let t = targets.first()?;
+    let value = t.number(p.pointer.for_target(t))?;
     Some(p.mapping.control(value))
 }
 pub fn focused_value<T: serde::de::DeserializeOwned>(
@@ -734,7 +848,7 @@ pub fn focused_value<T: serde::de::DeserializeOwned>(
     let target = ctx.data_mut(|d| d.get_temp::<State>(id()))?.focused?;
     serde_json::from_value(target.numeric.pointer(field.id())?.clone()).ok()
 }
-pub fn optional(ctx: &egui::Context, pointer: impl Into<String>, enabled: bool) {
+pub fn optional(ctx: &egui::Context, pointer: impl Into<Binding>, enabled: bool) {
     push(
         ctx,
         Edit::Optional {
@@ -747,7 +861,7 @@ pub fn optional(ctx: &egui::Context, pointer: impl Into<String>, enabled: bool) 
 pub fn set<T: Serialize>(ctx: &egui::Context, field: Field<T>, value: &T) {
     push(ctx, Edit::set(field, value));
 }
-pub fn reset(ctx: &egui::Context, pointer: impl Into<String>) {
+pub fn reset(ctx: &egui::Context, pointer: impl Into<Binding>) {
     push(
         ctx,
         Edit::Reset {
@@ -756,7 +870,7 @@ pub fn reset(ctx: &egui::Context, pointer: impl Into<String>) {
         },
     );
 }
-pub fn assign(ctx: &egui::Context, pointer: impl Into<String>, value: impl Serialize) {
+pub fn assign(ctx: &egui::Context, pointer: impl Into<Binding>, value: impl Serialize) {
     if let Ok(value) = serde_json::to_value(value) {
         push(
             ctx,
@@ -784,65 +898,388 @@ fn numeric_values(ctx: &egui::Context) -> Option<(Property, Vec<f64>)> {
         .targets
         .0
         .iter()
-        .filter_map(|t| t.number(&p.pointer))
+        .filter_map(|t| t.number(p.pointer.for_target(t)))
         .map(|v| p.mapping.control(v))
         .collect::<Vec<_>>();
     (numbers.len() == state.targets.len()).then_some((p, numbers))
 }
-pub fn number_mixed(ctx: &egui::Context) -> bool {
-    numeric_values(ctx).is_some_and(|(_, values)| values[1..].iter().any(|v| *v != values[0]))
+
+fn press_id() -> egui::Id {
+    id().with("active numeric press")
 }
 
-pub fn number(ctx: &egui::Context, change: NumberChange, range: [f64; 2]) {
-    if let Some(p) = property(ctx) {
-        push(
-            ctx,
-            Edit::Number {
-                pointer: p.pointer,
-                change,
-                range,
-                mapping: p.mapping,
-            },
+#[derive(Clone)]
+struct Press {
+    pass: u64,
+    row: egui::Id,
+    start: Arc<[f64]>,
+    offset: f64,
+}
+
+/// The ordered values are private to the editor. Painting and observation use the same range.
+pub struct Adjustment {
+    targets: Targets,
+    property: Option<Property>,
+    amounts: Vec<f64>,
+    number: Number,
+    auto_switch: Option<Field<bool>>,
+}
+
+impl Adjustment {
+    pub fn bound<T: egui::emath::Numeric>(targets: &Targets, amount: Amount<T>) -> Self {
+        let mut row = Self::bind(
+            targets.clone(),
+            Some(Property {
+                pointer: amount.field.id().into(),
+                mapping: Mapping::Identity,
+            }),
+            None,
+            amount.switch.is_some(),
+            T::INTEGRAL,
         );
+        row.auto_switch = amount.switch;
+        row
+    }
+
+    pub fn current<T: egui::emath::Numeric>(
+        ctx: &egui::Context,
+        value: T,
+        range: RangeInclusive<T>,
+        automatic: bool,
+    ) -> Self {
+        Self::bind(
+            Targets::current(ctx),
+            property(ctx),
+            Some((
+                value.to_f64(),
+                [range.start().to_f64(), range.end().to_f64()],
+            )),
+            automatic,
+            T::INTEGRAL,
+        )
+    }
+
+    fn bind(
+        targets: Targets,
+        property: Option<Property>,
+        local: Option<(f64, [f64; 2])>,
+        automatic: bool,
+        integral: bool,
+    ) -> Self {
+        let mut bounds = None::<[f64; 2]>;
+        let mut amounts = Vec::with_capacity(targets.len());
+        let mut all_on = true;
+        let mut any_on = false;
+        let mut known = true;
+        let mut mark = None;
+        let mut same = true;
+        if let Some(p) = &property {
+            for t in targets.iter() {
+                let id = p.pointer.for_target(t);
+                if let Some(v) = t.number(id) {
+                    amounts.push(p.mapping.control(v));
+                }
+                if let Some(range) = t.camera.as_ref().and_then(|camera| {
+                    let record = camera.record();
+                    crate::multi_edit_runtime::control_range(id, &t.settings, record).or_else(
+                        || {
+                            if local.is_some() {
+                                return None;
+                            }
+                            controls::number_range(record.family, id).map(|r| r.map(f64::from))
+                        },
+                    )
+                }) {
+                    bounds =
+                        Some(bounds.map_or(range, |[lo, hi]| [lo.min(range[0]), hi.max(range[1])]));
+                }
+                if automatic {
+                    let state = t.automatic.get(id);
+                    let on = state.is_some_and(|a| a.on);
+                    all_on &= on;
+                    any_on |= on;
+                    let value = state.and_then(|a| a.value);
+                    known &= value.is_some();
+                    same &= mark.is_none() || mark == value;
+                    mark = value;
+                }
+            }
+            if amounts.len() != targets.len() {
+                amounts.clear();
+            }
+        } else {
+            amounts.extend(local.map(|(value, _)| value));
+            known = false;
+        }
+        let auto = automatic.then_some(Automatic {
+            on: all_on && any_on,
+            mixed: any_on && !all_on,
+            known,
+            mark: mark.filter(|_| known && same),
+        });
+        let extent = amounts
+            .iter()
+            .copied()
+            .map(|a| [a, a])
+            .reduce(|[lo, hi], [v, _]| [lo.min(v), hi.max(v)]);
+        Self {
+            targets,
+            property,
+            amounts,
+            auto_switch: None,
+            number: Number {
+                extent,
+                bounds: bounds
+                    .or_else(|| local.map(|(_, range)| range))
+                    .expect("a numeric control declares its range"),
+                step: None,
+                integral,
+                automatic: auto,
+            },
+        }
+    }
+
+    pub fn identity(&self) -> egui::Id {
+        self.targets.iter().fold(id(), |id, t| {
+            id.with((
+                &t.path,
+                self.property.as_ref().map(|p| p.pointer.for_target(t)),
+            ))
+        })
+    }
+
+    pub fn show(
+        mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        step: Option<f64>,
+        label_hovered: bool,
+        default: Option<f64>,
+        origin: f64,
+    ) -> AdjustmentResult {
+        self.number.step = step;
+        let output = self.number.show(ui);
+        let slider = &output.track;
+        let readout = &output.readout;
+        let result = self.apply(ui, &output, default, origin);
+        #[cfg(test)]
+        if let Some(p) = &self.property {
+            for t in self.targets.iter() {
+                record_binding(ui.ctx(), p.pointer.for_target(t));
+            }
+        }
+        if crate::automation::enabled() {
+            let pointer = self
+                .property
+                .as_ref()
+                .and_then(|p| p.shared_pointer(&self.targets));
+            crate::automation::control(
+                ui,
+                crate::automation::ControlInput {
+                    label,
+                    pointer,
+                    mapping: self
+                        .property
+                        .as_ref()
+                        .map_or(Mapping::Identity, |p| p.mapping),
+                    slider,
+                    readout,
+                    values: self.number.extent,
+                    range: self.number.bounds,
+                    step: step.or(self.number.integral.then_some(1.)),
+                    mixed: self.number.mixed(),
+                    dragging: result.dragging,
+                },
+            );
+        }
+        let hovering = label_hovered || slider.hovered() || readout.hovered();
+        if ui.is_enabled() && (result.dragging || (hovering && !ui.input(|i| i.pointer.any_down())))
+        {
+            if let Some(p) = &self.property {
+                let pass = ui.ctx().cumulative_pass_nr();
+                ui.data_mut(|data| {
+                    for t in self.targets.iter() {
+                        data.insert_temp(
+                            feedback_id(&t.path),
+                            Feedback {
+                                pass,
+                                pointer: p.pointer.for_target(t).to_owned(),
+                                mapping: p.mapping,
+                                integral: self.number.integral,
+                            },
+                        );
+                    }
+                });
+            }
+        }
+        crate::help::control(output.track, label);
+        crate::help::control(output.readout, label);
+        result
+    }
+
+    // Both surfaces share one press. Only an uninterrupted series of frames
+    // with the same participants can use the original amounts.
+    fn drag(
+        &self,
+        ctx: &egui::Context,
+        row: egui::Id,
+        started: bool,
+        offset: Option<f64>,
+        result: &mut AdjustmentResult,
+    ) -> Option<NumberChange> {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| {
+            let mut press = if started && !self.amounts.is_empty() {
+                Press {
+                    pass,
+                    row,
+                    start: self.amounts.clone().into(),
+                    offset: 0.,
+                }
+            } else {
+                data.get_temp::<Press>(press_id())
+                    .filter(|p| p.row == row && p.pass + 1 == pass)?
+            };
+            press.pass = pass;
+            result.dragging = offset.is_some();
+            let change = match offset {
+                Some(offset) if offset != press.offset => {
+                    press.offset = offset;
+                    Some(NumberChange::Drag {
+                        start: press.start.clone(),
+                        offset,
+                    })
+                }
+                _ => None,
+            };
+            data.insert_temp(press_id(), press);
+            change
+        })
+    }
+
+    fn apply(
+        &self,
+        ui: &egui::Ui,
+        output: &foveonic_widgets::Response,
+        default: Option<f64>,
+        origin: f64,
+    ) -> AdjustmentResult {
+        let ctx = ui.ctx();
+        let mut result = AdjustmentResult::default();
+        let Some(action) = output.gesture.filter(|_| ui.is_enabled()) else {
+            return result;
+        };
+        let bounds = self.number.bounds;
+        let change = match action {
+            Gesture::Auto | Gesture::ToggleAuto => {
+                if let Some(a) = self.number.automatic {
+                    if action == Gesture::ToggleAuto && a.on && !self.amounts.is_empty() {
+                        result.automatic = Some(false);
+                    } else if !a.on && a.known {
+                        result.automatic = Some(true);
+                    }
+                }
+                if let (Some(field), Some(on)) = (self.auto_switch, result.automatic) {
+                    push_for(ctx, &self.targets, Edit::set(field, &on));
+                    result.changed = true;
+                }
+                None
+            }
+            Gesture::Reset => match &self.property {
+                Some(p) if !p.within_color_range() => {
+                    push_for(
+                        ctx,
+                        &self.targets,
+                        Edit::Reset {
+                            pointer: p.pointer.clone(),
+                            camera: ui.input(|i| i.modifiers.alt),
+                        },
+                    );
+                    result.changed = true;
+                    None
+                }
+                _ => default.map(NumberChange::Set),
+            },
+            Gesture::Drag { started, offset } => {
+                self.drag(ctx, output.track.id, started, offset, &mut result)
+            }
+            Gesture::Nudge { coarse, fine } => Some(NumberChange::Nudge {
+                coarse,
+                fine,
+                step: self.number.step,
+                integral: self.number.integral,
+            }),
+            Gesture::Set(mut value) => {
+                if let Some(step) = self.number.step {
+                    value = ((value - origin) / step).round() * step + origin;
+                }
+                if self.number.automatic.is_none() {
+                    value = value.clamp(bounds[0], bounds[1]);
+                }
+                Some(NumberChange::Set(value))
+            }
+        };
+        if let Some(change) = change {
+            if let [value] = self.amounts.as_slice() {
+                result.value = Some(
+                    change
+                        .applied(0, *value, bounds)
+                        .clamp(bounds[0], bounds[1]),
+                );
+            }
+            if let Some(p) = &self.property {
+                push_for(
+                    ctx,
+                    &self.targets,
+                    Edit::Number {
+                        pointer: p.pointer.clone(),
+                        mapping: p.mapping,
+                        range: bounds,
+                        change,
+                    },
+                );
+                result.changed = true;
+            }
+            if self.number.automatic.is_some_and(|a| a.mixed || a.on) {
+                result.automatic = Some(false);
+            }
+        }
+        result
     }
 }
-
-/// How an automatic row's slider shows Auto: blue handles while every photo
-/// is in Auto, and a mark at the automatic value they share. Its sliders
-/// leave a modifier press to toggle Auto instead of moving the value.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AutomaticMark {
-    pub on: bool,
+#[derive(Default)]
+pub struct AdjustmentResult {
+    dragging: bool,
     pub value: Option<f64>,
+    pub automatic: Option<bool>,
+    pub changed: bool,
 }
 
-/// The editing slider for one photo or several. The change is recorded as an
-/// edit for each editing photo; saturated photos stay at their bound. Also
-/// returns whether an automatic row's slider was pressed with Command, or
-/// Ctrl elsewhere, which asks to toggle Auto.
-pub fn slider<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    range: RangeInclusive<T>,
-    default: T,
-    step: Option<f64>,
-    automatic: Option<AutomaticMark>,
-) -> (egui::Response, bool) {
-    let values = match numeric_values(ui.ctx()) {
-        Some((_, numbers)) => numbers,
-        None if active(ui.ctx()) && property(ui.ctx()).is_some() => Vec::new(),
-        None => vec![value.to_f64()],
-    };
-    let bounds = [range.start().to_f64(), range.end().to_f64()];
-    let step = step.or(T::INTEGRAL.then_some(1.));
-    let (mut response, change, command_pressed) =
-        selection_slider(ui, &values, bounds, step, default.to_f64(), automatic);
-    if let Some(change) = change {
-        *value = T::from_f64(change.applied(0, value.to_f64(), bounds));
-        number(ui.ctx(), change, bounds);
-        response.mark_changed();
+#[derive(Clone)]
+struct Feedback {
+    pass: u64,
+    pointer: String,
+    mapping: Mapping,
+    integral: bool,
+}
+fn feedback_id(path: &std::path::Path) -> egui::Id {
+    id().with(("feedback", path))
+}
+pub fn feedback(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    photos: &crate::multi_edit_runtime::Runtime,
+    summary: Option<&MetadataSummary>,
+) -> Option<String> {
+    let info = ctx.data(|d| d.get_temp::<Feedback>(feedback_id(path)))?;
+    if info.pass != ctx.cumulative_pass_nr() {
+        return None;
     }
-    (response, command_pressed)
+    let value = photos.control_value(path, &info.pointer, summary)?;
+    Some(crate::widgets::format_numeric_value(
+        info.mapping.control(value),
+        info.integral,
+    ))
 }
 
 impl NumberChange {
@@ -851,196 +1288,17 @@ impl NumberChange {
         match self {
             Self::Drag { start, offset: 0. } => return start[index],
             Self::Drag { start, offset } => start[index] + offset,
+            Self::Nudge {
+                coarse,
+                fine,
+                step,
+                integral,
+            } => foveonic_widgets::nudged(value, *coarse, *fine, *step, *integral, bounds),
             Self::Relative(delta) => value + delta,
             Self::Set(value) => return *value,
         }
         .clamp(bounds[0], bounds[1])
     }
-}
-
-/// A slider handle's radius. It insets the track at both ends, and presses
-/// within it of a handle grab the handle instead of moving it.
-pub(crate) const HANDLE_RADIUS: f32 = 6.;
-const TRACK_HEIGHT: f32 = 6.;
-/// The automatic mark reaches this far above and below the track.
-const AUTOMATIC_MARK_OVERHANG: f32 = 3.;
-pub(crate) const AUTOMATIC_MARK_WIDTH: f32 = 2.;
-
-/// Clamping can collapse all handles. Only the press values preserve their spacing.
-#[derive(Clone)]
-struct Drag {
-    start: Arc<[f64]>,
-    start_x: f32,
-    bounds: [f64; 2],
-    jump: f64,
-    offset: f64,
-}
-
-/// Shows the photos' values as a range that collapses to one handle when they
-/// agree. A press outside the range moves the nearer handle there and every
-/// photo by the same offset, so with one photo it is an ordinary slider; a
-/// press inside the range or on a handle grabs it. A drag then shifts every
-/// photo by the pointer's travel, and a double-click resets. Changes snap to
-/// `step`, or else to round values within a pixel, like egui's slider.
-fn selection_slider(
-    ui: &mut egui::Ui,
-    values: &[f64],
-    bounds: [f64; 2],
-    step: Option<f64>,
-    default: f64,
-    automatic: Option<AutomaticMark>,
-) -> (egui::Response, Option<NumberChange>, bool) {
-    let mark = automatic.unwrap_or_default();
-    let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    // Sensing only drags lets a press move the value at once; sensing clicks too
-    // would make egui wait to tell a click from a drag.
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.spacing().slider_width, ui.spacing().interact_size.y),
-        egui::Sense::drag(),
-    );
-    // An authored amount can extend the track. Keep the press scale as it moves.
-    let drag_id = response.id.with("drag");
-    let bounds = if response.dragged() && !response.drag_started() {
-        ui.data(|d| d.get_temp::<Drag>(drag_id))
-            .map_or(bounds, |drag| drag.bounds)
-    } else {
-        bounds
-    };
-    let span = bounds[1] - bounds[0];
-    if !values.is_empty() {
-        response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), low, ""));
-    }
-    let track = egui::Rect::from_center_size(
-        rect.center(),
-        egui::vec2((rect.width() - 2. * HANDLE_RADIUS).max(1.), TRACK_HEIGHT),
-    );
-    // A legal amount can be outside the visible track. Only clip its position.
-    let x = |v: f64| track.left() + ((v - bounds[0]) / span).clamp(0., 1.) as f32 * track.width();
-    let value_at = |pos_x: f32| f64::from((pos_x - track.left()) / track.width()) * span;
-    let half_pixel = span / f64::from(track.width()) * 0.5;
-    let snap = |delta: f64| match step {
-        Some(step) => (delta / step).round() * step,
-        None => egui::emath::smart_aim::best_in_range_f64(delta - half_pixel, delta + half_pixel),
-    };
-    let color = ui.style().interact(&response).fg_stroke.color;
-    let rounding = TRACK_HEIGHT / 2.;
-    ui.painter().rect_filled(
-        track,
-        rounding,
-        crate::widgets::slider_track_fill(ui.visuals()),
-    );
-    if !values.is_empty() {
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(x(low), track.top()),
-                egui::pos2(x(high), track.bottom()),
-            ),
-            rounding,
-            ui.visuals().selection.bg_fill,
-        );
-    }
-    let selected = ui.visuals().selection;
-    if let Some(v) = mark.value {
-        let x = x(v);
-        ui.painter().vline(
-            x,
-            track.y_range().expand(AUTOMATIC_MARK_OVERHANG),
-            egui::Stroke::new(AUTOMATIC_MARK_WIDTH, selected.stroke.color),
-        );
-    }
-    let (fill, color) = if mark.on {
-        (selected.bg_fill, selected.stroke.color)
-    } else {
-        (ui.visuals().widgets.inactive.bg_fill, color)
-    };
-    let handles: &[f64] = if values.is_empty() {
-        &[]
-    } else if x(low) == x(high) {
-        &[low]
-    } else {
-        &[low, high]
-    };
-    for &v in handles {
-        ui.painter().circle(
-            egui::pos2(x(v), track.center().y),
-            HANDLE_RADIUS,
-            fill,
-            egui::Stroke::new(1_f32, color),
-        );
-    }
-    let double_clicked = response.hovered()
-        && ui.input(|i| {
-            i.pointer
-                .button_double_clicked(egui::PointerButton::Primary)
-        });
-    // Modifier presses on an automatic row only toggle Auto, so quick ones
-    // never reset. Without a recorded drag, moving on with the button down
-    // changes nothing.
-    let command = automatic.is_some() && ui.input(|input| input.modifiers.command);
-    let command_pressed = command && response.drag_started();
-    let change = if command_pressed {
-        None
-    } else if double_clicked && !command {
-        if let Some(p) =
-            property(ui.ctx()).filter(|p| !p.pointer.starts_with(field::COLOR_RANGES.id()))
-        {
-            reset(ui.ctx(), p.pointer);
-            None
-        } else {
-            // User-created ranges have no corresponding range in a fresh recipe.
-            Some(NumberChange::Set(default))
-        }
-    } else if values.is_empty() {
-        // A recipe reset needs no starting amount. Relative edits do.
-        None
-    } else if response.drag_started() {
-        response.interact_pointer_pos().and_then(|pos| {
-            let jump = if pos.x < x(low) - HANDLE_RADIUS || pos.x > x(high) + HANDLE_RADIUS {
-                let target = (bounds[0] + value_at(pos.x)).clamp(bounds[0], bounds[1]);
-                snap(target - if target < low { low } else { high })
-            } else {
-                0.
-            };
-            let start: Arc<[f64]> = values.into();
-            ui.data_mut(|d| {
-                d.insert_temp(
-                    drag_id,
-                    Drag {
-                        start: start.clone(),
-                        start_x: pos.x,
-                        bounds,
-                        jump,
-                        offset: jump,
-                    },
-                )
-            });
-            (jump != 0.).then_some(NumberChange::Drag {
-                start,
-                offset: jump,
-            })
-        })
-    } else if response.dragged() {
-        response.interact_pointer_pos().and_then(|pos| {
-            ui.data_mut(|d| {
-                let mut drag = d.get_temp::<Drag>(drag_id)?;
-                let offset = drag.jump + snap(value_at(pos.x) - value_at(drag.start_x));
-                if drag.offset == offset {
-                    return None;
-                }
-                drag.offset = offset;
-                let start = drag.start.clone();
-                d.insert_temp(drag_id, drag);
-                Some(NumberChange::Drag { start, offset })
-            })
-        })
-    } else {
-        None
-    };
-    if response.drag_stopped() {
-        ui.data_mut(|d| d.remove::<Drag>(drag_id));
-    }
-    (response, change, command_pressed)
 }
 
 #[cfg(test)]
@@ -1082,7 +1340,7 @@ mod tests {
     fn paths_of_optional_groups_and_any_list_entry_name_recipe_fields() {
         for path in [
             "/exposure",
-            "/reconstruction/chroma",
+            "/noise/chroma",
             "/dehaze/shadow",
             "/highlight_amount",
             "/photographic/color_editor/advanced/0/name",
@@ -1140,171 +1398,12 @@ mod tests {
             assert!(
                 apply(&mut edited, std::slice::from_ref(edit)),
                 "{}",
-                edit.pointer()
+                edit.binding().resolve(&edited, None)
             );
         }
         let mut edited = Recipe::default();
         assert!(apply(&mut edited, &edits));
         assert_eq!(edited, settings);
-    }
-
-    /// Draw a slider for `values` in [0, 1] with these events and return its rect and change.
-    fn slider_frame(
-        ctx: &egui::Context,
-        values: &[f64],
-        events: Vec<egui::Event>,
-    ) -> (egui::Rect, Option<NumberChange>) {
-        stepped_slider_frame(ctx, values, None, events)
-    }
-    fn stepped_slider_frame(
-        ctx: &egui::Context,
-        values: &[f64],
-        step: Option<f64>,
-        events: Vec<egui::Event>,
-    ) -> (egui::Rect, Option<NumberChange>) {
-        let mut out = (egui::Rect::NOTHING, None);
-        let _ = ctx
-            .run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let (response, change, _) =
-                            selection_slider(ui, values, [0., 1.], step, 0.5, None);
-                        out = (response.rect, change);
-                    });
-                },
-            )
-            .discard_textures();
-        out
-    }
-    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        }
-    }
-    /// The track position of `value`, matching the slider's 6-point inset.
-    fn at(rect: egui::Rect, value: f32) -> egui::Pos2 {
-        egui::pos2(
-            rect.left() + 6. + (rect.width() - 12.) * value,
-            rect.center().y,
-        )
-    }
-    fn relative(change: Option<NumberChange>) -> f64 {
-        match change {
-            Some(NumberChange::Drag { offset, .. }) => offset,
-            other => panic!("expected a relative change, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_press_moves_the_nearer_handle_at_once_and_every_photo_by_that_offset() {
-        let ctx = egui::Context::default();
-        let (rect, _) = slider_frame(&ctx, &[0.5], vec![]);
-        let press = at(rect, 0.9);
-        let (_, change) = slider_frame(
-            &ctx,
-            &[0.5],
-            vec![egui::Event::PointerMoved(press), button(press, true)],
-        );
-        assert!(
-            (relative(change) - 0.4).abs() < 1e-3,
-            "one photo jumps on press"
-        );
-        slider_frame(&ctx, &[0.9], vec![button(press, false)]);
-
-        let range = [0.2, 0.6];
-        let low_press = at(rect, 0.1);
-        let (_, change) = slider_frame(
-            &ctx,
-            &range,
-            vec![
-                egui::Event::PointerMoved(low_press),
-                button(low_press, true),
-            ],
-        );
-        assert!(
-            (relative(change) + 0.1).abs() < 1e-3,
-            "the low handle is nearer, so every photo moves down by its offset"
-        );
-        let moved = at(rect, 0.3);
-        let (_, change) = slider_frame(&ctx, &[0.1, 0.5], vec![egui::Event::PointerMoved(moved)]);
-        assert!(
-            (relative(change) - 0.1).abs() < 1e-3,
-            "the drag includes the initial jump"
-        );
-        slider_frame(&ctx, &[0.3, 0.7], vec![button(moved, false)]);
-    }
-
-    #[test]
-    fn an_outlying_handle_moves_to_the_press_position() {
-        let ctx = egui::Context::default();
-        let (rect, _) = slider_frame(&ctx, &[1.25], vec![]);
-        let press = at(rect, 0.5);
-        let (_, change) = slider_frame(
-            &ctx,
-            &[1.25],
-            vec![egui::Event::PointerMoved(press), button(press, true)],
-        );
-        assert!((relative(change) + 0.75).abs() < 1e-3);
-    }
-
-    #[test]
-    fn a_stepped_press_closer_than_half_a_step_changes_nothing() {
-        let ctx = egui::Context::default();
-        let slider = |events| stepped_slider_frame(&ctx, &[0.5], Some(0.25), events);
-        let (rect, _) = slider(vec![]);
-        let press = at(rect, 0.6);
-        let (_, change) = slider(vec![egui::Event::PointerMoved(press), button(press, true)]);
-        assert!(change.is_none(), "{change:?}");
-    }
-
-    #[test]
-    fn a_press_inside_the_range_or_on_a_handle_does_not_move_it() {
-        // A fresh context per case, so the two presses are not a double-click.
-        for (values, point) in [(&[0.2, 0.6][..], 0.4), (&[0.5][..], 0.5)] {
-            let ctx = egui::Context::default();
-            let (rect, _) = slider_frame(&ctx, values, vec![]);
-            let press = at(rect, point);
-            let (_, change) = slider_frame(
-                &ctx,
-                values,
-                vec![egui::Event::PointerMoved(press), button(press, true)],
-            );
-            assert!(change.is_none(), "{values:?} pressed at {point}");
-            let (_, change) = slider_frame(&ctx, values, vec![button(press, false)]);
-            assert!(change.is_none(), "{values:?} released at {point}");
-        }
-    }
-
-    #[test]
-    fn a_drag_shifts_every_photo_from_the_press_and_a_double_click_resets() {
-        let ctx = egui::Context::default();
-        let (rect, _) = slider_frame(&ctx, &[0.5], vec![]);
-        let start = at(rect, 0.5);
-        slider_frame(
-            &ctx,
-            &[0.5],
-            vec![egui::Event::PointerMoved(start), button(start, true)],
-        );
-        let (_, change) =
-            slider_frame(&ctx, &[0.5], vec![egui::Event::PointerMoved(at(rect, 0.7))]);
-        assert!(
-            (relative(change) - 0.2).abs() < 1e-3,
-            "the drag moves by its travel"
-        );
-        slider_frame(&ctx, &[0.7], vec![button(at(rect, 0.7), false)]);
-        let point = at(rect, 0.7);
-        slider_frame(&ctx, &[0.7], vec![button(point, true)]);
-        slider_frame(&ctx, &[0.7], vec![button(point, false)]);
-        slider_frame(&ctx, &[0.7], vec![button(point, true)]);
-        let (_, change) = slider_frame(&ctx, &[0.7], vec![button(point, false)]);
-        assert!(matches!(change, Some(NumberChange::Set(v)) if v == 0.5));
     }
 
     #[test]
@@ -1376,7 +1475,7 @@ mod tests {
         b.saturation = 0.3;
         let draw = |time: f64, events: Vec<egui::Event>, a: &Recipe, b: &Recipe| {
             let mut edits = Vec::new();
-            let mut value = a.exposure;
+            let value = a.exposure;
             let _ = ctx
                 .run_ui(
                     egui::RawInput {
@@ -1397,7 +1496,8 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.spacing_mut().slider_width = 300.;
                             field(ui, "/exposure", |ui| {
-                                slider(ui, &mut value, -4. ..=4., 0., None, None);
+                                let row = Adjustment::current(ui.ctx(), value, -4. ..=4., false);
+                                row.show(ui, "Exposure", None, false, None, 0.);
                             });
                         });
                         edits = finish(&ctx);
@@ -1469,7 +1569,7 @@ mod tests {
         photos[1].exposure = -1.;
         let frame = |time: f64, events: Vec<egui::Event>, photos: &mut [Recipe; 2]| {
             let mut edits = Vec::new();
-            let mut value = photos[0].exposure;
+            let value = photos[0].exposure;
             let _ = ctx
                 .run_ui(
                     egui::RawInput {
@@ -1486,7 +1586,8 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.spacing_mut().slider_width = 300.;
                             field(ui, "/exposure", |ui| {
-                                slider(ui, &mut value, -4. ..=4., 0., Some(1.), None);
+                                let row = Adjustment::current(ui.ctx(), value, -4. ..=4., false);
+                                row.show(ui, "Exposure", Some(1.), false, None, 0.);
                             });
                         });
                         edits = finish(&ctx);

@@ -58,47 +58,10 @@ pub fn section_spacing(ui: &egui::Ui) -> f32 {
     ui.spacing().item_spacing.y * 0.8
 }
 
-const VALUE_SIGNIFICANT_DIGITS: usize = 3;
-/// What an automatic row's value box reads while Auto is on.
-pub(crate) const AUTOMATIC_TEXT: &str = "auto";
-pub(crate) const VALUE_DECIMAL_PLACES: usize = 2;
-
-/// Photographic adjustment widgets and their layout measurements share this policy.
-pub(crate) fn format_numeric_value(value: f64, integral: bool) -> String {
-    if integral && value.abs() < 1000. {
-        format!("{value:.0}")
-    } else {
-        format_parameter_value(value)
-    }
-}
-
-/// Reserve every display form before a slider can change its adjacent readout.
-pub(crate) fn numeric_field_width<T: egui::emath::Numeric>(
-    ui: &egui::Ui,
-    range: &std::ops::RangeInclusive<T>,
-) -> f32 {
-    let font = ui.style().drag_value_text_style.resolve(ui.style());
-    let largest = range.start().to_f64().abs().max(range.end().to_f64().abs());
-    let large_sample = -1.23456789 * 10_f64.powi(largest.log10().floor() as i32);
-    let text_width = [
-        format_numeric_value(range.start().to_f64(), T::INTEGRAL),
-        format_numeric_value(range.end().to_f64(), T::INTEGRAL),
-        "-0.00".into(),
-        "Multi".into(),
-        AUTOMATIC_TEXT.into(),
-        format_numeric_value(large_sample, T::INTEGRAL),
-    ]
-    .into_iter()
-    .map(|text| {
-        ui.painter()
-            .layout_no_wrap(text, font.clone(), egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    })
-    .fold(0., f32::max);
-    (text_width + 2. * ui.spacing().button_padding.x).max(ui.spacing().interact_size.x)
-}
-
+pub use foveonic_widgets::{
+    format_numeric_value, format_parameter_value, selected_hover_border, slider_track_fill,
+    AUTOMATIC_TEXT,
+};
 pub(crate) fn drag_value<T: egui::emath::Numeric>(value: &mut T) -> egui::DragValue<'_> {
     egui::DragValue::new(value)
         .custom_formatter(|value, _| format_numeric_value(value, T::INTEGRAL))
@@ -111,71 +74,12 @@ pub(crate) fn count_drag_value<T: egui::emath::Numeric>(value: &mut T) -> egui::
         .custom_formatter(|value, _| format!("{value:.0}"))
 }
 
-/// Readouts that may show a word, such as `Multi` for differing values,
-/// keep ordinary numeric parsing and formatting otherwise.
-pub(crate) fn worded_drag_value<'a, T: egui::emath::Numeric>(
-    value: &'a mut T,
-    word: Option<&'static str>,
-) -> egui::DragValue<'a> {
-    drag_value(value).custom_formatter(move |value, _| {
-        word.map_or_else(|| format_numeric_value(value, T::INTEGRAL), Into::into)
-    })
-}
-
 pub(crate) fn slider<T: egui::emath::Numeric>(
     value: &mut T,
     range: std::ops::RangeInclusive<T>,
 ) -> egui::Slider<'_> {
     egui::Slider::new(value, range)
         .custom_formatter(|value, _| format_numeric_value(value, T::INTEGRAL))
-}
-
-/// Compact readouts use at most three significant digits and two decimal places.
-/// Tiny values round to zero for display while the stored setting keeps its precision.
-pub(crate) fn format_parameter_value(value: f64) -> String {
-    if value.abs() < 0.5 * 10_f64.powi(-(VALUE_DECIMAL_PLACES as i32)) {
-        return "0.00".into();
-    }
-    if !value.is_finite() {
-        return value.to_string();
-    }
-    let (mantissa, exponent) = rounded_scientific(value);
-    if !(-3..VALUE_SIGNIFICANT_DIGITS as i32).contains(&exponent) {
-        return format!(
-            "{}e{exponent}",
-            mantissa.trim_end_matches('0').trim_end_matches('.')
-        );
-    }
-    let decimals =
-        ((VALUE_SIGNIFICANT_DIGITS as i32 - 1 - exponent) as usize).min(VALUE_DECIMAL_PLACES);
-    format!("{value:.decimals$}")
-}
-
-/// The mantissa and exponent of `value` rounded to the shown significant digits.
-/// Reading the exponent after rounding lets carries such as 9.999 -> 10.0
-/// choose the correct number of decimal places too.
-fn rounded_scientific(value: f64) -> (String, i32) {
-    let scientific = format!(
-        "{value:.precision$e}",
-        precision = VALUE_SIGNIFICANT_DIGITS - 1
-    );
-    let (mantissa, exponent) = scientific.split_once('e').expect("formatted exponent");
-    (mantissa.into(), exponent.parse().expect("numeric exponent"))
-}
-
-/// The place value of the last digit `format_numeric_value` shows for `value`.
-pub(crate) fn last_shown_digit(value: f64, integral: bool) -> f64 {
-    if integral && value.abs() < 1000. {
-        return 1.;
-    }
-    let smallest = 10_f64.powi(-(VALUE_DECIMAL_PLACES as i32));
-    if !value.is_finite() || value.abs() < 0.5 * smallest {
-        return smallest;
-    }
-    let (_, exponent) = rounded_scientific(value);
-    10_f64
-        .powi(exponent - (VALUE_SIGNIFICANT_DIGITS as i32 - 1))
-        .max(smallest)
 }
 
 const RADIUS: u8 = 4;
@@ -240,11 +144,6 @@ pub fn notice_button(ui: &mut egui::Ui, label: &str, notice: Option<Tint>) -> eg
 }
 pub const BUTTON_GROUP_MARGIN: i8 = 4;
 pub const MEDIUM_CONTROL_GAP: f32 = 6.;
-/// Keep slider tracks distinct from both linked groups and the main panel.
-pub fn slider_track_fill(visuals: &egui::Visuals) -> egui::Color32 {
-    egui::Color32::from_gray(if visuals.dark_mode { 60 } else { 185 })
-}
-
 /// Give related controls a shared padded background without changing their spacing.
 pub fn button_group<R>(
     ui: &mut egui::Ui,
@@ -414,32 +313,6 @@ pub fn install_style(ctx: &egui::Context) {
     ctx.options_mut(|options| {
         options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses;
     });
-}
-
-/// The border of a selected control under the pointer.
-fn selected_hover_border(visuals: &egui::Visuals) -> egui::Color32 {
-    if visuals.dark_mode {
-        egui::Color32::from_rgb(140, 190, 255)
-    } else {
-        egui::Color32::from_rgb(30, 80, 150)
-    }
-}
-
-/// Draw the widgets that follow in `ui` as selected, like a selected button.
-pub fn select_widgets(ui: &mut egui::Ui) {
-    let selection = ui.visuals().selection;
-    let hover = selected_hover_border(ui.visuals());
-    let widgets = &mut ui.visuals_mut().widgets;
-    for (widget, border) in [
-        (&mut widgets.inactive, selection.stroke.color),
-        (&mut widgets.hovered, hover),
-        (&mut widgets.active, hover),
-    ] {
-        widget.bg_fill = selection.bg_fill;
-        widget.weak_bg_fill = selection.bg_fill;
-        widget.bg_stroke = egui::Stroke::new(1_f32, border);
-        widget.fg_stroke.color = selection.stroke.color;
-    }
 }
 
 pub fn visuals(ui: &egui::Ui, response: &egui::Response, on: bool) -> egui::style::WidgetVisuals {

@@ -113,9 +113,9 @@ class PrepareInputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             source, definitions = self.fixture(root)
-            sidecar = source / 'foveonic/camera.x3f.foveonic.json'
-            sidecar.parent.mkdir()
-            sidecar.write_text('{"settings":{"exposure":99}}')
+            sidecar = source / 'foveonic/v2/camera.x3f.json'
+            sidecar.parent.mkdir(parents=True)
+            sidecar.write_text('{"recipe":{"exposure":99}}')
             before = copy.deepcopy(definitions)
             outputs = prepare(source, root / 'generated', definitions, [])
             alias = root / 'generated/aliases/second.x3f'
@@ -140,8 +140,8 @@ class PrepareInputTests(unittest.TestCase):
             self.assertEqual(json.loads(outputs['smoke-sources.json'].read_text()),
                              [{'source_requirement': 'tiger', 'source': str(alias)}])
             self.assertEqual(definitions, before)
-            self.assertEqual(set(source.iterdir()), {source / 'camera.x3f', sidecar.parent})
-            self.assertEqual(sidecar.read_text(), '{"settings":{"exposure":99}}')
+            self.assertEqual(set(source.iterdir()), {source / 'camera.x3f', source / 'foveonic'})
+            self.assertEqual(sidecar.read_text(), '{"recipe":{"exposure":99}}')
 
     def test_missing_or_changed_originals_fail_before_generating_anything(self):
         for original in (None, b'changed'):

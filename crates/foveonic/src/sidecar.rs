@@ -1,22 +1,29 @@
 //! Keeps bounded editing recipes in a visible source-folder subdirectory with atomic replacement.
 
-use crate::{render::Recipe, source::Result};
+mod v1;
+
+use crate::{
+    platform::storage,
+    render::Recipe,
+    source::{MetadataSummary, Result},
+};
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::path::{Path, PathBuf};
+pub use v1::convert_entries as convert_v1_entries;
 
 #[cfg(test)]
 #[path = "sidecar_test.rs"]
 mod tests;
 
 const FORMAT: &str = "foveonic-editing";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Sidecar {
     format: String,
     version: u32,
-    #[serde(rename = "settings")]
     recipe: Recipe,
 }
 
@@ -39,11 +46,12 @@ impl std::error::Error for SidecarError {
 /// Keep the complete filename and its non-UTF-8 bytes inside a visible folder.
 pub fn path(input: &Path) -> PathBuf {
     let mut name = input.file_name().unwrap_or_default().to_os_string();
-    name.push(".foveonic.json");
+    name.push(".json");
     input
         .parent()
         .unwrap_or(Path::new(""))
         .join("foveonic")
+        .join(format!("v{VERSION}"))
         .join(name)
 }
 
@@ -167,10 +175,39 @@ impl Saved {
 /// Read a photo's recipe. Failing to read the file is an error, and `save`
 /// will not replace a recipe it could not read.
 pub fn load(input: &Path) -> Result<Saved> {
-    load_at(&path(input))
+    load_with_summary(input, || crate::render::read_summary(input))
 }
 
-fn load_at(destination: &Path) -> Result<Saved> {
+/// Ask for the camera only when an earlier edit actually needs conversion.
+/// Callers may supply a borrowed summary or load one through the disk cache.
+pub fn load_with_summary<R: Borrow<MetadataSummary>>(
+    input: &Path,
+    summary: impl FnOnce() -> Result<R>,
+) -> Result<Saved> {
+    match load_at(&path(input), decode)? {
+        Saved::Missing => earlier(input, summary),
+        current => Ok(current),
+    }
+}
+
+fn earlier<R: Borrow<MetadataSummary>>(
+    input: &Path,
+    summary: impl FnOnce() -> Result<R>,
+) -> Result<Saved> {
+    let path = v1::path(input);
+    if !storage::exists(&path)? {
+        return Ok(Saved::Missing);
+    }
+    // A source read failure is not a malformed recipe.
+    let record = summary()?;
+    load_at(&path, |bytes| {
+        let recipe = v1::convert(bytes, record.borrow())?;
+        recipe.validate_values()?;
+        Ok(recipe)
+    })
+}
+
+fn load_at(destination: &Path, read: impl FnOnce(&[u8]) -> Result<Recipe>) -> Result<Saved> {
     let unreadable = |error: std::io::Error| -> Box<dyn std::error::Error + Send + Sync> {
         Box::new(SidecarError {
             path: destination.into(),
@@ -185,7 +222,7 @@ fn load_at(destination: &Path) -> Result<Saved> {
     };
     Ok(match crate::json_file::read(destination, MAX_BYTES) {
         Ok(None) => Saved::Missing,
-        Ok(Some(bytes)) => match decode(&bytes) {
+        Ok(Some(bytes)) => match read(&bytes) {
             Ok(recipe) => Saved::Recipe(Box::new(recipe)),
             Err(error) => malformed(error),
         },
@@ -201,12 +238,50 @@ fn load_at(destination: &Path) -> Result<Saved> {
 pub fn save(input: &Path, recipe: &Recipe) -> Result<()> {
     let bytes = encode(recipe)?;
     let destination = path(input);
-    load_at(&destination)?;
-    // Create only our direct child. A missing source folder remains an error.
-    match crate::platform::files::create_dir(destination.parent().unwrap()) {
-        Ok(()) => (),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-        Err(error) => return Err(error.into()),
+    // A new file would also hide an unreadable earlier recipe.
+    load(input)?;
+    create_folders(&destination)?;
+    Ok(storage::replace(&destination, &bytes)?)
+}
+
+/// Offer only readable earlier files, without opening any photographs during a folder scan.
+pub fn has_earlier(input: &Path) -> bool {
+    let earlier = v1::path(input);
+    storage::exists(&earlier).unwrap_or(false)
+        && matches!(storage::exists(&path(input)), Ok(false))
+        && matches!(storage::read(&earlier, MAX_BYTES), Ok(Some(bytes)) if v1::readable(&bytes))
+}
+
+/// Save an earlier edit only if the current file is still absent. Returns
+/// false when there is nothing to upgrade or another writer got there first.
+pub fn upgrade(input: &Path) -> Result<bool> {
+    let destination = path(input);
+    if storage::exists(&destination)? {
+        return Ok(false);
     }
-    Ok(crate::json_file::replace(&destination, &bytes)?)
+    let recipe = match earlier(input, || crate::render::read_summary(input))? {
+        Saved::Missing => return Ok(false),
+        Saved::Malformed(error) => return Err(error),
+        Saved::Recipe(recipe) => recipe,
+    };
+    let bytes = encode(&recipe)?;
+    create_folders(&destination)?;
+    match storage::create(&destination, &bytes) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn create_folders(destination: &Path) -> Result<()> {
+    let version = destination.parent().unwrap();
+    // Create only the two directories we own. A missing source folder remains an error.
+    for folder in [version.parent().unwrap(), version] {
+        match crate::platform::files::create_dir(folder) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }

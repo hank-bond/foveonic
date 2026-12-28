@@ -11,7 +11,7 @@ import sys
 from file_hash import digest
 from worker_resources import FAMILIES, resolve_worker_memory_mb, validate_case_memory
 
-SECTIONS = ('WhiteBalance', 'Mix', 'Tone', 'Saturation', 'ColorEditor', 'Noise', 'Detail', 'Sharpening', 'Corrections')
+SECTIONS = ('WhiteBalance', 'Mix', 'Tone', 'Saturation', 'ColorEditor', 'Noise', 'Detail', 'Sharpening', 'Dehaze', 'HighlightRecovery')
 # Verify every Nth case and the final case in its own fresh process instead of the group batch.
 GUARD_SAMPLE_STRIDE = 20
 

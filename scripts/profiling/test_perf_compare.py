@@ -12,10 +12,11 @@ from unittest import mock
 
 import acceptance
 import perf_compare
+import scenarios
 from perf_compare import (CACHE_HOURS, DRIFT_TRIALS, MINIMUM_TRIALS, BeforeCache, compare_builds, exact_peak, pooled,
                           scenario_command, select, summary, trial_order)
 from interaction_latency import value_hash
-from test_compare import report
+from test_compare import report, workload
 
 
 class SelectionTests(unittest.TestCase):
@@ -51,6 +52,65 @@ class SelectionTests(unittest.TestCase):
             command = scenario_command(job, Path('app'), Path('cases.json'), Path('out'))
             self.assertEqual(command[command.index('--quality') + 1], quality)
             self.assertNotIn('--max-memory-mb', command)
+
+    def test_both_sidecars_and_the_observed_edits_drive_the_comparison(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'photo.x3f'
+            source.write_bytes(b'example photo')
+            declaration = {'exposure': -0.15, 'exposure_auto': False,
+                           'detail': {'sharpening': {'camera_amount': 3.25}}}
+            cases = root / 'cases.json'
+            cases.write_text(json.dumps([{'source':str(source), 'family':'quattro', 'settings':declaration}]))
+            command = scenario_command({'scenario':'initial'}, Path(sys.executable), cases, root/'trial')
+            args = scenarios.argument_parser().parse_args(command[2:])
+            prepared = scenarios.prepare_trial(args, scenarios.validated_inputs(args), args.directory, 'tree')
+            staged = Path(prepared['inputs'][0]['staged_source'])
+            folder = staged.parent / 'foveonic'
+            current = json.loads((folder/'v2'/(staged.name+'.json')).read_text())
+            prior = json.loads((folder/(staged.name+'.foveonic.json')).read_text())
+            self.assertEqual(current, {'format':'foveonic-editing', 'version':2, 'recipe':declaration})
+            self.assertEqual(prior['version'], 1)
+            self.assertEqual(prior['settings']['exposure'], -0.15)
+            self.assertIs(prior['settings']['exposure_auto'], False)
+            self.assertEqual(prior['settings']['sharpen_amount'], 1.25)
+            self.assertEqual(prior['settings']['reconstruction'], {})
+
+            # Simulate the two initial frames. Keep the native result in its own spelling.
+            def observed(settings):
+                _, native = workload()
+                photo = native['steps'][0]['photos'][0]
+                photo.update(source=str(staged), family='Quattro', settings=settings, display_density=.1)
+                native.update(passed=True, memory_cache_bytes=args.memory_cache_bytes,
+                              disk_cache={'enabled':False, 'max_bytes':0})
+                (prepared['evidence']/'scenario-result.json').write_text(json.dumps(native))
+                trial = scenarios.collect_trial(args, prepared, {}, True)
+                self.assertEqual(trial['steps'][0]['photos'][0]['settings'], settings)
+                return trial['workload_key']
+
+            old = prior['settings']
+            old['reconstruction'].update(chroma=3, detail_enabled=True)
+            old['monochrome']['detail_enabled'] = True
+            new = current['recipe']
+            new['noise'] = {'chroma':3}
+            new['detail']['restoration'] = {'enabled':True}
+            key = observed(new)
+            self.assertTrue(key['descriptor']['first_current_complete'])
+            self.assertEqual(key, observed(old))
+            with self.assertRaisesRegex(ValueError, 'declared'):
+                observed(dict(old, repair=None))
+            self.assertNotEqual(key, observed(dict(new, noise={'chroma':1})))
+            self.assertNotEqual(key, observed(dict(old, monochrome={'detail_enabled':False})))
+            with self.assertRaisesRegex(ValueError, 'declared'):
+                observed(dict(old, sharpen_amount=None))
+            for settings in (old, new):
+                with self.assertRaisesRegex(ValueError, 'declared'):
+                    observed(dict(settings, exposure=0.))
+
+    def test_quattro_fractional_amount_survives_the_app_float_precision(self):
+        recipe = {'detail': {'sharpening': {'camera_amount': 3.1}}}
+        self.assertEqual(perf_compare.version_one_recipe(recipe, 'quattro')['sharpen_amount'],
+                         1.0999999046325684)
 
     def test_trials_alternate_so_each_build_goes_first_equally_often(self):
         orders = [trial_order(index) for index in range(6)]
@@ -142,6 +202,17 @@ class CompareBuildsTests(unittest.TestCase):
         memory = result['workflows'][0]['memory']
         self.assertEqual((memory['before'], memory['verdict'], memory['measures']), (1000., 'within noise', 'test peak'))
         self.assertIn('peak memory', summary(result))
+
+    def test_memory_must_measure_the_same_workload_as_timing(self):
+        trial = self.fake_trial
+
+        def moved_memory(job, binary, cases, directory, memory):
+            result, peak = trial(job, binary, cases, directory, memory)
+            return (elsewhere(result) if memory else result), peak
+
+        self.fake_trial = moved_memory
+        with self.assertRaisesRegex(ValueError, 'different workload keys'):
+            self.compare(memory=True)
 
     def test_a_cached_before_set_is_checked_by_a_few_new_trials_until_it_expires(self):
         cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)

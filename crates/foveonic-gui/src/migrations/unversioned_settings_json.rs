@@ -1,7 +1,6 @@
 //! The step from the unversioned `settings.json` to the current settings file, whose name carries its format version.
 
 use serde_json::Value;
-use std::path::Path;
 
 const FILE: &str = "settings.json";
 /// The largest file this format allowed, kept here so the step stays as written.
@@ -14,22 +13,20 @@ const FORMER_DEFAULT_CACHE_MEMORY: u64 = 2048 * 1024 * 1024;
 
 pub(super) static STEP: super::Step = super::Step {
     label: "Settings from Foveonic 0.10 and 0.11",
-    find: |_, directory| directory.and_then(read),
+    find: |_, directory| {
+        super::read_settings(
+            &directory?.join(FILE),
+            MAX_BYTES,
+            "migrations.unversioned_settings_json",
+        )
+    },
     bring,
-    // On its own thread, since the call comes from a click.
     remove: |_, directory| {
-        let Some(file) = directory.map(|directory| directory.join(FILE)) else {
-            return;
-        };
-        foveonic::platform::thread::spawn(move || {
-            if let Err(error) = foveonic::json_file::remove(&file) {
-                foveonic::support::report_error(
-                    "migrations.remove_unversioned_settings_json",
-                    &error,
-                    Default::default(),
-                );
-            }
-        });
+        super::remove_settings(
+            directory,
+            FILE,
+            "migrations.remove_unversioned_settings_json",
+        )
     },
     clean_up: None,
     // `settings.json` as 0.11.0 saved it through its own settings store, with
@@ -59,20 +56,6 @@ pub(super) static STEP: super::Step = super::Step {
         ]
     },
 };
-
-fn read(directory: &Path) -> Option<Value> {
-    foveonic::json_file::load::<Value>(&directory.join(FILE), MAX_BYTES)
-        .inspect_err(|error| {
-            foveonic::support::report_error(
-                "migrations.unversioned_settings_json",
-                error.as_ref(),
-                Default::default(),
-            );
-        })
-        .ok()
-        .flatten()
-        .filter(Value::is_object)
-}
 
 /// The current settings with `settings` brought into `current`, or `settings`
 /// alone while there are no current settings.

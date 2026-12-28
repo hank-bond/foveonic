@@ -403,8 +403,8 @@ const NOISE_TARGETS: &[&str] = &[
     "detail-zero",
     "noise-low",
     "noise-high",
-    "color-dq",
-    "color-dq-off",
+    "noise-on",
+    "noise-off",
     "parade",
     "waveform",
     "zoom",
@@ -421,7 +421,6 @@ const EDITOR_TARGETS: &[&str] = &[
     "rgb-blue",
     "layers-two",
     "repair-auto",
-    "repair-zero",
     "repair-zoom",
     "bolt",
     "white-edge",
@@ -890,12 +889,7 @@ impl App {
                 .expect("scenarios paste onto read photos")
                 .family;
             let entries = foveonic::render::controls::entries(settings, family);
-            self.multi_edit.apply(
-                std::slice::from_ref(path),
-                &entries,
-                &|path| self.browser.record(path),
-                &mut self.sidecars,
-            );
+            self.paste_entries(std::slice::from_ref(path), &entries);
         }
     }
     /// Author a scenario's change to the selected photo's recipe through the
@@ -1643,8 +1637,8 @@ impl App {
                     let region = frame.artifact.settings.parameters.preview_region;
                     let regional = region.is_some();
                     if !quattro_smart || !matches!(target, "final" | "cache-reopen") {
-                        assert!(self.smoke_recipe().reconstruction.is_some());
-                        assert!(frame.artifact.settings.recipe.reconstruction.is_some());
+                        assert!(self.smoke_recipe().noise.enabled);
+                        assert!(frame.artifact.settings.recipe.noise.enabled);
                     }
                     if matches!(target, "smart-detail" | "smart-edit-detail") {
                         assert!(current_native_feedback);
@@ -2004,11 +1998,11 @@ impl App {
                         self.preferences
                             .value
                             .editing_sections
-                            .retain(|s| *s != crate::preferences::EditingSection::Corrections);
+                            .retain(|s| *s != crate::preferences::EditingSection::Dehaze);
                         self.preferences
                             .value
                             .editing_sections
-                            .insert(0, crate::preferences::EditingSection::Corrections);
+                            .insert(0, crate::preferences::EditingSection::Dehaze);
                         self.smoke_edit(|recipe| {
                             recipe.dehaze = foveonic::render::DehazeControls {
                                 amount: 35.,
@@ -2032,7 +2026,7 @@ impl App {
                     }
                     "dehaze-reset" => {
                         let family = self.selected_metadata().unwrap().record.family;
-                        let scope = crate::editor::Scope::Tool(crate::editor::Section::Corrections);
+                        let scope = crate::editor::Scope::Tool(crate::editor::Section::Dehaze);
                         // Restore a distinct saved amount, so this reset must render an actual change.
                         let mut defaults = self.smoke_recipe().clone();
                         defaults.dehaze.amount = 35.;
@@ -2734,7 +2728,10 @@ impl App {
                     "smart-overview" => {
                         self.preferences.value.processing_quality = ProcessingQuality::Speed;
                         self.preferences.value.scope_viewport = true;
-                        self.smoke_edit(|recipe| recipe.reconstruction = Some(Default::default()));
+                        self.smoke_edit(|recipe| {
+                            recipe.noise = Default::default();
+                            recipe.detail.restoration = Default::default();
+                        });
                         self.submit_photos();
                     }
                     "smart-100" => {
@@ -2927,17 +2924,15 @@ impl App {
                     name if name.starts_with("slide-detail-") => {
                         let fine = name.strip_prefix("slide-detail-").unwrap().parse().unwrap();
                         self.smoke_edit(|recipe| {
-                            recipe.reconstruction.as_mut().unwrap().texture.fine = fine;
+                            recipe.detail.restoration.texture.fine = fine;
                         });
                         self.submit_photos();
                     }
                     "leaf-before" | "leaf-after" => {
                         let enabled = smoke.targets[smoke.index] == "leaf-after";
                         self.smoke_edit(|recipe| {
-                            recipe.repair =
-                                enabled.then_some(foveonic::render::RepairThreshold::Camera);
-                            recipe.despeckle = enabled;
-                            recipe.reconstruction = None;
+                            recipe.noise.speckles.enabled = enabled;
+                            recipe.noise.enabled = true;
                         });
                         self.output = "final".into();
                         self.channel = -1;
@@ -2954,12 +2949,9 @@ impl App {
                     }
                     "camera-only" => {
                         self.smoke_edit(|recipe| {
-                            recipe.reconstruction = Some(foveonic::noise::Controls {
-                                chroma: 0,
-                                luminance: 0,
-                                ..Default::default()
-                            });
-                            recipe.despeckle = false;
+                            recipe.noise.chroma = 0;
+                            recipe.noise.color_luminance = 0;
+                            recipe.noise.speckles.enabled = false;
                         });
                         self.viewports.view_mut(self.selected.as_deref()).one_to_one = true;
                         self.submit_photos();
@@ -2968,7 +2960,8 @@ impl App {
                         self.output = "final".into();
                         self.channel = -1;
                         self.smoke_edit(|recipe| {
-                            recipe.despeckle = smoke.targets[smoke.index] == "bolt-after"
+                            recipe.noise.speckles.enabled =
+                                smoke.targets[smoke.index] == "bolt-after"
                         });
                         if smoke.targets[smoke.index] == "bolt-before" {
                             self.viewports
@@ -2987,10 +2980,8 @@ impl App {
                     "final-disabled" | "final-default" => {
                         let enabled = smoke.targets[smoke.index] == "final-default";
                         self.smoke_edit(|recipe| {
-                            recipe.despeckle = enabled;
-                            recipe.repair =
-                                enabled.then_some(foveonic::render::RepairThreshold::Camera);
-                            recipe.reconstruction = None;
+                            recipe.noise.speckles.enabled = enabled;
+                            recipe.noise.enabled = true;
                         });
                         self.output = "final".into();
                         self.channel = -1;
@@ -3002,18 +2993,21 @@ impl App {
                             self.preferences.value.collapsed =
                                 [Section::Navigator, Section::Scopes].into();
                         }
-                        self.smoke_edit(|recipe| recipe.reconstruction = Some(Default::default()));
+                        self.smoke_edit(|recipe| {
+                            recipe.noise = Default::default();
+                            recipe.detail.restoration = Default::default();
+                        });
                         self.submit_photos();
                     }
                     "fine-soft" => {
                         self.smoke_edit(|recipe| {
-                            recipe.reconstruction.as_mut().unwrap().texture.fine = 0.5;
+                            recipe.detail.restoration.texture.fine = 0.5;
                         });
                         self.submit_photos();
                     }
                     "coarse-large" => {
                         self.smoke_edit(|recipe| {
-                            let controls = recipe.reconstruction.as_mut().unwrap();
+                            let controls = &mut recipe.detail.restoration;
                             controls.texture.coarse = 0.5;
                             controls.texture.coarse_size = 2.;
                         });
@@ -3021,7 +3015,7 @@ impl App {
                     }
                     "neutral-detail" => {
                         self.smoke_edit(|recipe| {
-                            recipe.reconstruction.as_mut().unwrap().texture = Default::default();
+                            recipe.detail.restoration.texture = Default::default();
                         });
                         self.submit_photos();
                     }
@@ -3031,15 +3025,8 @@ impl App {
                         self.channel = 1;
                         self.submit_photos();
                     }
-                    "repair-auto" | "repair-zero" => {
-                        self.smoke_edit(|recipe| {
-                            recipe.reconstruction = Some(Default::default());
-                            recipe.repair = Some(if smoke.targets[smoke.index] == "repair-auto" {
-                                foveonic::render::RepairThreshold::Camera
-                            } else {
-                                foveonic::render::RepairThreshold::Manual(0)
-                            })
-                        });
+                    "repair-auto" => {
+                        self.smoke_edit(|recipe| recipe.noise = Default::default());
                         self.output = "final".into();
                         self.channel = -1;
                         self.submit_photos();
@@ -3059,39 +3046,30 @@ impl App {
                         .viewports
                         .view_mut(self.selected.as_deref())
                         .pan_to(egui::vec2(0.335, 0.75)),
-                    "detail-zero" | "noise-low" | "noise-high" | "color-dq" | "color-dq-off"
+                    "detail-zero" | "noise-low" | "noise-high" | "noise-on" | "noise-off"
                     | "final-neutral" => {
-                        let mut controls = foveonic::noise::Controls::default();
-                        match smoke.targets[smoke.index] {
-                            "detail-zero" => {
-                                controls.texture.fine = 0.;
-                                controls.texture.coarse = 0.;
-                            }
-                            "noise-low" => {
-                                controls.chroma = 0;
-                                controls.luminance = 0;
-                            }
-                            "noise-high" => {
-                                controls.chroma = 4;
-                                controls.luminance = 4;
-                            }
-                            "color-dq" => self.smoke_edit(|recipe| recipe.color_dq_gain = Some(1.)),
-                            "color-dq-off" => {
-                                self.smoke_edit(|recipe| recipe.color_dq_gain = Some(0.))
-                            }
-                            "final-neutral" => {
-                                self.smoke_edit(|recipe| {
-                                    recipe.repair = None;
-                                    recipe.despeckle = false;
-                                });
-                                self.channel = -1;
-                            }
-                            _ => unreachable!(),
-                        }
+                        let target = smoke.targets[smoke.index];
                         self.smoke_edit(|recipe| {
-                            recipe.reconstruction =
-                                (smoke.targets[smoke.index] != "final-neutral").then_some(controls)
+                            recipe.noise = Default::default();
+                            recipe.detail.restoration = Default::default();
+                            match target {
+                                "detail-zero" => {
+                                    recipe.detail.restoration.texture.fine = 0.;
+                                    recipe.detail.restoration.texture.coarse = 0.;
+                                }
+                                "noise-low" | "noise-high" => {
+                                    let amount = if target == "noise-low" { 0 } else { 4 };
+                                    recipe.noise.chroma = amount;
+                                    recipe.noise.color_luminance = amount;
+                                }
+                                "noise-off" => recipe.noise.enabled = false,
+                                "final-neutral" => recipe.noise.speckles.enabled = false,
+                                _ => {}
+                            }
                         });
+                        if target == "final-neutral" {
+                            self.channel = -1;
+                        }
                         self.output = "final".into();
                         self.viewports.view_mut(self.selected.as_deref()).reset();
                         self.submit_photos();

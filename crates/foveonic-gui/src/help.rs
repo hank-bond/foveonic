@@ -51,7 +51,6 @@ pub fn attach(response: egui::Response, text: &str) -> egui::Response {
 pub fn control(response: egui::Response, label: &str) -> egui::Response {
     let example = match label {
         "Highlight correction" => Some("highlight-correction"),
-        "Bad pixels" => Some("bad-pixels"),
         "Speckles" => Some("speckles"),
         "Correct row offsets" => Some("row-banding"),
         _ => None,
@@ -107,7 +106,6 @@ pub(crate) fn automatic(label: &str) -> Option<&'static str> {
         "Sharpen" => {
             "Auto uses the camera’s default sharpening for this photo."
         }
-        "ColorDQ gain" => "Auto picks the amount from camera data while Noise is on.",
         _ => return None,
     })
 }
@@ -127,7 +125,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Camera uses the camera family's own saturation response. Universal adjusts perceptual colorfulness with gamut protection, saturation contrast and overlapping tonal amounts. This choice is independent of Tone. Inactive values are retained. Universal adjustments bake into DNG pixels."
         }
         "Dehaze" => {
-            "Positive removes haze and its color cast. Negative adds haze. Zero leaves the photograph unchanged. Auto estimates the shadow tone across the photo and shows it in the swatch. Turn Auto off to adjust that detected color manually. Resetting Corrections restores its configured default. Use the eyedropper on a dark, hazy area or set a manual color. Quality analyzes the complete working image. Speed uses a smaller whole-photo estimate. Dehaze also bakes into TIFF and DNG."
+            "Positive removes haze and its color cast. Negative adds haze. Zero leaves the photograph unchanged. Auto estimates the shadow tone across the photo and shows it in the swatch. Turn Auto off to adjust that detected color manually. Resetting Dehaze restores its configured default. Use the eyedropper on a dark, hazy area or set a manual color. Quality analyzes the complete working image. Speed uses a smaller whole-photo estimate. Dehaze also bakes into TIFF and DNG."
         }
         "Haze shadow tone" => {
             "Pick a dark area affected by haze. The surrounding patch supplies a stable haze color. The picker exits after one click. Auto returns to whole-photo estimation. Escape cancels and Space pans."
@@ -251,13 +249,10 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Temporarily bypasses final sharpening while preserving its amount and Auto selection. Zero sharpening is already neutral."
         }
         "Noise" => {
-            "Enables chromatic, luminance and column noise cleanup. Switching it off preserves your settings and leaves Detail independent. Automatic ColorDQ follows Noise. A manual ColorDQ override remains independent."
+            "Controls the camera’s noise filtering independently of Detail. Switching it off preserves your settings. On Classic cameras Speckles can still run with Noise off."
         }
         "Detail" => {
-            "Enables Fine and Coarse brightness texture adjustments independently of Noise. Switching it off uses neutral detail while preserving your amounts and sizes. At 1 both amounts already recombine neutrally and the spatial detail filters are skipped."
-        }
-        "Noise and Detail" => {
-            "Enables the camera's noise reduction and detail restoration. Too much smoothing can look waxy. Too much restored detail can bring noise back. Shared sensor corrections remain independently selectable."
+            "Controls detail restoration independently of Noise and Sharpening. Switching it off preserves your adjustments."
         }
         "Chroma noise" => {
             "Reduces colored speckles and blotches, especially in shadows. For Merrill, higher positions remove more colored grain independently of texture contrast. Start at 2. The five settings run from 0 to 4. At 0 the added chromatic cleanup is off, while shared sensor corrections remain active. Quattro retains its camera presets. Compare smooth areas and fine color texture: cleanup can also remove real color detail."
@@ -298,14 +293,8 @@ pub fn editing(label: &str) -> Option<&'static str> {
         "Coarse detail" => {
             "Restores medium-scale brightness texture and local contrast, including skin relief and fabric. Lower values give a gentler appearance while retaining broad shading. 1 restores unit strength. Higher values emphasize relief. Fine detail controls smaller structures separately."
         }
-        "ColorDQ gain" => {
-            "Tames fine color speckles using camera information. Too much can also weaken real color detail. 0 turns it off. This is different from Saturation. Compare a shadow crop before increasing it."
-        }
-        "Highlight recovery" => {
+        "Highlight Recovery" | "Highlight recovery" => {
             "Controls the camera's transition toward neutral color in very bright areas. This is separate from the Highlights brightness adjustment. It cannot recover information that all sensor layers lost."
-        }
-        "Sharpness" => {
-            "Adds edge definition to Quattro reconstruction. 0 keeps the camera's baseline detail processing. Higher values strengthen proportional detail and add sharpening to each color channel."
         }
         "Sharpen" => {
             "Emphasizes edges to make the finished photo look crisper. 0 turns it off. Higher amounts can exaggerate grain and create light or dark outlines around edges. It cannot restore detail that was never recorded."
@@ -313,7 +302,6 @@ pub fn editing(label: &str) -> Option<&'static str> {
         "TIFF space" => {
             "Chooses the color space written into TIFF pixels and its matching embedded profile. Camera preserves the stored sRGB or Adobe RGB space. sRGB is convenient for sharing. Adobe RGB and ProPhoto RGB retain wider color ranges for color-managed editing. This does not change the preview or DNG."
         }
-        "Bad pixels" => crate::help_examples::text("bad-pixels"),
         "Correct row offsets" => crate::help_examples::text("row-banding"),
         "Highlight correction" => crate::help_examples::text("highlight-correction"),
         "Highlight method" => {
@@ -321,9 +309,6 @@ pub fn editing(label: &str) -> Option<&'static str> {
         }
         "Color-field highlights" => {
             "Controls which mixed color evidence can steer highlight reconstruction. The default, 0, keeps the original behavior. Increase the strength toward 1 to reject more inconsistent evidence and reduce color bleeding. Strong settings can also discard real color variation in flowers, fabric or skin. This does not add a neutral tint or change brightness reconstruction. Local and Global share the strength. Double-click restores this photo’s default strength."
-        }
-        "Advanced corrections" => {
-            "Bad pixels uses camera-recorded defects and defaults on. Merrill Speckles is in Noise. Other camera families retain their Speckles toggle here. Collapsing preserves your settings."
         }
         "Speckles" => crate::help_examples::text("speckles"),
         _ => return None,
@@ -921,12 +906,7 @@ mod tests {
                 assert!(text.contains(required), "{required}");
             }
         }
-        for label in [
-            "Exposure",
-            "Highlight correction",
-            "Sharpen",
-            "ColorDQ gain",
-        ] {
+        for label in ["Exposure", "Highlight correction", "Sharpen"] {
             let line = automatic(label).unwrap();
             assert!(line.starts_with("Auto "), "{label}");
             for repeated in ["A ", "click", "slider and value box"] {
@@ -940,10 +920,8 @@ mod tests {
     fn every_available_inspection_stage_has_help() {
         let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
         settings.highlight_restoration = true;
-        settings.color_dq_gain = Some(1.);
         settings.saturation = 1.2;
-        settings.sharpen_amount = Some(1.);
-        settings.reconstruction = Some(Default::default());
+        settings.detail.sharpening.camera_amount = Some(1.);
         for output in foveonic::inspection::image_outputs(
             &settings.clone().into_request(),
             foveonic::source::ProcessingFamily::Merrill,
@@ -961,10 +939,6 @@ mod tests {
         assert!(editing("Sharpen").unwrap().contains("0 turns it off"));
         assert!(editing("Chroma noise").unwrap().contains("cleanup is off"));
         assert!(editing("Luma noise").unwrap().contains("cleanup is off"));
-        let repair = editing("Bad pixels").unwrap();
-        assert!(repair.contains("information recorded by the camera"));
-        assert!(repair.contains("small patches"));
-        assert!(repair.contains("Speckles"));
         assert!(editing("Camera-record repair").is_none());
         assert!(editing("Min. badness").is_none());
         assert!(automatic("Min. badness").is_none());
@@ -1010,8 +984,7 @@ fn classic_inspection_stages_have_help_and_layer_components() {
         .into(),
         ..Default::default()
     });
-    let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
+    let settings = foveonic::render::Recipe::new("Sunlight", "Standard");
     for iso in ["100", "400"] {
         metadata.record.properties.insert("ISO".into(), iso.into());
         for output in foveonic::inspection::image_outputs(

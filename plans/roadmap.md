@@ -34,7 +34,7 @@ Keep [sessions and history](../docs/specs/session-history.md), layers and new ca
 
 ## Before expanding
 
-The [six cleanup tracks](./coherence-cleanup.md) remain the agreed scope before RAF. The following are review checkpoints. Each implementation decision still needs owner approval.
+Review the [six cleanup tracks](./coherence-cleanup.md) before RAF. [Decide which changes need to precede the feature](../docs/architecture/principles.md#decide-when-to-refactor) and which need evidence from the first RAF workflow. Each implementation decision still needs owner approval.
 
 - **Application state and lifetime.** Check pending edits, late replies and switching photos against the [editing contract](../docs/specs/multi-edit.md). Review [shutdown](./one-shutdown-owner.md) separately, including closing during graphics startup.
 - **Engine boundaries.** Follow the [memory redesign](./render-memory.md) and keep the [earlier trials](./archived/one-memory-ledger.md) as evidence. Ask whether Tone, a neighbourhood filter and an operation with scratch storage can each change without another special case in the executor. Verify fresh and reused output, actual reuse and memory charges.

@@ -17,61 +17,66 @@ fn every_section_control_sits_in_one_section_and_family_choices_in_none() {
                 .into_iter()
                 .filter(|section| holds(*section, control.id, family))
                 .count();
-            assert!(sections <= 1, "{} in {sections} sections", control.id);
-        }
-        for id in [
-            "/rendering",
-            "/color_mode",
-            "/prevent_color_clipping",
-            "/crop",
-            "/rotation",
-        ] {
-            assert_eq!(Section::of(id, family), None, "{id}");
+            let outside = matches!(
+                control.id,
+                "/rendering" | "/color_mode" | "/prevent_color_clipping" | "/crop" | "/rotation"
+            );
+            let expected = !outside && controls::offers_control(family, control.id);
+            assert_eq!(sections, usize::from(expected), "{family:?} {}", control.id);
         }
         assert!(!Scope::All.holds("/crop", family) && !Scope::All.holds("/rotation", family));
         assert!(Scope::All.holds("/rendering", family));
     }
 }
 
-/// Merrill shows speckle, row, banding and shadow controls with noise, and
-/// detail restoration in its own section. Classic keeps despeckle under
-/// Corrections, and Quattro offers neither.
 #[test]
-fn the_noise_and_corrections_split_follows_the_family() {
-    for id in [
-        "/despeckle",
-        "/row_correction",
-        "/merrill_banding/method",
-        "/merrill_speckles/size",
-        "/neutralize_shadows/strength",
-        "/merrill_noise_method",
-        "/reconstruction/chroma",
-    ] {
-        assert!(holds(Section::Noise, id, Merrill), "{id}");
+fn noise_detail_and_sharpening_have_separate_preset_scopes() {
+    for family in ProcessingFamily::ALL {
+        let mut settings = Recipe::default();
+        settings.noise.enabled = false;
+        settings.detail.sharpening.universal.amount = 1.75;
+        settings.detail.restoration.texture.fine = 1.25;
+        settings.detail.restoration.monochrome_smooth_crisp = Some(0.25);
+        let entries = |section| {
+            let scope = Scope::Tool(section);
+            let values = scope.entries(&settings, family);
+            assert_eq!(
+                Scope::of_preset(&values, family),
+                (!values.is_empty()).then_some(scope)
+            );
+            values
+        };
+        let noise = entries(Section::Noise);
+        assert_eq!(noise["/noise/enabled"], false);
+        assert_eq!(
+            noise.contains_key("/noise/speckles/enabled"),
+            family != Quattro
+        );
+        assert_eq!(
+            noise.contains_key("/noise/banding/row_correction"),
+            family == Merrill
+        );
+        let detail = entries(Section::Detail);
+        assert!(!noise.contains_key("/detail/restoration/enabled"));
+        assert!(!detail.contains_key("/detail/sharpening/enabled"));
+        match family {
+            Classic => assert!(detail.is_empty()),
+            Merrill => assert_eq!(detail["/detail/restoration/texture/fine"], 1.25),
+            Quattro => {
+                assert_eq!(detail["/detail/restoration/monochrome_smooth_crisp"], 0.25);
+                assert!(detail.contains_key("/detail/restoration/color_smooth_crisp"));
+            }
+        }
+        let sharp = entries(Section::Sharpening);
+        assert_eq!(sharp.len(), 7);
+        assert_eq!(sharp["/detail/sharpening/universal/amount"], 1.75);
     }
-    assert!(holds(Section::Corrections, "/despeckle", Classic));
-    assert!(!Scope::All.holds("/row_correction", Classic));
-    for id in ["/despeckle", "/row_correction"] {
-        assert!(!Scope::All.holds(id, Quattro), "{id}");
-    }
-    assert!(holds(
-        Section::Detail,
-        "/reconstruction/detail_enabled",
-        Merrill
-    ));
-    assert!(holds(
-        Section::Noise,
-        "/reconstruction/detail_enabled",
-        Quattro
-    ));
-    assert!(holds(Section::Noise, "/reconstruction", Classic));
-    assert!(holds(
-        Section::Detail,
-        "/reconstruction/texture/fine",
-        Merrill
-    ));
+}
+
+#[test]
+fn scopes_follow_the_tools_shown_by_each_family() {
     assert!(holds(Section::Mix, "/monochrome/mix", Merrill));
-    assert!(holds(Section::Noise, "/monochrome_smoothness", Quattro));
+
     assert!(holds(
         Section::WhiteBalance,
         "/white_balance_bias/warmth",
@@ -88,8 +93,12 @@ fn the_noise_and_corrections_split_follows_the_family() {
         "/photographic/color_editor/advanced",
         Merrill
     ));
-    assert!(holds(Section::Corrections, "/dehaze/amount", Merrill));
-    assert!(holds(Section::Sharpening, "/sharpen_amount", Classic));
+    assert!(holds(Section::Dehaze, "/dehaze/amount", Merrill));
+    assert!(holds(
+        Section::HighlightRecovery,
+        "/highlight_amount",
+        Quattro
+    ));
 }
 
 /// A section's entries are the photo's own values of that section's controls,
@@ -121,14 +130,14 @@ fn presets_are_listed_by_the_controls_they_hold_for_the_family() {
             Some(Scope::Tool(Section::Tone))
         );
     }
-    let merrill_noise = entries(&["/merrill_noise_method", "/despeckle"]);
+    let merrill_noise = entries(&["/noise/method", "/noise/speckles/enabled"]);
     assert_eq!(
         Scope::of_preset(&merrill_noise, Merrill),
         Some(Scope::Tool(Section::Noise))
     );
     assert_eq!(
         Scope::of_preset(&merrill_noise, Classic),
-        Some(Scope::Tool(Section::Corrections))
+        Some(Scope::Tool(Section::Noise))
     );
     assert_eq!(Scope::of_preset(&merrill_noise, Quattro), None);
     let mixed = entries(&["/exposure", "/saturation"]);
@@ -136,38 +145,25 @@ fn presets_are_listed_by_the_controls_they_hold_for_the_family() {
     assert_eq!(Scope::of_preset(&Entries::new(), Merrill), None);
 }
 
-/// Classic's noise switch is no Merrill or Quattro control, though their
-/// noise values sit under its id.
 #[test]
-fn a_scope_holds_only_the_controls_the_family_offers() {
-    for family in [Merrill, Quattro] {
-        assert!(!Scope::All.holds("/reconstruction", family));
-        let classic_off: Entries = [("/reconstruction".into(), json!(false))].into();
-        assert_eq!(Scope::of_preset(&classic_off, family), None);
-    }
-    assert!(!Scope::All.holds("/no_such_control", Merrill));
-}
-
-/// Adding a Merrill preset to one saved from a Classic photo keeps Classic's
-/// noise switch, which no Merrill control covers.
-#[test]
-fn adding_to_a_preset_keeps_another_familys_controls() {
+fn adding_to_a_preset_replaces_shared_controls_and_keeps_family_specific_ones() {
     let mut library = foveonic::shared_settings::Library::default();
-    let classic: Entries = [
-        ("/reconstruction".into(), json!(false)),
-        ("/exposure".into(), json!(1)),
-    ]
-    .into();
-    library
-        .save("Night", |id| Scope::All.holds(id, Classic), classic)
-        .unwrap();
-    let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
-    settings.exposure = -1.;
-    let merrill = Scope::All.entries(&settings, Merrill);
-    library
-        .save("Night", |id| Scope::All.holds(id, Merrill), merrill)
-        .unwrap();
+    let mut settings = Recipe::default();
+    settings.noise.enabled = false;
+    settings.noise.chroma = 4;
+    for family in [Merrill, Classic] {
+        library
+            .save(
+                "Night",
+                |id| Scope::All.holds(id, family),
+                Scope::All.entries(&settings, family),
+            )
+            .unwrap();
+        settings.noise.enabled = true;
+        settings.noise.chroma = 2;
+    }
     let entries = &library.preset("Night").unwrap().entries;
-    assert_eq!(entries["/reconstruction"], json!(false));
-    assert_eq!(entries["/exposure"], json!(-1.0));
+    assert_eq!(entries["/noise/enabled"], true);
+    assert_eq!(entries["/noise/chroma"], 4);
+    assert!(!Scope::All.holds("/no_such_control", Merrill));
 }

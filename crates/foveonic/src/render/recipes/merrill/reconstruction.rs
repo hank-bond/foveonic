@@ -150,7 +150,7 @@ pub(super) fn append(
                 } else {
                     column_params
                 },
-                request.settings.recipe.merrill_banding,
+                request.settings.recipe.noise.banding,
                 request.preview.map(|grid| grid.grid),
             )?),
         )?;
@@ -165,7 +165,7 @@ pub(super) fn append(
                 prepared: Arc::new(crate::noise::banding_parameters(
                     request.source.metadata(),
                     column_params,
-                    request.settings.recipe.merrill_banding,
+                    request.settings.recipe.noise.banding,
                     None,
                 )?),
             };

@@ -11,11 +11,12 @@
 const PAGE_PATH = globalThis.location ? new URL(".", globalThis.location.href).pathname : "/";
 const STORE_PREFIX = `foveonic:${PAGE_PATH.slice(1)}`;
 // A recipe or ratings file inside a chosen folder, by its path there.
-const RECORD = /(^|\/)foveonic\/[^/]+\.json$/;
+const RECORD = /(^|\/)foveonic\/(?:v2\/)?[^/]+\.json$/;
 // The names of those files when they are picked one by one, without folders.
 const RECORD_NAME = /\.foveonic\.json$|^ratings\.json$/i;
 // A photo's recipe, by the photo's folder and name.
-const RECIPE = /^(.*)\/foveonic\/(.+)\.foveonic\.json$/;
+const EARLIER_RECIPE = /^(.*)\/foveonic\/([^/]+)\.foveonic\.json$/;
+const RECIPE = /^(.*)\/foveonic\/v2\/([^/]+)\.json$/;
 // A folder's ratings, by the folder.
 const RATINGS = /^(.*)\/foveonic\/ratings\.json$/;
 
@@ -27,7 +28,10 @@ const writes = new Map();
 
 export const isRecord = (path) => RECORD.test(path);
 // Picked files arrive without their folders, so a record goes where the engine looks for it.
-export const pickedPath = (name) => (RECORD_NAME.test(name) ? `foveonic/${name}` : name);
+export function pickedPath(name) {
+  if (/\.x3f\.json$/i.test(name)) return `foveonic/v2/${name}`;
+  return RECORD_NAME.test(name) ? `foveonic/${name}` : name;
+}
 
 // Resolves once every write still under way in the folder has finished, so
 // choosing it again reads what they wrote.
@@ -35,7 +39,7 @@ export const writesFinished = (folder) =>
   Promise.all([...writes].filter(([path]) => path.startsWith(`${folder}/`)).map(([, written]) => written));
 
 // Replaces what an earlier choice of the same folder held with `records`, a
-// map from path to text, and `photos`, a map from path to file, in one step.
+// map from path to text or read error, and `photos`, a map from path to file.
 // `directory` is given when the page may write the folder.
 export function chooseFolder(folder, directory, records, photos) {
   for (const map of [chosen, identities]) for (const path of map.keys()) if (path.startsWith(`${folder}/`)) map.delete(path);
@@ -51,12 +55,13 @@ function writableFolder(path) {
   return null;
 }
 
-// The identity of the photo a recipe belongs to, or the names and identities
-// of the photos a ratings file covers.
-// The identity of the photo a recipe belongs to.
-function recipePhoto(path) {
-  const [, folder, name] = path.match(RECIPE) ?? [];
-  return folder === undefined ? undefined : identities.get(`${folder}/${name}`);
+// Keep the earlier key intact. An edit saves a separate version for the same photo.
+function recipeKey(path) {
+  const current = path.match(RECIPE);
+  const [, folder, name] = current ?? path.match(EARLIER_RECIPE) ?? [];
+  if (folder === undefined) return;
+  const identity = identities.get(`${folder}/${name}`);
+  if (identity) return `${STORE_PREFIX}${current ? "recipe.v2" : "recipe"}:${identity}`;
 }
 // The names and identities of the photos a ratings file covers.
 function ratedPhotos(path) {
@@ -66,14 +71,27 @@ function ratedPhotos(path) {
     .map(([photo, identity]) => [photo.slice(folder.length + 1), identity]);
 }
 
+function chosenRecord(path) {
+  const text = chosen.get(path);
+  if (text instanceof Error) throw text;
+  if (text !== undefined) return text;
+  // A partial listing cannot establish that a file is missing. Directory
+  // errors are kept at the path ending in a slash.
+  for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+    const error = chosen.get(path.slice(0, i + 1));
+    if (error) throw error;
+  }
+  return null;
+}
+
 export function readRecord(path, storage = globalThis.localStorage) {
-  if (writableFolder(path)) return chosen.get(path) ?? null;
-  const recipe = recipePhoto(path);
-  if (recipe) return storage.getItem(`${STORE_PREFIX}recipe:${recipe}`) ?? chosen.get(path) ?? null;
+  if (writableFolder(path)) return chosenRecord(path);
+  const recipe = recipeKey(path);
+  if (recipe) return storage.getItem(recipe) ?? chosenRecord(path);
   const rated = ratedPhotos(path);
-  if (rated.length) return readRatings(chosen.get(path), rated, storage);
+  if (rated.length) return readRatings(chosenRecord(path), rated, storage);
   // Settings, and a recipe or ratings file with no chosen photo to name it by.
-  return storage.getItem(STORE_PREFIX + path) ?? chosen.get(path) ?? null;
+  return storage.getItem(STORE_PREFIX + path) ?? chosenRecord(path);
 }
 
 // A ratings record, or null for anything the engine would call malformed.
@@ -106,12 +124,12 @@ function readRatings(chosenText, rated, storage) {
 // Keeps only the ratings that changed from what was read, so rating one photo
 // does not hide a rating the folder's file later gives another.
 function keep(path, text, storage) {
-  const recipe = recipePhoto(path);
-  if (recipe) return storage.setItem(`${STORE_PREFIX}recipe:${recipe}`, text);
+  const recipe = recipeKey(path);
+  if (recipe) return storage.setItem(recipe, text);
   const rated = ratedPhotos(path);
   const record = ratingsRecord(text);
   if (!rated.length || !record) return storage.setItem(STORE_PREFIX + path, text);
-  const before = ratingsRecord(readRatings(chosen.get(path), rated, storage))?.ratings ?? {};
+  const before = ratingsRecord(readRatings(chosenRecord(path), rated, storage))?.ratings ?? {};
   for (const [name, identity] of rated) {
     const rating = record.ratings[name] ?? null;
     if (rating !== (before[name] ?? null)) storage.setItem(`${STORE_PREFIX}rating:${identity}`, JSON.stringify(rating));
@@ -126,6 +144,7 @@ function keep(path, text, storage) {
 export function writeRecord(path, text, storage = globalThis.localStorage) {
   const found = writableFolder(path);
   if (!found) return keep(path, text, storage);
+  chosenRecord(path);
   chosen.set(path, text);
   const [folder, directory] = found;
   const names = path.slice(folder.length + 1).split("/");

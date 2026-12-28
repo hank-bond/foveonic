@@ -146,7 +146,7 @@ fn the_shared_part_loads_from_a_larger_file_and_bad_files_give_defaults() {
 fn the_macos_file_sits_in_the_applications_storage_folder() {
     assert_eq!(
         macos_file(Path::new("/Users/someone"), "foveonic"),
-        Path::new("/Users/someone/Library/Application Support/foveonic/settings.v2.json")
+        Path::new("/Users/someone/Library/Application Support/foveonic/settings.v3.json")
     );
 }
 
@@ -157,22 +157,23 @@ fn saving_merges_into_a_preset_of_the_same_name() {
     let mut library = Library::default();
     let merrill = entries(&[
         ("/exposure", json!(1.)),
-        ("/merrill_noise_method", json!("multiscale_rows")),
+        ("/noise/method", json!("multiscale_rows")),
     ]);
     library.save("Portrait", |_| true, merrill).unwrap();
     let quattro = entries(&[
         ("/exposure", json!(0.5)),
-        ("/monochrome_smoothness", json!(0.25)),
+        ("/detail/restoration/monochrome_smooth_crisp", json!(0.25)),
     ]);
-    let quattro_covers = |id: &str| id == "/exposure" || id == "/monochrome_smoothness";
+    let quattro_covers =
+        |id: &str| id == "/exposure" || id == "/detail/restoration/monochrome_smooth_crisp";
     library.save(" Portrait ", quattro_covers, quattro).unwrap();
     assert_eq!(library.presets.len(), 1);
     assert_eq!(
         library.presets[0].entries,
         entries(&[
             ("/exposure", json!(0.5)),
-            ("/merrill_noise_method", json!("multiscale_rows")),
-            ("/monochrome_smoothness", json!(0.25)),
+            ("/noise/method", json!("multiscale_rows")),
+            ("/detail/restoration/monochrome_smooth_crisp", json!(0.25)),
         ])
     );
     assert!(library.save(" ", |_| true, Entries::new()).is_err());
@@ -180,23 +181,19 @@ fn saving_merges_into_a_preset_of_the_same_name() {
     assert_eq!(serde_json::from_slice::<Library>(&stored).unwrap(), library);
 }
 
-/// Each conversion recipe gives the entries the app would start the photo from.
 #[test]
-fn each_recipe_source_gives_its_own_entries() {
+fn each_recipe_source_opens_the_expected_recipe() {
     let library = settings_with_two_looks().editor;
-    let family = ProcessingFamily::Merrill;
+    let record = merrill().record;
     let saturation = |source: &RecipeSource, saved: Option<&Recipe>| {
-        let entries = library.entries(source, family, saved).unwrap();
-        camera_settings_with(&entries, &merrill().record)
+        library
+            .recipe_for(source, &record, saved, &Entries::new())
             .unwrap()
             .0
             .saturation
     };
-    let camera = camera_settings(&merrill().record, None).unwrap();
-    assert!(library
-        .entries(&RecipeSource::Camera, family, None)
-        .unwrap()
-        .is_empty());
+    let camera = camera_settings(&record, None).unwrap();
+    assert_eq!(saturation(&RecipeSource::Camera, None), camera.saturation);
     assert_eq!(saturation(&RecipeSource::Defaults, None), 1.3);
     assert_eq!(saturation(&RecipeSource::Preset("Muted".into()), None), 0.4);
     let saved = Recipe {
@@ -206,12 +203,12 @@ fn each_recipe_source_gives_its_own_entries() {
     assert_eq!(saturation(&RecipeSource::Sidecar, Some(&saved)), 0.8);
     // A photo without a saved recipe opens with the app's defaults.
     assert_eq!(saturation(&RecipeSource::Sidecar, None), 1.3);
-    // Another family has no defaults here, so it starts from its camera's.
-    assert!(library
-        .entries(&RecipeSource::Defaults, ProcessingFamily::Quattro, None)
-        .unwrap()
-        .is_empty());
-    let missing = library.entries(&RecipeSource::Preset("Vivid".into()), family, None);
+    let missing = library.recipe_for(
+        &RecipeSource::Preset("Vivid".into()),
+        &record,
+        None,
+        &Entries::new(),
+    );
     assert!(missing.unwrap_err().to_string().contains("Vivid"));
 }
 
@@ -227,21 +224,54 @@ fn a_preset_applies_over_the_familys_defaults() {
         .get_mut(&family)
         .unwrap()
         .insert("/exposure".into(), json!(0.5));
-    let entries = library
-        .entries(&RecipeSource::Preset("Muted".into()), family, None)
+    let preset = RecipeSource::Preset("Muted".into());
+    let (opened, _) = library
+        .recipe_for(&preset, &merrill().record, None, &Entries::new())
         .unwrap();
-    assert_eq!(entries["/exposure"], json!(0.5));
-    assert_eq!(entries["/saturation"], json!(0.4));
-    // Another family has no defaults here, so the preset alone applies.
-    let quattro = library
-        .entries(
-            &RecipeSource::Preset("Muted".into()),
-            ProcessingFamily::Quattro,
+    assert_eq!(opened.exposure, 0.5);
+    assert_eq!(opened.saturation, 0.4);
+    let record = Metadata::synthetic(ProcessingFamily::Quattro, [1, 1], Default::default()).record;
+    let (defaults, _) = library
+        .recipe_for(&RecipeSource::Defaults, &record, None, &Entries::new())
+        .unwrap();
+    assert_eq!(defaults, camera_settings(&record, None).unwrap());
+    let (opened, _) = library
+        .recipe_for(&preset, &record, None, &Entries::new())
+        .unwrap();
+    assert_eq!(opened.saturation, 0.4);
+    assert_eq!(opened.exposure, defaults.exposure);
+}
+
+#[test]
+fn a_refused_preset_choice_preserves_the_opened_value_in_every_host() {
+    let mut shared = settings_with_two_looks();
+    let metadata = merrill();
+    let record = &metadata.record;
+    let preset = entries(&[
+        ("/white_balance", json!("AutoLSP")),
+        ("/saturation", json!(0.8)),
+    ]);
+    let name = "Other camera";
+    shared.editor.save(name, |_| true, preset.clone()).unwrap();
+    shared
+        .finder_preview
+        .recipes
+        .insert(record.family, PreviewRecipe::Preset(name.into()));
+    let (opened, _) = shared.editor.defaults.open(None, record).unwrap();
+    let (expected, refused) = crate::render::controls::apply(&preset, &opened, record);
+    assert_eq!(expected.white_balance, "Sunlight");
+    assert_eq!(expected.saturation, 0.8);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(shared.preview_recipe(&metadata).unwrap(), expected);
+    let (converted, skipped) = shared
+        .editor
+        .recipe_for(
+            &RecipeSource::Preset(name.into()),
+            record,
             None,
+            &Entries::new(),
         )
         .unwrap();
-    assert_eq!(
-        quattro.into_owned(),
-        library.preset("Muted").unwrap().entries
-    );
+    assert_eq!(converted, expected);
+    assert_eq!(skipped, refused);
 }

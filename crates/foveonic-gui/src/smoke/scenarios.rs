@@ -89,7 +89,7 @@ fn prime_disk_cache(cache: Arc<foveonic::disk_cache::Cache>, paths: Vec<PathBuf>
                 if cache.selection(&path).is_some() {
                     break;
                 }
-                let _ = cache.open(&path, |_| {});
+                let _ = cache.open(&path, foveonic::disk_cache::OpenFor::Display, |_| {});
                 let deadline = Instant::now() + PRIME_ENTRY_WAIT;
                 while cache.selection(&path).is_none() && Instant::now() < deadline {
                     foveonic::platform::thread::sleep(Duration::from_millis(10));
@@ -2267,6 +2267,8 @@ pub(super) fn apply_exposure(app: &mut App, delta: f64) {
 }
 
 fn apply_edit_kind(app: &mut App, kind: &str, delta: f64) {
+    use foveonic::render::{Noise, Sharpening, UniversalSharpening};
+    let hdr_limit = f64::from(foveonic::render::TonalRanges::MAX_AMOUNT);
     let sign = if delta >= 0. { 1. } else { -1. };
     let universal = serde_json::to_value(foveonic::render::PhotographicMethod::Universal)
         .expect("PhotographicMethod serializes");
@@ -2281,7 +2283,7 @@ fn apply_edit_kind(app: &mut App, kind: &str, delta: f64) {
             number_edit(
                 "/tonal_ranges/shadows",
                 NumberChange::Relative(0.25 * sign),
-                [-2., 2.],
+                [-hdr_limit, hdr_limit],
             ),
         ],
         "highlights" => vec![
@@ -2290,7 +2292,7 @@ fn apply_edit_kind(app: &mut App, kind: &str, delta: f64) {
             number_edit(
                 "/tonal_ranges/highlights",
                 NumberChange::Relative(0.25 * sign),
-                [-2., 2.],
+                [-hdr_limit, hdr_limit],
             ),
         ],
         "saturation" => vec![
@@ -2311,10 +2313,10 @@ fn apply_edit_kind(app: &mut App, kind: &str, delta: f64) {
             ),
         ],
         "sharpen" => vec![
-            assign("/sharpening_enabled", serde_json::json!(true)),
-            assign("/photographic/sharpening/method", universal),
+            assign(Sharpening::ENABLED.id, serde_json::json!(true)),
+            assign(Sharpening::METHOD.id, universal),
             number_edit(
-                "/photographic/sharpening/amount",
+                UniversalSharpening::AMOUNT.id,
                 NumberChange::Set(if delta >= 0. { 0.75 } else { 0.25 }),
                 [0., 2.],
             ),
@@ -2325,7 +2327,7 @@ fn apply_edit_kind(app: &mut App, kind: &str, delta: f64) {
             [-1., 1.],
         )],
         "noise" => vec![number_edit(
-            "/reconstruction/chroma",
+            Noise::CHROMA.id,
             NumberChange::Set(if delta >= 0. { 1. } else { 2. }),
             [0., 4.],
         )],
@@ -2395,17 +2397,7 @@ pub(super) fn apply_edits(app: &mut App, edits: &[Edit]) {
     );
     let paths = app.edit_selection.paths().to_vec();
     let change = crate::multi_edit_runtime::Change::Fields(edits.to_vec());
-    assert!(
-        app.multi_edit
-            .edit(
-                &paths,
-                &change,
-                &|path| app.browser.record(path),
-                &mut app.sidecars
-            )
-            .render_changed(),
-        "edit changed no photo"
-    );
+    assert!(app.edit_paths(&paths, &change), "edit changed no photo");
     app.submit_photos();
 }
 

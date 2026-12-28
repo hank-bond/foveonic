@@ -113,8 +113,12 @@ fn baked_active(settings: &RenderRequest) -> bool {
             && (!settings.recipe.tonal_ranges.is_neutral()
                 || settings.recipe.photographic.brightness != 0.
                 || settings.recipe.photographic.local_contrast != 0.))
-        || (settings.recipe.sharpening_enabled
-            && settings.recipe.photographic.sharpening.is_active())
+        || settings
+            .recipe
+            .detail
+            .sharpening
+            .active_universal()
+            .is_some()
 }
 
 pub(super) fn needs_dehaze(settings: &RenderRequest, names: &[&str]) -> bool {
@@ -643,9 +647,8 @@ pub(super) fn build(
             return Ok(());
         }
     }
-    if settings.recipe.sharpening_enabled && settings.recipe.photographic.sharpening.is_active() {
-        let filter =
-            sharpen::Prepared::new(space, settings.recipe.photographic.sharpening, scale, white);
+    if let Some(sharpening) = settings.recipe.detail.sharpening.active_universal() {
+        let filter = sharpen::Prepared::new(space, sharpening, scale, white);
         alias(recipe, space, "linear.sharpen-input")?;
         recipe.graph.retain_for_session(recipe.final_id);
         let node = recipe
@@ -1120,18 +1123,20 @@ fn color_guide(
         .into_owned();
     color.parameters.processing_sections.noise = true;
     color.parameters.processing_sections.detail = true;
-    color.recipe.sharpen_amount = Some(0.);
-    // A patch keeps the main recipe's storage rectangle, while requesting the
-    // technical boundary before shared edits. Universal also omits native
-    // creative sharpening.
-    if !settings.recipe.photographic.sharpening.is_active() {
-        color.recipe.photographic.sharpening.amount = 0.;
+    // Keep the main recipe's support for Universal sharpening while requesting
+    // the technical boundary before shared edits.
+    if settings
+        .recipe
+        .detail
+        .sharpening
+        .active_universal()
+        .is_none()
+    {
+        color.recipe.detail.sharpening.enabled = false;
     }
-    color.recipe.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
     let mut noise = family.default_noise_controls();
     noise.detail_enabled = false;
-    color.recipe.reconstruction = Some(noise);
-    color.recipe.color_dq_gain = None;
+    color.recipe.set_layer_controls(noise);
     family.normalize(&mut color.recipe);
     super::build_camera(engine, source, &color, &["linear.base"], profile, execution)
 }

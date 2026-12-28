@@ -28,6 +28,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 
 ### Source files
 
+- **[acquisition.rs](./acquisition.rs)** Tracks which retained working photo belongs to which verified original, and prepares working photos for rendering.
 - **[capture_facts.rs](./capture_facts.rs)** Resolves a photograph's capture details once, for EXIF export, the app's readout and Spotlight.
 - **[capture_metadata.rs](./capture_metadata.rs)** Translates source capture details into shared EXIF directories for all exports.
 - **[color_space.rs](./color_space.rs)** Defines RGB primaries, camera color-space selection, output colorants, and transfer functions.
@@ -36,12 +37,13 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[diagnostics.rs](./diagnostics.rs)** Records bounded application traces through Perfetto with shared clocks and scalar correlation.
 - **[diagnostics_capture.rs](./diagnostics_capture.rs)** Runs capture control on one thread and saves bounded Perfetto captures outside the frontend.
 - **[dng.rs](./dng.rs)** Exports original-derived linear DNG samples with explicit baked edits and separate camera appearance.
-- **[export.rs](./export.rs)** Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, names batch outputs and plans conversions from a recipe source.
+- **[export.rs](./export.rs)** Plans one output per photo for batch and command-line exports and binds each completed render to its reserved destination.
 - **[file_permissions.rs](./file_permissions.rs)** Gives files published by renaming a temporary file the permissions an ordinary write would give.
+- **[files.rs](./files.rs)** Plans each photo’s files together and publishes completed outputs under the batch conflict policy.
 - **[gpu.rs](./gpu.rs)** Owns the GPU device, compute kernels, buffer uploads, and export readback.
 - **[graph.rs](./graph.rs)** Builds typed dependency-ordered graphs and validates connections between operation ports.
 - **[image.rs](./image.rs)** Keeps GPU images with their photo settings and defines crop and orientation views.
-- **[importing.rs](./importing.rs)** Copies originals, publishes complete outputs, and stores destination import and hidden decisions.
+- **[importing.rs](./importing.rs)** Copies originals and stores destination import and hidden decisions.
 - **[input_error.rs](./input_error.rs)** Adds actionable file-read messages while retaining typed damage evidence and technical causes.
 - **[inspection.rs](./inspection.rs)** Describes named inspection artifacts and preserves the configuration behind each result.
 - **[interactive.rs](./interactive.rs)** Reuses active-edit GPU inputs while preserving earlier images.

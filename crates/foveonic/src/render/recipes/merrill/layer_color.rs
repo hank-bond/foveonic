@@ -85,7 +85,7 @@ pub(crate) fn test_color_field(
     metadata: &Metadata,
     settings: &crate::render::RenderRequest,
 ) -> color_field::Prepared {
-    let repair = super::repair::prepare(metadata, settings.recipe.repair.unwrap()).unwrap();
+    let repair = super::repair::prepare(metadata).unwrap();
     prepare_color_field(
         metadata,
         &settings.recipe.white_balance,

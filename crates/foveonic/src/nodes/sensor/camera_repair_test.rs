@@ -3,7 +3,7 @@
 use super::*;
 use crate::gpu::shader::sensor::{camera_repair as camera, cluster_repair as cluster};
 use crate::gpu::Binding::{Read, Write};
-use crate::render::{prepare_merrill_repair as prepare, RepairThreshold as Threshold};
+use crate::render::prepare_merrill_repair as prepare;
 use crate::source::{Matrix, MatrixEncoding, Metadata};
 use crate::test_fixtures::{self, fixture};
 use crate::{gpu::Context, graph::contract::check_allocation, profile::Profile};
@@ -30,6 +30,16 @@ fn metadata(
     )
     .calibrated(crate::source::Calibration {
         matrices: [
+            // At the default shutter and temperature the last row selects class
+            // three. The camera's one-step offset gives the fixture cutoff two.
+            (
+                "BadnessTable".into(),
+                matrix(
+                    vec![4, 3],
+                    vec![0., 1000., 0., 0., 100., 1., 0., 10., 2., 0., 1., 3.],
+                    MatrixEncoding::Float32,
+                ),
+            ),
             (
                 "BadPixelsF20".into(),
                 matrix(vec![3, main.len() / 3], main, MatrixEncoding::Uint16),
@@ -221,19 +231,13 @@ fn original_metadata_repair_dependency_phase_counts() {
         "yellow-flowers-and-stroller",
     ] {
         let source = crate::source::Source::open(root.join(format!("{name}.x3f"))).unwrap();
-        for threshold in [
-            Threshold::Camera,
-            Threshold::Manual(0),
-            Threshold::Manual(4),
-        ] {
-            let p = prepare(&source.metadata, threshold).unwrap();
-            assert_phase_dependencies(&p);
-            println!(
-                "{name}: selected {} phase_count {}",
-                p.repair_order.len(),
-                p.phases.len()
-            );
-        }
+        let p = prepare(&source.metadata).unwrap();
+        assert_phase_dependencies(&p);
+        println!(
+            "{name}: selected {} phase_count {}",
+            p.repair_order.len(),
+            p.phases.len()
+        );
     }
 }
 
@@ -242,7 +246,7 @@ fn repair_tables_are_counted_once_across_parameters_and_key() {
     use crate::recipe::RetainedBytes;
 
     let (metadata, _) = fixture();
-    let prepared = prepare(&metadata, Threshold::Manual(2)).unwrap();
+    let prepared = prepare(&metadata).unwrap();
     let key = prepared.parameter_key();
     let mut key_only = RetainedBytes::default();
     key.account(&mut key_only);
@@ -260,7 +264,7 @@ fn repair_tables_are_counted_once_across_parameters_and_key() {
 #[test]
 fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     let (m, _) = fixture();
-    let p = prepare(&m, Threshold::Manual(2)).unwrap();
+    let p = prepare(&m).unwrap();
     assert_eq!(p.params.source, [64, 64, 6, 5]);
     assert_eq!(p.params.selection, [2, 999, 11, 0]);
     assert!(p.recorded_pixels().eq(p.records[..11].iter().map(|r| r[0])));
@@ -275,13 +279,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     }
     let mut no_jpeg = m.clone();
     no_jpeg.calibration.matrices.remove("Jpeg_BadClusters");
-    assert_eq!(
-        prepare(&no_jpeg, Threshold::Manual(2))
-            .unwrap()
-            .params
-            .source[3],
-        0
-    );
+    assert_eq!(prepare(&no_jpeg).unwrap().params.source[3], 0);
     let mut malformed = m.clone();
     malformed
         .calibration
@@ -290,7 +288,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
         .unwrap()
         .values
         .pop();
-    assert!(prepare(&malformed, Threshold::Manual(2)).is_err());
+    assert!(prepare(&malformed).is_err());
     let mut malformed = m.clone();
     malformed
         .calibration
@@ -298,7 +296,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
         .get_mut("BadClustersF20")
         .unwrap()
         .values[4] = 0.;
-    assert!(prepare(&malformed, Threshold::Manual(2)).is_err());
+    assert!(prepare(&malformed).is_err());
     let mut malformed = m;
     malformed
         .calibration
@@ -306,7 +304,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
         .get_mut("ColorNoiseModel")
         .unwrap()
         .values[0] = f64::INFINITY;
-    assert!(prepare(&malformed, Threshold::Manual(2)).is_err());
+    assert!(prepare(&malformed).is_err());
 }
 #[test]
 #[ignore = "gpu"]
@@ -365,7 +363,7 @@ fn detect(gpu: &Context, original: &crate::gpu::ReadGuard, p: &Prepared) -> Scra
 #[ignore = "gpu"]
 fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
     let (m, f) = fixture();
-    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
+    let p = std::sync::Arc::new(prepare(&m).unwrap());
     let gpu = Context::test();
     let raw: Vec<_> = numbers(&f["original"])
         .into_iter()
@@ -452,7 +450,7 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         vec![0.; 9],
         vec![],
     );
-    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
+    let p = std::sync::Arc::new(prepare(&m).unwrap());
     let gpu = Context::test();
     let original = gpu
         .upload("Capacity raw signal", &[10_f32, 0., 0.].repeat(32 * 32))
@@ -499,7 +497,7 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
         })
         .collect();
     let m = metadata(9, 9, vec![], jpeg, vec![0.; 9], vec![]);
-    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
+    let p = std::sync::Arc::new(prepare(&m).unwrap());
     let gpu = Context::test();
     let original = gpu
         .upload(
@@ -755,7 +753,7 @@ fn repair_requires_original_and_calibrated_layers_on_the_record_grid() {
     use crate::graph::contract::run_for_test_with_grids;
 
     let (metadata, _) = fixture();
-    let repair = std::sync::Arc::new(prepare(&metadata, Threshold::Manual(2)).unwrap());
+    let repair = std::sync::Arc::new(prepare(&metadata).unwrap());
     let [width, height, ..] = repair.params.source;
     let extent = [width, height];
     let other = [width * 2, height / 2];

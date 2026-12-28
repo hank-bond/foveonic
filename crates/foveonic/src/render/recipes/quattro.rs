@@ -6,8 +6,8 @@ mod appearance;
 mod controls;
 mod dng;
 pub(crate) use controls::mark_monochrome_capture;
-use controls::{captured_noise_controls, smooth_crisp_level};
-pub(in crate::render) use controls::{validate_photographic, EXPOSURE_RANGE, SHARPENING_RANGE};
+use controls::smooth_crisp_level;
+pub(in crate::render) use controls::{validate_photographic, EXPOSURE_RANGE};
 mod highlights;
 
 mod calibration;
@@ -259,37 +259,6 @@ fn compose(
     dng: bool,
 ) -> Result<BuiltRecipe> {
     let metadata = source.metadata();
-    let mut selected = settings.clone();
-    if !settings.parameters.processing_sections.corrections {
-        selected.recipe.highlight_amount = Some(0.);
-    }
-    let noise_enabled = settings.parameters.processing_sections.noise
-        && crate::render::controls::noise_amounts_enabled(
-            &settings.recipe,
-            crate::source::ProcessingFamily::Quattro,
-        );
-    let detail_enabled = settings.parameters.processing_sections.detail
-        && settings
-            .recipe
-            .reconstruction
-            .is_none_or(|c| c.detail_enabled);
-    if !noise_enabled || !detail_enabled {
-        let mut controls = selected
-            .recipe
-            .reconstruction
-            .unwrap_or_else(controls::default_noise_controls);
-        if !noise_enabled {
-            controls.chroma = 0;
-            controls.luminance = 0;
-            selected.recipe.monochrome.noise = 0;
-        }
-        if !detail_enabled {
-            controls.color_smooth_crisp = 0.5;
-            selected.recipe.monochrome_smooth_crisp = Some(0.5);
-        }
-        selected.recipe.reconstruction = Some(controls);
-    }
-    let settings = &selected;
     let low = metadata.is_quattro_low();
     let storage = if low {
         SourceStorage::InterleavedRgb
@@ -311,7 +280,7 @@ fn compose(
     let early_reduction = grid.divisor() >= 4;
     let color_geometry = color_grid(metadata, grid)?;
     let output_geometry = output_grid(metadata, grid)?;
-    let available = outputs(Some(metadata));
+    let available = outputs(Some(metadata), &settings.recipe);
     if names.iter().any(|name| {
         !super::linear_edits::requested_output(name)
             && !available.iter().any(|output| output.name == *name)
@@ -627,22 +596,24 @@ fn compose(
     } else {
         &settings.recipe.color_mode
     };
-    let mut controls = match settings.recipe.reconstruction {
-        Some(controls) => controls,
-        None => captured_noise_controls(&metadata.record)?,
-    };
-    let smooth_crisp = if settings.recipe.is_monochrome() {
-        controls.luminance = settings.recipe.monochrome.noise;
-        settings.recipe.monochrome_smooth_crisp.unwrap_or(
-            metadata
-                .record
-                .choices
-                .adjustments()?
-                .mono_smoothness
-                .unwrap_or(0.5),
-        )
+    let noise = settings.recipe.noise;
+    let (chroma, luminance) = if !settings.noise_enabled() {
+        (0, 0)
+    } else if settings.recipe.is_monochrome() {
+        (0, noise.monochrome_luminance)
     } else {
-        controls.color_smooth_crisp
+        (noise.chroma, noise.color_luminance)
+    };
+    let restoration = settings.recipe.detail.restoration;
+    let smooth_crisp = if !restoration.enabled {
+        0.5
+    } else if settings.recipe.is_monochrome() {
+        restoration
+            .monochrome_smooth_crisp
+            .or(metadata.record.choices.adjustments()?.mono_smoothness)
+            .unwrap_or(0.5)
+    } else {
+        restoration.color_smooth_crisp
     };
     let small_white_balance = if reduced {
         Some(if settings.recipe.is_monochrome() {
@@ -767,7 +738,7 @@ fn compose(
         let node = graph.connect(
             std::sync::Arc::new(stage1::prepare_filter_on_grid(
                 metadata,
-                controls.chroma as u8,
+                chroma as u8,
                 grid,
                 settings.parameters.processing_quality,
             )?),
@@ -786,14 +757,15 @@ fn compose(
         &settings.recipe.white_balance
     };
 
-    let highlight_amount = settings.recipe.highlight_amount.unwrap_or(
-        metadata
-            .record
-            .choices
-            .adjustments()?
-            .highlight_correction
-            .unwrap_or(1.),
-    );
+    let highlight_amount = if settings.parameters.processing_sections.corrections {
+        settings
+            .recipe
+            .highlight_amount
+            .or(metadata.record.choices.adjustments()?.highlight_correction)
+            .unwrap_or(1.)
+    } else {
+        0.
+    };
     let response = if settings.recipe.is_monochrome() {
         monochrome::prepare_stage2(
             metadata,
@@ -857,9 +829,9 @@ fn compose(
         let output_extent = grid.extent([params.output[0], params.output[1]]);
         params.output[..2].copy_from_slice(&output_extent);
     }
-    let reference_sharpening = settings.recipe.sharpening_enabled
-        && settings.recipe.photographic.sharpening.method
-            == crate::render::PhotographicMethod::Reference;
+    let sharpen_amount = settings.recipe.effective_sharpen_amount(metadata)?;
+    let reference_sharpening = sharpen_amount > 0.;
+    let sharpen_base = sharpen_amount - controls::SHARPENING_BASELINE;
     let region = settings
         .parameters
         .preview_region
@@ -893,7 +865,7 @@ fn compose(
     engine.check_extent([params.output[0], params.output[1]])?;
     let residual_level = smooth_crisp_level(smooth_crisp)?;
     let reconstruction_controls = stage2b::Controls {
-        luma: controls.luminance as u8,
+        luma: luminance as u8,
         detail: 1.,
         residual_level,
         grid,
@@ -949,7 +921,7 @@ fn compose(
         let mut controls = monochrome::stage3_controls(
             usize::from(residual_level),
             usize::from(residual_level),
-            settings.recipe.effective_sharpen_amount(metadata)?,
+            sharpen_base,
         )?;
         controls.grid = grid;
         controls.region = region.as_ref().map(|r| r.physical);
@@ -958,7 +930,7 @@ fn compose(
         stage3::Controls {
             contrast_level: usize::from(residual_level),
             sharpen_level: usize::from(residual_level),
-            sharpen_base: settings.recipe.effective_sharpen_amount(metadata)?,
+            sharpen_base,
             lowest_band_factor: None,
             preserve_dark_detail: true,
             grid,
@@ -988,9 +960,9 @@ fn compose(
     finish!(sharpened.index());
     // The same sharpening base selects the proportional table and the optional
     // per-channel amount. Residual restoration remains a separate control.
-    let amount = stage3::color_sharpen_amount(metadata, color_mode, spatial_controls.sharpen_base)?;
-    let amount = amount * grid.factor().sqrt();
-    let sharpened = if amount > 0. && !settings.recipe.is_monochrome() && reference_sharpening {
+    let sharpened = if sharpen_base > 0. && !settings.recipe.is_monochrome() {
+        let amount = stage3::color_sharpen_amount(metadata, color_mode, sharpen_base)?
+            * grid.factor().sqrt();
         let params = crate::nodes::finish::color_sharpen::Params::new(
             extent,
             stage3::capture_iso_gain(metadata)?,

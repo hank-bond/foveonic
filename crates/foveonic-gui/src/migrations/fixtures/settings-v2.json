@@ -1,0 +1,673 @@
+{
+  "last_folder": null,
+  "last_folder_mode": "Browse",
+  "processing_destination": null,
+  "browse_processing": {
+    "format": "Dng",
+    "encoding": {
+      "tiff_compression": "None",
+      "jpeg_quality": 95,
+      "png_depth": "Sixteen",
+      "jxl_lossless": true,
+      "jxl_quality": 90,
+      "jxl_effort": 7
+    },
+    "tiff_color_space": null,
+    "copy_only": false,
+    "conflict": "Overwrite",
+    "dng_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "tiff_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jpeg_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "png_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jxl_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    }
+  },
+  "import_processing": {
+    "format": "Dng",
+    "encoding": {
+      "tiff_compression": "None",
+      "jpeg_quality": 95,
+      "png_depth": "Sixteen",
+      "jxl_lossless": true,
+      "jxl_quality": 90,
+      "jxl_effort": 7
+    },
+    "tiff_color_space": null,
+    "copy_only": false,
+    "conflict": "Overwrite",
+    "dng_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "tiff_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jpeg_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "png_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jxl_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    }
+  },
+  "organizer": "Icons",
+  "browser_sort": {
+    "field": "Name",
+    "reverse": false
+  },
+  "browser_show_ratings": false,
+  "editor": {
+    "defaults": {
+      "Merrill": {
+        "/color_dq_gain": null,
+        "/color_editor_enabled": true,
+        "/color_field/approach": "faithful",
+        "/color_field/selectivity": 0.0,
+        "/color_mode": "",
+        "/corrections_enabled": true,
+        "/crop": {
+          "aspect": "original",
+          "bounds": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "flipped": false
+        },
+        "/dehaze/amount": 0.0,
+        "/dehaze/shadow": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "/despeckle": true,
+        "/exposure": 0.0,
+        "/exposure_auto": false,
+        "/exposure_auto_compensation": "both",
+        "/highlight_mode": "classic",
+        "/highlight_restoration": true,
+        "/highlight_threshold_ev": null,
+        "/merrill_banding/columns": {
+          "bands": [
+            {
+              "size": 27,
+              "strength": 1.0
+            },
+            {
+              "size": 119,
+              "strength": 0.0
+            }
+          ]
+        },
+        "/merrill_banding/enabled": true,
+        "/merrill_banding/method": "reference",
+        "/merrill_banding/rows": {
+          "bands": [
+            {
+              "size": 27,
+              "strength": 1.0
+            },
+            {
+              "size": 119,
+              "strength": 0.0
+            }
+          ]
+        },
+        "/merrill_noise_method": "reference",
+        "/merrill_speckles/method": "reference",
+        "/merrill_speckles/size": 3,
+        "/merrill_speckles/threshold": 1.0,
+        "/monochrome/banding": 2,
+        "/monochrome/detail_enabled": true,
+        "/monochrome/mix": [
+          0.33333334,
+          0.33333334,
+          0.33333334
+        ],
+        "/monochrome/noise": 2,
+        "/monochrome/texture/coarse": 1.0,
+        "/monochrome/texture/coarse_size": 1.0,
+        "/monochrome/texture/fine": 1.0,
+        "/monochrome/texture/fine_size": 1.0,
+        "/neutralize_shadows/color_tolerance": 0.25,
+        "/neutralize_shadows/hue_width": 35.0,
+        "/neutralize_shadows/shadow_ev": -4.0,
+        "/neutralize_shadows/strength": 0.0,
+        "/photographic/base_response": "camera",
+        "/photographic/brightness": 0.0,
+        "/photographic/color_editor/advanced": [],
+        "/photographic/color_editor/bands": [
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          }
+        ],
+        "/photographic/color_editor/master": {
+          "hue": 0.0,
+          "lightness": 0.0,
+          "saturation": 0.0
+        },
+        "/photographic/local_contrast": 0.0,
+        "/photographic/perceptual/bands/0/saturation": 0.0,
+        "/photographic/perceptual/bands/1/saturation": 0.0,
+        "/photographic/perceptual/bands/2/saturation": 0.0,
+        "/photographic/perceptual/contrast": 0.0,
+        "/photographic/perceptual/saturation": 0.0,
+        "/photographic/saturation_method": "reference",
+        "/photographic/sharpening/amount": 0.0,
+        "/photographic/sharpening/halo_suppression": 0.5,
+        "/photographic/sharpening/method": "reference",
+        "/photographic/sharpening/radius": 0.8,
+        "/photographic/sharpening/threshold": 0.01,
+        "/photographic/tone_method": "reference",
+        "/prevent_color_clipping": true,
+        "/reconstruction/banding": 2,
+        "/reconstruction/chroma": 2,
+        "/reconstruction/detail_enabled": true,
+        "/reconstruction/luminance": 2,
+        "/reconstruction/noise_enabled": true,
+        "/reconstruction/texture/coarse": 1.0,
+        "/reconstruction/texture/coarse_size": 1.0,
+        "/reconstruction/texture/fine": 1.0,
+        "/reconstruction/texture/fine_size": 1.0,
+        "/rendering": "color",
+        "/repair": "camera",
+        "/rotation": {
+          "degrees": 0.0,
+          "turns": 0
+        },
+        "/row_correction": true,
+        "/saturation": 1.0,
+        "/saturation_enabled": true,
+        "/sharpen_amount": 0.0,
+        "/sharpening_enabled": true,
+        "/tonal_ranges/blacks": 0.0,
+        "/tonal_ranges/highlights": 0.0,
+        "/tonal_ranges/shadows": 0.0,
+        "/tonal_ranges/whites": 0.0,
+        "/tone/contrast": 0.0,
+        "/tone/highlights": 0.0,
+        "/tone/shadows": 0.0,
+        "/tone_enabled": true,
+        "/white_balance": "",
+        "/white_balance_bias/neutral": null,
+        "/white_balance_bias/tint": 0.0,
+        "/white_balance_bias/warmth": 0.0
+      },
+      "Classic": {
+        "/color_editor_enabled": true,
+        "/color_mode": "",
+        "/corrections_enabled": true,
+        "/crop": {
+          "aspect": "original",
+          "bounds": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "flipped": false
+        },
+        "/dehaze/amount": 0.0,
+        "/dehaze/shadow": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "/despeckle": true,
+        "/exposure": 0.0,
+        "/exposure_auto": false,
+        "/exposure_auto_compensation": "both",
+        "/highlight_restoration": true,
+        "/photographic/base_response": "camera",
+        "/photographic/brightness": 0.0,
+        "/photographic/color_editor/advanced": [],
+        "/photographic/color_editor/bands": [
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          }
+        ],
+        "/photographic/color_editor/master": {
+          "hue": 0.0,
+          "lightness": 0.0,
+          "saturation": 0.0
+        },
+        "/photographic/local_contrast": 0.0,
+        "/photographic/perceptual/bands/0/saturation": 0.0,
+        "/photographic/perceptual/bands/1/saturation": 0.0,
+        "/photographic/perceptual/bands/2/saturation": 0.0,
+        "/photographic/perceptual/contrast": 0.0,
+        "/photographic/perceptual/saturation": 0.0,
+        "/photographic/saturation_method": "reference",
+        "/photographic/sharpening/amount": 0.0,
+        "/photographic/sharpening/halo_suppression": 0.5,
+        "/photographic/sharpening/method": "reference",
+        "/photographic/sharpening/radius": 0.8,
+        "/photographic/sharpening/threshold": 0.01,
+        "/photographic/tone_method": "reference",
+        "/prevent_color_clipping": true,
+        "/reconstruction": true,
+        "/rendering": "color",
+        "/repair": "camera",
+        "/rotation": {
+          "degrees": 0.0,
+          "turns": 0
+        },
+        "/saturation": 1.0,
+        "/saturation_enabled": true,
+        "/sharpen_amount": 0.0,
+        "/sharpening_enabled": true,
+        "/tonal_ranges/blacks": 0.0,
+        "/tonal_ranges/highlights": 0.0,
+        "/tonal_ranges/shadows": 0.0,
+        "/tonal_ranges/whites": 0.0,
+        "/tone/contrast": 0.0,
+        "/tone/highlights": 0.0,
+        "/tone/shadows": 0.0,
+        "/tone_enabled": true,
+        "/white_balance": "",
+        "/white_balance_bias/neutral": null,
+        "/white_balance_bias/tint": 0.0,
+        "/white_balance_bias/warmth": 0.0
+      },
+      "Quattro": {
+        "/color_editor_enabled": true,
+        "/color_mode": "",
+        "/corrections_enabled": true,
+        "/crop": {
+          "aspect": "original",
+          "bounds": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "flipped": false
+        },
+        "/dehaze/amount": 0.0,
+        "/dehaze/shadow": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "/exposure": 0.0,
+        "/exposure_auto": false,
+        "/exposure_auto_compensation": "both",
+        "/highlight_amount": null,
+        "/monochrome/mix": [
+          0.33333334,
+          0.33333334,
+          0.33333334
+        ],
+        "/monochrome/noise": 2,
+        "/monochrome_smoothness": null,
+        "/photographic/base_response": "camera",
+        "/photographic/brightness": 0.0,
+        "/photographic/color_editor/advanced": [],
+        "/photographic/color_editor/bands": [
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          },
+          {
+            "hue": 0.0,
+            "lightness": 0.0,
+            "saturation": 0.0
+          }
+        ],
+        "/photographic/color_editor/master": {
+          "hue": 0.0,
+          "lightness": 0.0,
+          "saturation": 0.0
+        },
+        "/photographic/local_contrast": 0.0,
+        "/photographic/perceptual/bands/0/saturation": 0.0,
+        "/photographic/perceptual/bands/1/saturation": 0.0,
+        "/photographic/perceptual/bands/2/saturation": 0.0,
+        "/photographic/perceptual/contrast": 0.0,
+        "/photographic/perceptual/saturation": 0.0,
+        "/photographic/saturation_method": "reference",
+        "/photographic/sharpening/amount": 0.0,
+        "/photographic/sharpening/halo_suppression": 0.5,
+        "/photographic/sharpening/method": "reference",
+        "/photographic/sharpening/radius": 0.8,
+        "/photographic/sharpening/threshold": 0.01,
+        "/photographic/tone_method": "reference",
+        "/prevent_color_clipping": true,
+        "/reconstruction/chroma": 2,
+        "/reconstruction/detail": 1.0,
+        "/reconstruction/detail_enabled": true,
+        "/reconstruction/luminance": 2,
+        "/reconstruction/noise_enabled": true,
+        "/rendering": "color",
+        "/rotation": {
+          "degrees": 0.0,
+          "turns": 0
+        },
+        "/saturation": 1.0,
+        "/saturation_enabled": true,
+        "/sharpen_amount": 0.0,
+        "/sharpening_enabled": true,
+        "/tonal_ranges/blacks": 0.0,
+        "/tonal_ranges/highlights": 0.0,
+        "/tonal_ranges/shadows": 0.0,
+        "/tonal_ranges/whites": 0.0,
+        "/tone/contrast": 0.0,
+        "/tone/highlights": 0.0,
+        "/tone/shadows": 0.0,
+        "/tone_enabled": true,
+        "/white_balance": "",
+        "/white_balance_bias/neutral": null,
+        "/white_balance_bias/tint": 0.0,
+        "/white_balance_bias/warmth": 0.0
+      }
+    },
+    "presets": [
+      {
+        "name": "Soft",
+        "entries": {
+          "/exposure": 0.4,
+          "/monochrome/texture/fine": 0.2,
+          "/reconstruction/noise_enabled": false,
+          "/reconstruction/texture/fine": 2.3,
+          "/sharpen_amount": 0.0
+        }
+      },
+      {
+        "name": "Soft (Quattro)",
+        "entries": {
+          "/exposure": 0.4,
+          "/monochrome/texture/fine": 0.2,
+          "/reconstruction/noise_enabled": false,
+          "/reconstruction/texture/fine": 2.3,
+          "/sharpen_amount": 1.0
+        }
+      },
+      {
+        "name": "Light",
+        "entries": {
+          "/exposure": 0.4,
+          "/monochrome/texture/fine": 0.2,
+          "/reconstruction/noise_enabled": false,
+          "/reconstruction/texture/fine": 2.3,
+          "/sharpen_amount": -1.0
+        }
+      },
+      {
+        "name": "Crisp",
+        "entries": {
+          "/exposure": 0.4,
+          "/monochrome/texture/fine": 0.2,
+          "/reconstruction/noise_enabled": false,
+          "/reconstruction/texture/fine": 2.3,
+          "/sharpen_amount": 3.0
+        }
+      },
+      {
+        "name": "Auto",
+        "entries": {
+          "/exposure": 0.4,
+          "/monochrome/texture/fine": 0.2,
+          "/reconstruction/noise_enabled": false,
+          "/reconstruction/texture/fine": 2.3,
+          "/sharpen_amount": null
+        }
+      }
+    ]
+  },
+  "finder_preview": {
+    "resolution": "Reduced",
+    "quality": "speed",
+    "recipes": {
+      "Merrill": {
+        "Preset": "Soft"
+      },
+      "Classic": {
+        "Preset": "Soft"
+      },
+      "Quattro": {
+        "Preset": "Soft"
+      }
+    }
+  },
+  "direct_color": {
+    "gestures": [
+      "horizontal",
+      "alt_vertical",
+      "vertical"
+    ],
+    "sensitivity": 50.0
+  },
+  "crop_ratios": [],
+  "scope": "Histogram",
+  "scope_viewport": true,
+  "zoom_snap": "Percent200",
+  "loupe": {
+    "size": "medium",
+    "zoom": "percent100",
+    "centered": false
+  },
+  "processing_quality": "speed",
+  "white_viewport_background": false,
+  "equal_viewport_grid": false,
+  "disk_cache": {
+    "enabled": true,
+    "max_bytes": 10000000000
+  },
+  "memory_cache_bytes": null,
+  "background_full_image_completion": true,
+  "multi_edit_limit": 8,
+  "noise_profile": "Provided",
+  "display_gamut": "monitor",
+  "appearance": "system",
+  "help_popovers": "on-hover",
+  "display_profile": null,
+  "dismissed_notices": [],
+  "adaptive_tone_tuning": {
+    "natural": {
+      "blacks": 0.075,
+      "shadows": 0.25,
+      "highlights": 0.35,
+      "whites": 1.0
+    },
+    "strong": {
+      "blacks": 0.115,
+      "shadows": 0.55,
+      "highlights": 0.65,
+      "whites": 1.0
+    }
+  },
+  "sections": [
+    "Navigator",
+    "Scopes",
+    "Editing",
+    "Metadata"
+  ],
+  "editing_sections": [
+    "WhiteBalance",
+    "Mix",
+    "Tone",
+    "Saturation",
+    "ColorEditor",
+    "Noise",
+    "Detail",
+    "Sharpening",
+    "Corrections"
+  ],
+  "collapsed": []
+}

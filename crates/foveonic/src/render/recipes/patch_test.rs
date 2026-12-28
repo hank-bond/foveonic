@@ -101,7 +101,7 @@ pub(super) fn assert_patches_follow_an_authored_rotation(cases: &[(&str, u8, f64
     for &(name, turns, degrees, crop) in cases {
         let source = Arc::new(Source::open(root.join(name)).unwrap());
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.sharpen_amount = Some(0.75);
+        settings.recipe.detail.sharpening.camera_amount = Some(0.75);
         settings.recipe.rotation.turns = turns;
         settings.recipe.rotation.degrees = degrees;
         settings.recipe.crop.bounds = crop;

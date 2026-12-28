@@ -29,10 +29,10 @@ fn edits() -> Vec<(&'static str, RenderRequest)> {
             s.recipe.photographic.local_contrast = 0.4;
         }),
         edit("universal sharpening", |s| {
-            s.recipe.sharpening_enabled = true;
-            s.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-            s.recipe.photographic.sharpening.amount = 1.;
-            s.recipe.photographic.sharpening.radius = 2.;
+            s.recipe.detail.sharpening.enabled = true;
+            s.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+            s.recipe.detail.sharpening.universal.amount = 1.;
+            s.recipe.detail.sharpening.universal.radius = 2.;
         }),
         edit("colour editor", |s| {
             s.recipe.color_editor_enabled = true;

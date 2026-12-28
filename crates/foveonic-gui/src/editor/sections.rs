@@ -1,7 +1,7 @@
 //! Names the editor's sections, which controls each holds for a camera family, and their visual order.
 
 use foveonic::render::controls::{self, Entries};
-use foveonic::render::Recipe;
+use foveonic::render::{Noise, Recipe, Restoration, Sharpening};
 use foveonic::source::ProcessingFamily;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,11 +17,12 @@ pub enum Section {
     Noise,
     Detail,
     Sharpening,
-    Corrections,
+    Dehaze,
+    HighlightRecovery,
 }
 
 impl Section {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::WhiteBalance,
         Self::Mix,
         Self::Tone,
@@ -30,27 +31,16 @@ impl Section {
         Self::Noise,
         Self::Detail,
         Self::Sharpening,
-        Self::Corrections,
+        Self::Dehaze,
+        Self::HighlightRecovery,
     ];
 
-    /// The section holding the control `id` for photos of `family`, if any.
-    /// Rendering, color mode, crop and rotation sit in none.
-    pub fn of(id: &str, family: ProcessingFamily) -> Option<Self> {
+    /// The section holding the control. Rendering, color mode, clipping,
+    /// crop and rotation have no section.
+    fn of(id: &str) -> Option<Self> {
         let under = |prefix: &str| {
             id.strip_prefix(prefix)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        // Merrill shows its speckle, row and shadow controls with noise.
-        let speckles = if foveonic::render::family(family).noise_holds_speckles() {
-            Self::Noise
-        } else {
-            Self::Corrections
-        };
-        // Detail restoration has its own section where the family offers textures.
-        let detail = if controls::offers_control(family, "/reconstruction/texture/fine") {
-            Self::Detail
-        } else {
-            Self::Noise
         };
         let section = match () {
             _ if ["/white_balance", "/white_balance_bias"]
@@ -94,31 +84,11 @@ impl Section {
             {
                 Self::ColorEditor
             }
+            _ if under(Sharpening::CONTROL_PREFIX) => Self::Sharpening,
+            _ if under(Restoration::CONTROL_PREFIX) => Self::Detail,
+            _ if under(Noise::CONTROL_PREFIX) => Self::Noise,
+            _ if under("/dehaze") => Self::Dehaze,
             _ if [
-                Recipe::SHARPENING_ENABLED.id,
-                Recipe::SHARPEN_AMOUNT.id,
-                "/photographic/sharpening",
-            ]
-            .into_iter()
-            .any(under) =>
-            {
-                Self::Sharpening
-            }
-            _ if [
-                "/despeckle",
-                "/row_correction",
-                "/merrill_speckles",
-                "/neutralize_shadows",
-            ]
-            .into_iter()
-            .any(under) =>
-            {
-                speckles
-            }
-            _ if [
-                "/corrections_enabled",
-                "/dehaze",
-                "/repair",
                 "/highlight_restoration",
                 "/highlight_amount",
                 "/highlight_threshold_ev",
@@ -128,32 +98,7 @@ impl Section {
             .into_iter()
             .any(under) =>
             {
-                Self::Corrections
-            }
-            _ if under("/reconstruction/detail_enabled") => detail,
-            _ if [
-                "/reconstruction/texture",
-                "/monochrome/detail_enabled",
-                "/monochrome/texture",
-            ]
-            .into_iter()
-            .any(under) =>
-            {
-                Self::Detail
-            }
-            _ if [
-                "/reconstruction",
-                "/merrill_noise_method",
-                "/merrill_banding",
-                "/color_dq_gain",
-                "/monochrome/noise",
-                "/monochrome/banding",
-                controls::MONOCHROME_SMOOTH_CRISP,
-            ]
-            .into_iter()
-            .any(under) =>
-            {
-                Self::Noise
+                Self::HighlightRecovery
             }
             _ => return None,
         };
@@ -181,7 +126,7 @@ impl Scope {
         controls::offers_control(family, id)
             && match self {
                 Self::All => !["/crop", "/rotation"].contains(&id),
-                Self::Tool(section) => Section::of(id, family) == Some(section),
+                Self::Tool(section) => Section::of(id) == Some(section),
             }
     }
 
@@ -202,13 +147,9 @@ impl Scope {
             .filter(|id| controls::offers_control(family, id))
             .collect();
         let (first, rest) = offered.split_first()?;
-        let section = Section::of(first, family);
+        let section = Section::of(first);
         Some(match section {
-            Some(section)
-                if rest
-                    .iter()
-                    .all(|id| Section::of(id, family) == Some(section)) =>
-            {
+            Some(section) if rest.iter().all(|id| Section::of(id) == Some(section)) => {
                 Self::Tool(section)
             }
             _ => Self::All,

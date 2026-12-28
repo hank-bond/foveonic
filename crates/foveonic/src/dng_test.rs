@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     image::{Layout, Space},
-    noise,
     profile::Mode,
 };
 
@@ -43,8 +42,7 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     let engine = Engine::test_executor();
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(noise::Controls::default());
-    settings.recipe.sharpen_amount = Some(0.5);
+    settings.recipe.detail.sharpening.camera_amount = Some(0.5);
     let mut profile = Profile::new(Mode::Wall);
     let base = prepare_base(&engine, &source, &settings, &mut profile).unwrap();
     assert_eq!(base.description().layout, Layout::Rgb32Float);
@@ -77,12 +75,7 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     // An older sidecar's retired Merrill residual value cannot select another
     // algorithm: a batch exports it as the editor opens it, without the value.
     let mut older = settings.clone();
-    older
-        .recipe
-        .reconstruction
-        .as_mut()
-        .unwrap()
-        .color_smooth_crisp = 0.42;
+    older.recipe.detail.restoration.color_smooth_crisp = 0.42;
     let (older, _) = crate::render::RecipeDefaults::default()
         .open(Some(&older.recipe), &source.metadata.record)
         .unwrap();
@@ -119,15 +112,15 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     spatial.recipe.tonal_ranges.highlights = -0.5;
     spatial.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
     spatial.recipe.photographic.local_contrast = 0.5;
-    spatial.recipe.photographic.sharpening.method = crate::render::PhotographicMethod::Universal;
-    spatial.recipe.photographic.sharpening.amount = 1.2;
+    spatial.recipe.detail.sharpening.method = crate::render::PhotographicMethod::Universal;
+    spatial.recipe.detail.sharpening.universal.amount = 1.2;
     let baked = prepare_base(&engine, &source, &spatial, &mut Profile::default()).unwrap();
     assert_ne!(engine.readback_image(&baked).unwrap(), pixels);
     drop(baked);
     let mut without_hdr = spatial.clone();
     without_hdr.recipe.tonal_ranges = Default::default();
     without_hdr.recipe.photographic.local_contrast = 0.;
-    without_hdr.recipe.photographic.sharpening.amount = 0.;
+    without_hdr.recipe.detail.sharpening.universal.amount = 0.;
     let before = appearance::Prepared::new(&source.metadata, &without_hdr).unwrap();
     let after = appearance::Prepared::new(&source.metadata, &spatial).unwrap();
     assert_eq!(after.mapping.0, before.mapping.0);
@@ -179,8 +172,8 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
             .unwrap_or("Sunlight"),
         "Standard",
     );
-    settings.recipe.reconstruction = Some(Default::default());
-    settings.recipe.sharpen_amount = Some(1.);
+    settings.recipe.noise.enabled = true;
+    settings.recipe.detail.sharpening.camera_amount = Some(1.);
     let prepare = |settings: &RenderRequest| {
         let statistics = crate::render::estimated_white_balance(
             &engine,
@@ -234,7 +227,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
     assert_ne!(first_profile.look, changed_profile.look);
     drop(changed_base);
     changed = settings.clone();
-    changed.recipe.sharpen_amount = Some(0.);
+    changed.recipe.detail.sharpening.camera_amount = Some(0.);
     let (changed_base, changed_bytes, _, _, _) = prepare(&changed);
     assert_ne!(
         bytes, changed_bytes,
@@ -359,7 +352,7 @@ fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
         std::sync::Arc::new(Source::open(crate::test_originals().join("sd9.x3f")).unwrap());
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.recipe.rendering = crate::render::Rendering::Monochrome;
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     let prepare = |settings: &RenderRequest| {
         let statistics = crate::render::estimated_white_balance(
             &engine,

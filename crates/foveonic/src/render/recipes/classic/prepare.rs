@@ -63,7 +63,7 @@ pub(crate) fn validate_request(metadata: &Metadata, settings: &RenderRequest) ->
     }
     if !settings.recipe.is_monochrome()
         && capture_iso(metadata)? < RANGE_RECONSTRUCTION_ISO
-        && settings.recipe.reconstruction.is_some()
+        && settings.noise_enabled()
         && scalar(metadata, "FIR_Iterations", 1.)? != 1.
     {
         return Err("Classic reconstruction currently supports a single FIR pass".into());

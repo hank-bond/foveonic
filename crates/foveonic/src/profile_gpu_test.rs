@@ -305,7 +305,7 @@ fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
     let mut exposure = base.clone();
     exposure.recipe.exposure = 0.25;
     let mut detail = exposure.clone();
-    detail.recipe.reconstruction.as_mut().unwrap().texture.fine = 1.3;
+    detail.recipe.detail.restoration.texture.fine = 1.3;
     let warm = || {
         let mut session = NativePhoto::new(source.clone());
         for settings in [&base, &exposure] {

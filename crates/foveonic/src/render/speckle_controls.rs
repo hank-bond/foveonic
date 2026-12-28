@@ -10,18 +10,33 @@ pub enum MerrillSpeckleMethod {
     Compact,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+    foveonic_derive::ControlInputs,
+)]
+#[control_prefix("/noise/speckles")]
 #[serde(default)]
 pub struct MerrillSpeckleControls {
+    #[control]
+    pub enabled: bool,
+    #[control]
     pub method: MerrillSpeckleMethod,
     /// Multiplier for camera-derived thresholds. Lower values detect more points.
+    #[control]
     pub threshold: f32,
     /// Maximum native neighborhood diameter. Compact detection checks each radius.
+    #[control]
     pub size: u32,
 }
 impl Default for MerrillSpeckleControls {
     fn default() -> Self {
         Self {
+            enabled: true,
             method: MerrillSpeckleMethod::Reference,
             threshold: 1.,
             size: 3,

@@ -245,7 +245,7 @@ pub(super) fn write<W: Write + Seek>(
     let mut baked_controls = baked_controls.to_vec();
     let effective = settings.processing_settings(metadata.record.family);
     let active = effective.active_tone_settings();
-    if !active.recipe.is_monochrome() && !active.recipe.neutralize_shadows.is_neutral() {
+    if !active.recipe.is_monochrome() && !active.recipe.noise.neutralize_shadows.is_neutral() {
         baked_controls.push("neutralize_shadows");
     }
     if active.recipe.color_editor_active() {
@@ -263,7 +263,7 @@ pub(super) fn write<W: Write + Seek>(
     if active.recipe.photographic.local_contrast != 0. {
         baked_controls.push("local_contrast");
     }
-    if active.recipe.sharpening_enabled && active.recipe.photographic.sharpening.is_active() {
+    if active.recipe.detail.sharpening.active_universal().is_some() {
         baked_controls.push("universal_sharpening");
     }
     let mut history = serde_json::json!({

@@ -22,7 +22,7 @@ fn frame(
             },
             |ui| {
                 egui::Panel::right("tools").exact_size(300.).show(ui, |ui| {
-                    assert!(!show(
+                    assert!(!arrange(
                         ui,
                         order,
                         &[
@@ -112,12 +112,12 @@ fn editing_handles_reorder_without_reporting_an_image_edit() {
 fn existing_positions_and_hidden_tool_only_moves_have_no_drop_target() {
     use EditingSection::*;
     let order = EditingSection::ALL.to_vec();
-    let visible = [Tone, ColorEditor, Noise, Sharpening, Corrections];
+    let visible = [Tone, ColorEditor, Noise, Sharpening, Dehaze];
     assert!(reordered(&order, &visible, ColorEditor, Tone, true).is_none());
     assert!(reordered(&order, &visible, ColorEditor, Noise, false).is_none());
     assert!(reordered(&order, &visible, ColorEditor, ColorEditor, true).is_none());
     assert!(reordered(&order, &visible, Noise, Sharpening, false).is_none());
     let next = reordered(&order, &visible, ColorEditor, Tone, false).unwrap();
     let next: Vec<_> = next.into_iter().filter(|s| visible.contains(s)).collect();
-    assert_eq!(next, [ColorEditor, Tone, Noise, Sharpening, Corrections]);
+    assert_eq!(next, [ColorEditor, Tone, Noise, Sharpening, Dehaze]);
 }

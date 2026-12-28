@@ -989,15 +989,9 @@ fn render(
 /// optional checkpoint.
 fn noise_edits() -> (RenderRequest, RenderRequest) {
     let mut initial = settings();
-    initial.recipe.reconstruction = Some(Default::default());
+    initial.recipe.noise.enabled = true;
     let mut noise_edited = initial.clone();
-    noise_edited
-        .recipe
-        .reconstruction
-        .as_mut()
-        .unwrap()
-        .texture
-        .fine = 0.1;
+    noise_edited.recipe.detail.restoration.texture.fine = 0.1;
     (initial, noise_edited)
 }
 

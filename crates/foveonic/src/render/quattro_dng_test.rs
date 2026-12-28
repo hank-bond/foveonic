@@ -18,7 +18,7 @@ fn controls(source: &Source) -> RenderRequest {
     settings.recipe.exposure = 0.;
     settings.recipe.tone = ToneControls::default();
     settings.recipe.saturation = 1.;
-    settings.recipe.sharpen_amount = Some(0.);
+    settings.recipe.detail.sharpening.camera_amount = Some(2.);
     settings
 }
 
@@ -78,22 +78,14 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     wb.recipe.white_balance = "Incandescent".into();
     assert_ne!(samples(&engine, &source, &wb).1, expected);
     let mut noise = settings.clone();
-    let mut noise_controls = noise.recipe.reconstruction.unwrap_or_else(|| {
-        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
-    });
-    noise_controls.chroma = 0;
-    noise_controls.luminance = 0;
-    noise.recipe.reconstruction = Some(noise_controls);
+    noise.recipe.noise.chroma = 0;
+    noise.recipe.noise.color_luminance = 0;
     assert_ne!(samples(&engine, &source, &noise).1, expected);
     let mut smooth = settings.clone();
-    let mut smooth_controls = smooth.recipe.reconstruction.unwrap_or_else(|| {
-        crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls()
-    });
-    smooth_controls.color_smooth_crisp = 0.;
-    smooth.recipe.reconstruction = Some(smooth_controls);
+    smooth.recipe.detail.restoration.color_smooth_crisp = 0.;
     assert_ne!(samples(&engine, &source, &smooth).1, expected);
     let mut sharp = settings.clone();
-    sharp.recipe.sharpen_amount = Some(1.);
+    sharp.recipe.detail.sharpening.camera_amount = Some(3.);
     assert_ne!(samples(&engine, &source, &sharp).1, expected);
     assert_eq!(engine.gpu.readback(base.buffer()).unwrap(), expected);
 
@@ -169,13 +161,13 @@ fn quattro_monochrome_dng_freezes_mix_and_defers_inactive_appearance() {
     mix.recipe.monochrome.mix = [0., 0., 1.];
     assert_ne!(samples(&engine, &source, &mix).1, expected);
     let mut noise = settings.clone();
-    noise.recipe.monochrome.noise = 0;
+    noise.recipe.noise.monochrome_luminance = 0;
     assert_ne!(samples(&engine, &source, &noise).1, expected);
     let mut smooth = settings.clone();
-    smooth.recipe.monochrome_smooth_crisp = Some(0.);
+    smooth.recipe.detail.restoration.monochrome_smooth_crisp = Some(0.);
     assert_ne!(samples(&engine, &source, &smooth).1, expected);
     let mut sharp = settings.clone();
-    sharp.recipe.sharpen_amount = Some(1.);
+    sharp.recipe.detail.sharpening.camera_amount = Some(3.);
     assert_ne!(samples(&engine, &source, &sharp).1, expected);
     assert_eq!(engine.gpu.readback(base.buffer()).unwrap(), expected);
     assert_eq!(base.settings().recipe.monochrome.mix, frozen_mix);

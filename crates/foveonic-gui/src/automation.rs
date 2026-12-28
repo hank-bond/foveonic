@@ -18,7 +18,7 @@ pub(crate) struct Control {
     pub slider: [f32; 4],
     pub readout: [f32; 4],
     pub text: Vec<Text>,
-    pub value: f64,
+    pub values: Option<[f64; 2]>,
     pub range: [f64; 2],
     pub step: Option<f64>,
     pub mixed: bool,
@@ -215,12 +215,13 @@ pub(crate) fn choice(
 }
 
 pub(crate) struct ControlInput<'a> {
+    pub dragging: bool,
     pub label: &'a str,
     pub pointer: Option<String>,
     pub mapping: crate::multi_edit_controls::Mapping,
     pub slider: &'a egui::Response,
     pub readout: &'a egui::Response,
-    pub value: f64,
+    pub values: Option<[f64; 2]>,
     pub range: [f64; 2],
     pub step: Option<f64>,
     pub mixed: bool,
@@ -268,13 +269,13 @@ pub(crate) fn control(ui: &egui::Ui, input: ControlInput<'_>) {
                 slider: rectangle(input.slider.rect),
                 readout: rectangle(input.readout.rect),
                 text,
-                value: input.value,
+                values: input.values,
                 range: input.range,
                 step: input.step,
                 mixed: input.mixed,
                 enabled: input.slider.enabled(),
                 visible,
-                dragging: input.slider.dragged(),
+                dragging: input.dragging,
                 pointer_position: ui
                     .input(|input| input.pointer.interact_pos())
                     .map(|position| [position.x, position.y]),

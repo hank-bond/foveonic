@@ -54,7 +54,7 @@ mod rotate_tool;
 mod scopes;
 mod sections;
 mod shortcuts;
-mod sidecars;
+use multi_edit_runtime::sidecars;
 // Smoke scenarios drive the native app only.
 #[allow(clippy::disallowed_methods)]
 mod smoke;
@@ -86,9 +86,10 @@ fn next_folder(
     if edits.applying() {
         return None;
     }
-    let ready = loader.receive()?;
+    let mut ready = loader.receive()?;
     if let Ok((_, mode)) = &ready.result {
         edits.set_memory_only(*mode == FolderMode::Import);
+        edits.offer_upgrades(std::mem::take(&mut ready.earlier));
     }
     Some(ready)
 }
@@ -128,6 +129,7 @@ struct App {
     opening: Option<Opening>,
     browser: browser::Browser,
     folder_loader: folder_loader::Loader,
+    startup_path: Option<PathBuf>,
     // Fields drop in order. A scenario's delivery hold must release before the
     // worker waits for its thread, which may be parked behind that hold.
     smoke: Option<smoke::Smoke>,
@@ -401,6 +403,8 @@ impl App {
         );
         // Everything below is set up from these settings, so they are the starting point.
         preferences.start_from_current();
+        let sidecars_enabled = std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").is_none()
+            || std::env::var_os("FOVEONIC_GUI_SCENARIO_MANIFEST").is_some();
         let mut app = Self {
             context: context.clone(),
             diagnostics: diagnostics::Controller::default(),
@@ -422,12 +426,12 @@ impl App {
             processing_open: false,
             opening: None,
             browser,
-            folder_loader: folder_loader::Loader::new(context.clone()),
+            startup_path: path,
+            folder_loader: folder_loader::Loader::new(context.clone(), sidecars_enabled),
             previews,
             sidecars: sidecars::Session::new(
                 context.clone(),
-                std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").is_none()
-                    || std::env::var_os("FOVEONIC_GUI_SCENARIO_MANIFEST").is_some(),
+                sidecars_enabled,
                 worker.cache.clone(),
             ),
             worker,
@@ -486,10 +490,16 @@ impl App {
         );
         app.viewport_mut().zoom_snap = app.preferences.value.zoom_snap;
         app.update_memory();
-        if let Some((path, mode)) = app.preferences.value.startup_request(path) {
-            app.folder_loader.request(path, mode);
-        }
+        app.open_startup_folder();
         Ok(app)
+    }
+    fn open_startup_folder(&mut self) {
+        startup::open_folder(
+            &self.folder_loader,
+            &self.preferences.value,
+            &self.earlier,
+            &mut self.startup_path,
+        );
     }
     fn open(&mut self, path: PathBuf, mode: FolderMode) {
         self.folder_loader
@@ -629,23 +639,21 @@ impl App {
     pub(crate) fn selected_metadata(&self) -> Option<Arc<Metadata>> {
         self.multi_edit.metadata(self.selected.as_deref()?)
     }
-    /// Apply a change to these photos and drop their previews when it shows.
-    pub(crate) fn edit_paths(
-        &mut self,
-        paths: &[PathBuf],
-        change: &multi_edit_runtime::Change,
-    ) -> bool {
-        let edited = self.multi_edit.edit(
-            paths,
-            change,
-            &|path| self.browser.record(path),
-            &mut self.sidecars,
-        );
-        self.report_kept(&edited.kept);
-        for path in &edited.changed_previews {
-            self.previews.invalidate_path(path);
+    pub(crate) fn report_paste(&mut self) {
+        let report = self.sidecars.take_applied();
+        let count = report.applied.len();
+        for path in report.applied {
+            self.previews.invalidate_path(&path);
         }
-        edited.render_changed()
+        if count > 0 {
+            let noun = if count == 1 { "photo" } else { "photos" };
+            self.activity
+                .operation(format!("Applied settings to {count} {noun}"));
+        }
+        self.report_kept(&report.kept);
+        for warning in report.warnings {
+            self.fail(warning);
+        }
     }
     /// Tell the person which choices photos kept because their camera does
     /// not offer the one applied.
@@ -1801,6 +1809,9 @@ impl photo_tools::PickPhotos for App {
 }
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.earlier.asking() {
+            return;
+        }
         if let Some(folder) = host::take_chosen_folder() {
             self.open(folder, FolderMode::Browse);
         }
@@ -1844,11 +1855,7 @@ impl eframe::App for App {
             );
         }
         self.sidecars.receive();
-        let (applied, kept) = self.sidecars.take_applied();
-        for path in &applied {
-            self.previews.invalidate_path(path);
-        }
-        self.report_kept(&kept);
+        self.report_paste();
         self.receive_folder();
         self.import.update(&mut self.browser);
         photo_tools::source(ctx, self.selected.as_deref());
@@ -1887,9 +1894,16 @@ impl eframe::App for App {
             self.worker.memory_status(),
             &mut self.diagnostics,
         );
+        let choosing_settings = self.earlier.asking();
+        if !choosing_settings {
+            self.sidecars.upgrade_dialog(ctx);
+        }
         if let Some(choice) = self.earlier.dialog(ctx).or(chosen.earlier) {
             self.earlier
                 .apply(choice, &mut self.preferences, frame.storage_mut());
+            if choosing_settings {
+                self.open_startup_folder();
+            }
             // The context owns the direct-color controls' state and copies it
             // into the settings each frame, so settings a choice changed reach it here.
             editor::direct_color::configure(ctx, self.preferences.value.direct_color);
@@ -2132,7 +2146,8 @@ impl DiscardTextures for egui::FullOutput {
 mod tests {
     #[test]
     fn restored_recipes_normalize_unavailable_inspection_before_rendering() {
-        let settings = foveonic::render::Recipe::new("Sunlight", "Standard");
+        let mut settings = foveonic::render::Recipe::new("Sunlight", "Standard");
+        settings.noise.enabled = false;
         let mut output = "noise.layers".to_owned();
         let mut channel = 2;
         super::inspect::normalize(

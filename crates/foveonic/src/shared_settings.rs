@@ -1,8 +1,12 @@
 //! Defines the application settings the app saves and the command line and macOS Finder extensions read: where they are kept, presets, family defaults, recipe sources and preview choices.
 
 use crate::{
-    render::{camera_settings_with, controls::Entries, ProcessingQuality, Recipe, RecipeDefaults},
-    source::{Metadata, ProcessingFamily, Result},
+    render::{
+        camera_settings_with,
+        controls::{self, Entries, Skipped},
+        ProcessingQuality, Recipe, RecipeDefaults,
+    },
+    source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,7 +30,7 @@ pub const APP_ID: &str = match option_env!("FOVEONIC_APP_ID") {
 };
 /// The name carries the format version. The app reads only this file, and
 /// brings settings from earlier versions' files over when the person asks.
-pub const FILE: &str = "settings.v2.json";
+pub const FILE: &str = "settings.v3.json";
 /// Bounds an accidental or damaged file without limiting saved presets.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// The macOS folder that holds application storage, below the user's home.
@@ -132,27 +136,42 @@ impl Library {
         self.preset(name)
             .ok_or_else(|| format!("no preset is called {name:?}").into())
     }
-    /// The entries a photo of `family` takes over its camera's defaults
-    /// under `source`. `saved` is the photo's own recipe, which only
-    /// `Sidecar` reads.
-    pub fn entries(
+    /// Open the photo, then apply a named preset and explicit overrides in order.
+    /// A refused choice leaves the preceding layer's accepted value intact.
+    pub fn recipe_for(
         &self,
         source: &RecipeSource,
-        family: ProcessingFamily,
+        record: &MetadataSummary,
         saved: Option<&Recipe>,
-    ) -> Result<Cow<'_, Entries>> {
-        Ok(match source {
+        overrides: &Entries,
+    ) -> Result<(Recipe, Vec<Skipped>)> {
+        let mut opening = match source {
             RecipeSource::Camera => Cow::Owned(Entries::new()),
-            RecipeSource::Defaults => Cow::Borrowed(self.defaults.entries(family)),
-            // As the app applies a preset to a photo opened without edits.
-            RecipeSource::Preset(name) => {
-                let preset = &self.existing_preset(name)?.entries;
-                let mut entries = self.defaults.opening(None, family).into_owned();
-                entries.extend(preset.clone());
-                Cow::Owned(entries)
+            RecipeSource::Sidecar => self.defaults.opening(saved, record.family),
+            RecipeSource::Defaults | RecipeSource::Preset(_) => {
+                self.defaults.opening(None, record.family)
             }
-            RecipeSource::Sidecar => self.defaults.opening(saved, family),
-        })
+        };
+        // An explicit conversion mode selects the camera defaults before editing.
+        if let Some(mode) = overrides.get("/rendering") {
+            opening.to_mut().insert("/rendering".into(), mode.clone());
+        }
+        let (mut recipe, mut skipped) = camera_settings_with(&opening, record)?;
+        let preset = match source {
+            RecipeSource::Preset(name) => Some(&self.existing_preset(name)?.entries),
+            _ => None,
+        };
+        for entries in preset
+            .into_iter()
+            .chain([overrides])
+            .filter(|entries| !entries.is_empty())
+        {
+            skipped.retain(|skip| !entries.contains_key(&skip.id));
+            let (next, refused) = controls::apply(entries, &recipe, record);
+            recipe = next;
+            skipped.extend(refused);
+        }
+        Ok((recipe, skipped))
     }
     fn preset_mut(&mut self, name: &str) -> Option<&mut Preset> {
         self.presets.iter_mut().find(|preset| preset.name == name)
@@ -231,8 +250,9 @@ impl SharedSettings {
             PreviewRecipe::FamilyDefault => RecipeSource::Defaults,
             PreviewRecipe::Preset(name) => RecipeSource::Preset(name),
         };
-        let entries = self.editor.entries(&source, record.family, None)?;
-        let (settings, _) = camera_settings_with(&entries, record)?;
+        let (settings, _) = self
+            .editor
+            .recipe_for(&source, record, None, &Entries::new())?;
         // Camera defaults were never checked here, so a photo the check
         // would refuse, such as one without a recorded white balance,
         // keeps rendering its preview as before.

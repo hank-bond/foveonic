@@ -7,21 +7,9 @@ use crate::help;
 use crate::multi_edit_runtime::Runtime;
 use crate::DiscardTextures as _;
 use foveonic::render::{
-    HighlightMode, MerrillBandingMethod, MerrillNoiseMethod, Rendering, RepairThreshold,
+    HighlightMode, MerrillBandingMethod, MerrillNoiseMethod, Rendering, Restoration, Sharpening,
 };
 use std::ops::RangeInclusive;
-
-thread_local! {
-    static SIDECARS: std::cell::RefCell<crate::sidecars::Session> = {
-        let mut session = crate::sidecars::Session::new(
-            egui::Context::default(),
-            false,
-            std::sync::Arc::new(foveonic::disk_cache::Cache::new()),
-        );
-        session.set_memory_only(true);
-        std::cell::RefCell::new(session)
-    };
-}
 
 const PHOTO: &str = "photo.x3f";
 
@@ -39,14 +27,8 @@ pub(super) fn begin(
     let numeric = foveonic::render::editing_defaults(settings, &rendered).map_or_else(
         // Without camera tables, a render's generic values.
         |_| Recipe {
-            reconstruction: settings.reconstruction.or(Some(foveonic::noise::Controls {
-                noise_enabled: false,
-                detail_enabled: false,
-                ..Default::default()
-            })),
             highlight_threshold_ev: settings.highlight_threshold_ev.or(Some(0.)),
             highlight_amount: settings.highlight_amount.or(Some(1.)),
-            monochrome_smooth_crisp: settings.monochrome_smooth_crisp.or(Some(0.5)),
             ..settings.clone()
         },
         |defaults| {
@@ -75,13 +57,8 @@ fn edited<R>(
     let edits = crate::multi_edit_controls::finish(ui.ctx());
     let change = crate::multi_edit_runtime::Change::Fields(edits);
     let path = std::path::PathBuf::from(PHOTO);
-    SIDECARS.with_borrow_mut(|sidecars| {
-        runtime.edit(
-            std::slice::from_ref(&path),
-            &change,
-            &|_| metadata.map(|metadata| &metadata.record),
-            sidecars,
-        )
+    runtime.edit_rendered(std::slice::from_ref(&path), &change, &|_| {
+        metadata.map(|metadata| &metadata.record)
     });
     *settings = runtime.settings(&path).unwrap().clone();
     result
@@ -204,7 +181,7 @@ fn automatic_marks(output: &egui::FullOutput) -> Vec<egui::Pos2> {
         .filter_map(|shape| match &shape.shape {
             egui::Shape::LineSegment { points, stroke }
                 if points[0].x == points[1].x
-                    && stroke.width == crate::multi_edit_controls::AUTOMATIC_MARK_WIDTH =>
+                    && stroke.width == foveonic_widgets::AUTOMATIC_MARK_WIDTH =>
             {
                 Some(points[0].lerp(points[1], 0.5))
             }
@@ -218,21 +195,14 @@ fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values(
     for rotation in [0_u32, 90, 180, 270] {
         let ctx = egui::Context::default();
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
-        settings.reconstruction = Some(Default::default());
-        settings.merrill_banding.enabled = true;
-        settings.merrill_banding.method = MerrillBandingMethod::Directional;
-        settings.merrill_banding.rows.bands[0].size = 17;
-        settings.merrill_banding.columns.bands[0].size = 35;
+        settings.noise.method = MerrillNoiseMethod::MultiscaleRows;
+        settings.noise.banding.enabled = true;
+        settings.noise.banding.method = MerrillBandingMethod::Directional;
+        settings.noise.banding.rows.bands[0].size = 17;
+        settings.noise.banding.columns.bands[0].size = 35;
         let before = settings.clone();
-        let capture = foveonic::source::MetadataSummary::new(
-            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-            foveonic::source::Extent {
-                orientation: rotation,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let mut metadata = family_metadata("SIGMA DP2 Merrill");
+        metadata.record.extent.orientation = rotation;
         let output = ctx
             .run_ui(
                 egui::RawInput {
@@ -245,13 +215,13 @@ fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values(
                 |ui| {
                     ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
                     egui::CentralPanel::default().show(ui, |ui| {
-                        assert!(!unedited(ui, &settings, None, |ui, settings| {
+                        assert!(!unedited(ui, &settings, Some(&metadata), |ui, settings| {
                             super::processing(
                                 ui,
                                 settings,
                                 &mut None,
                                 None,
-                                Some(Summary::Read(&capture)),
+                                Some(Summary::Read(&metadata.record)),
                                 &mut EditingSection::ALL.to_vec(),
                                 &mut crate::editor::Menus {
                                     prevent_color_clipping: true,
@@ -302,15 +272,12 @@ fn banding_methods_are_independent_and_preserve_off_and_monochrome_edits() {
             ] {
                 let ctx = egui::Context::default();
                 let mut settings = Recipe::new("Sunlight", "Standard");
-                settings.merrill_noise_method = denoiser;
+                settings.noise.method = denoiser;
                 settings.rendering = rendering;
-                settings.reconstruction = Some(foveonic::noise::Controls {
-                    noise_enabled,
-                    ..Default::default()
-                });
-                settings.merrill_banding.enabled = banding_enabled;
-                settings.merrill_banding.method = method;
-                settings.merrill_banding.columns.bands[1].strength = 0.7;
+                settings.noise.enabled = noise_enabled;
+                settings.noise.banding.enabled = banding_enabled;
+                settings.noise.banding.method = method;
+                settings.noise.banding.columns.bands[1].strength = 0.7;
                 let before = settings.clone();
                 let output = ctx
                     .run_ui(
@@ -429,15 +396,10 @@ fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_change
         ),
     ] {
         for noise_enabled in [false, true] {
-            let mut settings = Recipe {
-                merrill_noise_method: method,
-                reconstruction: Some(foveonic::noise::Controls {
-                    noise_enabled,
-                    chroma: 3,
-                    ..Default::default()
-                }),
-                ..Recipe::new("Sunlight", "Standard")
-            };
+            let mut settings = Recipe::new("Sunlight", "Standard");
+            settings.noise.method = method;
+            settings.noise.enabled = noise_enabled;
+            settings.noise.chroma = 3;
             for rendering in [Rendering::Color, Rendering::Monochrome, Rendering::Color] {
                 settings.rendering = rendering;
                 let before = settings.clone();
@@ -472,10 +434,10 @@ fn saved_reference_methods_load_unchanged_and_display_camera() {
     for pointer in [
         "/photographic/tone_method",
         "/photographic/saturation_method",
-        "/photographic/sharpening/method",
-        "/merrill_noise_method",
-        "/merrill_speckles/method",
-        "/merrill_banding/method",
+        "/detail/sharpening/method",
+        "/noise/method",
+        "/noise/speckles/method",
+        "/noise/banding/method",
     ] {
         assert_eq!(stored.pointer(pointer).unwrap(), "reference", "{pointer}");
     }
@@ -536,12 +498,9 @@ fn rendering_toggle_keeps_both_modes_and_hides_irrelevant_controls() {
     let ctx = egui::Context::default();
     let mut settings = Recipe::new("Sunlight", "Vivid");
     settings.saturation = 1.4;
-    settings.reconstruction = Some(foveonic::noise::Controls {
-        chroma: 4,
-        luminance: 1,
-        color_smooth_crisp: 1.3,
-        ..Default::default()
-    });
+    settings.noise.chroma = 4;
+    settings.noise.color_luminance = 1;
+    settings.detail.restoration.texture.fine = 1.3;
     let saved = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
@@ -575,12 +534,13 @@ fn rendering_toggle_keeps_both_modes_and_hides_irrelevant_controls() {
     let (changed, _, current) = frame(1.1, vec![pointer_button(mono, false)]);
     assert!(changed && current.is_monochrome());
     let (_, output, current) = frame(1.5, vec![]);
-    assert_eq!(current.reconstruction, saved.reconstruction);
+    assert_eq!(current.noise, saved.noise);
+    assert_eq!(current.detail, saved.detail);
     assert_eq!(current.saturation, saved.saturation);
     for label in ["Color Mix", "Mono noise"] {
         assert_eq!(text_centers(&output, label).len(), 1);
     }
-    for label in ["Color mode", "Chroma", "Luma", "ColorDQ gain"] {
+    for label in ["Color mode", "Chroma", "Luma"] {
         assert!(
             text_centers(&output, label).is_empty(),
             "{label} must be hidden in monochrome"
@@ -614,7 +574,8 @@ fn rendering_toggle_keeps_both_modes_and_hides_irrelevant_controls() {
         assert!(text_centers(&output, label).is_empty());
     }
     assert_eq!(after.monochrome.mix, [0., 0., 1.]);
-    assert_eq!(after.reconstruction, saved.reconstruction);
+    assert_eq!(after.noise, saved.noise);
+    assert_eq!(after.detail, saved.detail);
     assert_eq!(after.color_mode, saved.color_mode);
     assert_eq!(after.saturation, saved.saturation);
     frame(
@@ -633,12 +594,10 @@ fn expanded_editing_shows_only_the_active_modes_controls_without_resetting_value
         let mut settings = Recipe::new("Sunlight", "Vivid");
         settings.rendering = rendering;
         settings.saturation = 1.4;
-        settings.reconstruction = Some(Default::default());
-        settings.reconstruction.as_mut().unwrap().texture.fine = 0.2;
-        settings.color_dq_gain = Some(1.2);
+        settings.detail.restoration.texture.fine = 0.2;
         settings.monochrome.mix = [0.2, 0.3, 0.5];
-        settings.monochrome.noise = 4;
-        settings.monochrome.banding = 1;
+        settings.noise.monochrome_luminance = 4;
+        settings.noise.banding.monochrome_amount = 1;
         let before = settings.clone();
         let output = ctx
             .run_ui(
@@ -657,7 +616,7 @@ fn expanded_editing_shows_only_the_active_modes_controls_without_resetting_value
             )
             .discard_textures();
         assert_eq!(settings, before);
-        for label in ["Color mode", "Chroma", "Luma", "ColorDQ gain"] {
+        for label in ["Color mode", "Chroma", "Luma"] {
             assert_eq!(
                 panel_text_centers(&output, label).len(),
                 usize::from(rendering == Rendering::Color),
@@ -691,7 +650,6 @@ fn expanded_editing_shows_only_the_active_modes_controls_without_resetting_value
             "Contrast",
             "Shadows",
             "Speckles",
-            "Bad pixels",
             "Correct row offsets",
         ] {
             assert_eq!(
@@ -706,10 +664,9 @@ fn expanded_editing_shows_only_the_active_modes_controls_without_resetting_value
 }
 
 #[test]
-fn advanced_disclosures_are_independent_and_preserve_corrections() {
+fn a_speckle_edit_survives_saving_and_reopening() {
     let ctx = egui::Context::default();
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
     let defaults = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
@@ -737,68 +694,7 @@ fn advanced_disclosures_are_independent_and_preserve_corrections() {
     let (changed, output, initial) = frame(0.1, vec![]);
     assert!(!changed);
     assert_eq!(initial, defaults);
-    assert!(initial.despeckle && initial.repair.is_some() && initial.row_correction);
-    let headers = disclosure_centers(&output);
-    assert_eq!(headers.len(), 2);
-    assert_eq!(text_centers(&output, "Speckles").len(), 1);
-    let noise_parameter = "Mean decay";
-    assert!(text_centers(&output, noise_parameter).is_empty());
-    assert!(text_centers(&output, "ColorDQ gain").is_empty());
-    assert_eq!(text_centers(&output, "Tone").len(), 1);
-    assert_eq!(text_centers(&output, "Noise").len(), 1);
-    for pressed in [true, false] {
-        assert!(
-            !frame(
-                if pressed { 1. } else { 1.1 },
-                vec![
-                    egui::Event::PointerMoved(headers[0]),
-                    pointer_button(headers[0], pressed)
-                ]
-            )
-            .0
-        );
-    }
-    let (_, output, current) = frame(1.5, vec![egui::Event::PointerMoved(egui::Pos2::ZERO)]);
-    assert_eq!(current, defaults);
-    assert!(text_centers(&output, noise_parameter).is_empty());
-    assert_eq!(text_centers(&output, "ColorDQ gain").len(), 1);
-    assert_eq!(text_centers(&output, "Speckles").len(), 1);
-    let corrections = disclosure_centers(&output)[1];
-    for pressed in [true, false] {
-        assert!(
-            !frame(
-                if pressed { 2. } else { 2.1 },
-                vec![
-                    egui::Event::PointerMoved(corrections),
-                    pointer_button(corrections, pressed)
-                ]
-            )
-            .0
-        );
-    }
-    let (_, output, current) = frame(2.5, vec![egui::Event::PointerMoved(egui::Pos2::ZERO)]);
-    assert_eq!(current, defaults);
-    assert!(text_centers(&output, noise_parameter).is_empty());
-    for label in ["Speckles", "Bad pixels", "Correct row offsets"] {
-        assert_eq!(text_centers(&output, label).len(), 1);
-    }
-    let noise = disclosure_centers(&output)[0];
-    for pressed in [true, false] {
-        assert!(
-            !frame(
-                if pressed { 3. } else { 3.1 },
-                vec![
-                    egui::Event::PointerMoved(noise),
-                    pointer_button(noise, pressed)
-                ]
-            )
-            .0
-        );
-    }
-    let (_, output, current) = frame(3.5, vec![egui::Event::PointerMoved(egui::Pos2::ZERO)]);
-    assert_eq!(current, defaults);
-    assert!(text_centers(&output, noise_parameter).is_empty());
-    assert!(text_centers(&output, "ColorDQ gain").is_empty());
+    assert!(initial.noise.speckles.enabled && initial.noise.banding.row_correction);
     let speckles = text_centers(&output, "Speckles")[0];
     frame(
         4.,
@@ -808,40 +704,8 @@ fn advanced_disclosures_are_independent_and_preserve_corrections() {
         ],
     );
     let (changed, _, edited) = frame(4.1, vec![pointer_button(speckles, false)]);
-    assert!(changed && !edited.despeckle);
-    assert!(edited.repair.is_some() && edited.row_correction && edited.highlight_restoration);
-    let corrections = disclosure_centers(&output)[1];
-    for pressed in [true, false] {
-        assert!(
-            !frame(
-                if pressed { 5. } else { 5.1 },
-                vec![
-                    egui::Event::PointerMoved(corrections),
-                    pointer_button(corrections, pressed)
-                ]
-            )
-            .0
-        );
-    }
-    let (_, output, closed) = frame(5.5, vec![egui::Event::PointerMoved(egui::Pos2::ZERO)]);
-    assert_eq!(closed, edited);
-    assert_eq!(text_centers(&output, "Speckles").len(), 1);
-    let corrections = disclosure_centers(&output)[1];
-    for pressed in [true, false] {
-        assert!(
-            !frame(
-                if pressed { 6. } else { 6.1 },
-                vec![
-                    egui::Event::PointerMoved(corrections),
-                    pointer_button(corrections, pressed)
-                ]
-            )
-            .0
-        );
-    }
-    let (_, output, reopened) = frame(6.5, vec![egui::Event::PointerMoved(egui::Pos2::ZERO)]);
-    assert_eq!(reopened, edited);
-    assert_eq!(text_centers(&output, "Speckles").len(), 1);
+    assert!(changed && !edited.noise.speckles.enabled);
+    assert!(edited.noise.banding.row_correction && edited.highlight_restoration);
     let mut saved =
         foveonic::sidecar::decode(&foveonic::sidecar::encode(&edited).unwrap()).unwrap();
     let other = egui::Context::default();
@@ -912,15 +776,15 @@ fn classic_metadata_restores_intrinsic_correction_contract() {
             [("CAMMODEL".into(), model.into())].into(),
         );
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.row_correction = false;
+        settings.noise.banding.row_correction = false;
         settings.highlight_restoration = false;
-        settings.reconstruction = None;
+        settings.noise.enabled = false;
         assert!(foveonic::render::family_of(&metadata)
             .unwrap()
             .normalize(&mut settings));
-        assert!(settings.row_correction);
+        assert!(settings.noise.banding.row_correction);
         assert!(!settings.highlight_restoration);
-        assert!(settings.reconstruction.is_none());
+        assert!(!settings.noise.enabled);
         assert!(!foveonic::render::family_of(&metadata)
             .unwrap()
             .normalize(&mut settings));
@@ -1077,9 +941,6 @@ fn camera_choices_keep_loading_layout_and_saved_values_until_metadata_arrives() 
 fn all_visible_editing_controls_have_explanations() {
     let ctx = egui::Context::default();
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
-    settings.color_dq_gain = Some(1.);
-    settings.repair = Some(RepairThreshold::Camera);
     let metadata = Metadata::synthetic(
         foveonic::source::ProcessingFamily::Merrill,
         [1, 1],
@@ -1120,9 +981,7 @@ fn all_visible_editing_controls_have_explanations() {
         "Fine size",
         "Coarse detail",
         "Coarse size",
-        "ColorDQ gain",
         "Sharpen",
-        "Bad pixels",
         "Speckles",
         "Correct row offsets",
     ] {
@@ -1429,106 +1288,20 @@ fn highlight_methods_restore_their_recipe_choice_and_respect_bypass() {
         }
         let mut enabled = disabled;
         enabled.highlight_restoration = true;
-        assert_eq!(settings, enabled, "checkbox enables only reconstruction");
+        assert_eq!(
+            settings, enabled,
+            "checkbox enables only highlight recovery"
+        );
         assert!(requested, "checkbox must request rendering");
     }
 }
 
 #[test]
-fn colordq_stays_inside_collapsed_noise_advanced_and_repair_has_no_parameter_row() {
-    for reconstruction in [false, true] {
-        for manual_gain in [None, Some(1.2)] {
-            let ctx = egui::Context::default();
-            let mut settings = Recipe::new("Sunlight", "Standard");
-            settings.reconstruction = reconstruction.then(Default::default);
-            settings.color_dq_gain = manual_gain;
-            let before = settings.clone();
-            let output = ctx
-                .run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(600., 2000.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        egui::CentralPanel::default().show(ui, |ui| {
-                            assert!(!processing(ui, &mut settings, None));
-                        });
-                    },
-                )
-                .discard_textures();
-            assert_eq!(settings, before);
-            let position = |label: &str| {
-                output.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos.y),
-                    _ => None,
-                })
-            };
-            assert!(position("Bad pixels").is_none());
-            assert_eq!(
-                output
-                    .shapes
-                    .iter()
-                    .filter(|shape| matches!(
-                        &shape.shape,
-                        egui::Shape::Text(text) if text.galley.job.text == "Noise"
-                    ))
-                    .count(),
-                1,
-                "the section heading and enable toggle must share one label"
-            );
-            assert!(position("Reconstruction").is_none());
-            assert!(position("Advanced reconstruction").is_none());
-            assert!(
-                position("Classic").is_some(),
-                "the selected highlight method is explicit"
-            );
-            for removed in [
-                "Camera-record repair",
-                "Min. badness",
-                "Waiting for camera cutoff",
-                "ColorDQ inactive without reconstruction",
-            ] {
-                assert!(position(removed).is_none(), "obsolete control: {removed}");
-            }
-            assert!(position("ColorDQ gain").is_none());
-            let auto_buttons = output
-                .shapes
-                .iter()
-                .filter(|shape| {
-                    matches!(
-                        &shape.shape,
-                        egui::Shape::Text(text) if text.galley.job.text == "A"
-                    )
-                })
-                .count();
-            assert_eq!(
-                auto_buttons, 1,
-                "only Dehaze's shadow tone keeps an A button"
-            );
-            let advanced_headers = disclosure_centers(&output).len();
-            assert_eq!(advanced_headers, 2);
-            if reconstruction {
-                let y = disclosure_centers(&output)[0].y;
-                assert!(y > position("Banding").unwrap());
-                assert!(y < position("Detail").unwrap());
-                assert!(y < position("Sharpening").unwrap());
-            }
-        }
-    }
-}
-
-#[test]
 fn automatic_rows_replace_checkboxes_and_noise_explanation_is_not_inline() {
-    for manual in [false, true] {
+    for enabled in [false, true] {
         let ctx = egui::Context::default();
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
-        if manual {
-            settings.color_dq_gain = Some(1.);
-        }
+        settings.noise.enabled = enabled;
         let before = settings.clone();
         let output = ctx
             .run_ui(
@@ -1561,9 +1334,8 @@ fn automatic_rows_replace_checkboxes_and_noise_explanation_is_not_inline() {
             "only Dehaze's shadow tone keeps an A button"
         );
         assert!(!texts.contains(&"No estimate"));
-        assert!(texts.contains(&"ColorDQ gain"));
-        assert!(help::automatic("ColorDQ gain").is_some());
-        assert!(texts.contains(&"Bad pixels"));
+        assert!(!texts.contains(&"ColorDQ gain"));
+        assert!(!texts.contains(&"Bad pixels"));
         assert!(!texts.contains(&"Min. badness"));
         assert!(!texts.iter().any(|text| text.contains("Noise preset 0")
             || *text == "Auto ColorDQ"
@@ -1602,7 +1374,6 @@ fn automatic_store(
 /// One automatic row drawn alone over a store holding one photo.
 struct AutomaticRow {
     ctx: egui::Context,
-    label: &'static str,
     manual: Option<f32>,
     default: f32,
     calculated: Option<f32>,
@@ -1613,12 +1384,11 @@ impl AutomaticRow {
     const FIELD: egui::Pos2 = egui::pos2(362., 18.);
     const RANGE: RangeInclusive<f32> = 0. ..=2.;
 
-    fn new(label: &'static str, manual: Option<f32>, calculated: Option<f32>) -> Self {
+    fn new(manual: Option<f32>, calculated: Option<f32>) -> Self {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
         let mut row = Self {
             ctx,
-            label,
             manual,
             default: 1.,
             calculated,
@@ -1643,17 +1413,13 @@ impl AutomaticRow {
                     ..Default::default()
                 },
                 |ui| {
-                    let pointer = match self.label {
-                        "ColorDQ gain" => "/color_dq_gain",
-                        "Sharpen" => "/sharpen_amount",
-                        _ => unreachable!(),
-                    };
+                    let pointer = Sharpening::CAMERA_AMOUNT.id;
                     automatic_store(ui.ctx(), pointer, self.manual, self.calculated);
                     egui::CentralPanel::default().show(ui, |ui| {
                         changed = crate::multi_edit_controls::field(ui, pointer, |ui| {
                             automatic_adjustment(
                                 ui,
-                                self.label,
+                                "Sharpen",
                                 &mut self.manual,
                                 Self::RANGE,
                                 self.default,
@@ -1712,7 +1478,7 @@ impl AutomaticRow {
         let selected = self.ctx.global_style().visuals.selection.bg_fill;
         let blue = output.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::Shape::Circle(circle)
-                if circle.radius == crate::multi_edit_controls::HANDLE_RADIUS
+                if circle.radius == foveonic_widgets::HANDLE_RADIUS
                     && circle.fill == selected)
         });
         (text, automatic_marks(&output), blue)
@@ -1721,95 +1487,94 @@ impl AutomaticRow {
 
 #[test]
 fn automatic_rows_enter_and_leave_auto_by_each_route() {
-    for label in ["ColorDQ gain", "Sharpen"] {
-        let calculated = 1.4;
-        let mut row = AutomaticRow::new(label, None, Some(calculated));
-        let (text, marks, blue) = row.shown();
-        assert_eq!(text, "auto", "{label}: Auto reads auto");
-        assert!(blue, "{label}: the handle is blue in Auto");
-        assert_eq!(marks.len(), 1, "{label}: Auto is marked");
+    let label = "Sharpen";
+    let calculated = 1.4;
+    let mut row = AutomaticRow::new(None, Some(calculated));
+    let (text, marks, blue) = row.shown();
+    assert_eq!(text, "auto", "{label}: Auto reads auto");
+    assert!(blue, "{label}: the handle is blue in Auto");
+    assert_eq!(marks.len(), 1, "{label}: Auto is marked");
 
-        // A modifier-click in Auto keeps the exact automatic value.
-        assert!(row.click(AutomaticRow::FIELD, true), "{label}");
-        assert_eq!(row.manual, Some(calculated), "{label}: keeps the value");
-        let (text, marks_after, blue) = row.shown();
-        assert_eq!(text, "1.40");
-        assert!(!blue, "{label}: a manual handle is not blue");
-        assert_eq!(marks_after, marks, "{label}: the mark stays in manual");
+    // A modifier-click in Auto keeps the exact automatic value.
+    assert!(row.click(AutomaticRow::FIELD, true), "{label}");
+    assert_eq!(row.manual, Some(calculated), "{label}: keeps the value");
+    let (text, marks_after, blue) = row.shown();
+    assert_eq!(text, "1.40");
+    assert!(!blue, "{label}: a manual handle is not blue");
+    assert_eq!(marks_after, marks, "{label}: the mark stays in manual");
 
-        // Another modifier-click turns Auto back on.
-        assert!(row.click(AutomaticRow::FIELD, true));
-        assert_eq!(row.manual, None, "{label}: Auto is on again");
+    // Another modifier-click turns Auto back on.
+    assert!(row.click(AutomaticRow::FIELD, true));
+    assert_eq!(row.manual, None, "{label}: Auto is on again");
 
-        // Typing a number makes it manual. Typing auto or a turns Auto on.
-        assert!(row.type_text("1.7"));
-        assert_eq!(row.manual, Some(1.7), "{label}: a typed number");
-        assert!(row.type_text("A"));
-        assert_eq!(row.manual, None, "{label}: typed A");
-        assert!(row.type_text("0.5"));
-        assert!(row.type_text(" Auto "));
-        assert_eq!(row.manual, None, "{label}: typed auto");
+    // Typing a number makes it manual. Typing auto or a turns Auto on.
+    assert!(row.type_text("1.7"));
+    assert_eq!(row.manual, Some(1.7), "{label}: a typed number");
+    assert!(row.type_text("A"));
+    assert_eq!(row.manual, None, "{label}: typed A");
+    assert!(row.type_text("0.5"));
+    assert!(row.type_text(" Auto "));
+    assert_eq!(row.manual, None, "{label}: typed auto");
 
-        // Typing the automatic value itself still makes it manual.
-        assert!(row.type_text("1.4"));
-        assert_eq!(
-            row.manual,
-            Some(calculated),
-            "{label}: a typed equal number"
-        );
-        assert!(row.type_text("auto"));
-        assert_eq!(row.manual, None);
+    // Typing the automatic value itself still makes it manual.
+    assert!(row.type_text("1.4"));
+    assert_eq!(
+        row.manual,
+        Some(calculated),
+        "{label}: a typed equal number"
+    );
+    assert!(row.type_text("auto"));
+    assert_eq!(row.manual, None);
 
-        // An ordinary click only starts text entry.
-        row.click(AutomaticRow::FIELD, false);
-        row.frame(vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }]);
-        row.frame(vec![]);
-        assert_eq!(row.manual, None, "{label}: a plain click keeps Auto");
+    // An ordinary click only starts text entry.
+    row.click(AutomaticRow::FIELD, false);
+    row.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    row.frame(vec![]);
+    assert_eq!(row.manual, None, "{label}: a plain click keeps Auto");
 
-        // Dragging the slider makes it manual.
-        let slider = egui::pos2(150., 18.);
-        let (changed, _) = row.frame(vec![
-            egui::Event::PointerMoved(slider),
-            pointer_button(slider, true),
-        ]);
-        row.frame(vec![pointer_button(slider, false)]);
-        assert!(changed, "{label}: the slider is editable from Auto");
-        assert!(row.manual.is_some());
+    // Dragging the slider makes it manual.
+    let slider = egui::pos2(150., 18.);
+    let (changed, _) = row.frame(vec![
+        egui::Event::PointerMoved(slider),
+        pointer_button(slider, true),
+    ]);
+    row.frame(vec![pointer_button(slider, false)]);
+    assert!(changed, "{label}: the slider is editable from Auto");
+    assert!(row.manual.is_some());
 
-        // Escape abandons typed text.
-        row.click(AutomaticRow::FIELD, false);
-        row.frame(vec![egui::Event::Text("a".into())]);
-        row.frame(vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }]);
-        row.frame(vec![]);
-        row.frame(vec![]);
-        assert!(row.manual.is_some(), "{label}: Escape keeps the value");
+    // Escape abandons typed text.
+    row.click(AutomaticRow::FIELD, false);
+    row.frame(vec![egui::Event::Text("a".into())]);
+    row.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    row.frame(vec![]);
+    row.frame(vec![]);
+    assert!(row.manual.is_some(), "{label}: Escape keeps the value");
 
-        // A nudge from Auto starts at the automatic value.
-        assert!(row.click(AutomaticRow::FIELD, true));
-        assert_eq!(row.manual, None);
-        row.click(AutomaticRow::FIELD, false);
-        let (changed, _) = row.frame(vec![arrow(egui::Key::ArrowUp, false)]);
-        assert!(changed, "{label}: a nudge from Auto edits");
-        assert!(row.manual.is_some_and(|value| value > calculated));
-    }
+    // A nudge from Auto starts at the automatic value.
+    assert!(row.click(AutomaticRow::FIELD, true));
+    assert_eq!(row.manual, None);
+    row.click(AutomaticRow::FIELD, false);
+    let (changed, _) = row.frame(vec![arrow(egui::Key::ArrowUp, false)]);
+    assert!(changed, "{label}: a nudge from Auto edits");
+    assert!(row.manual.is_some_and(|value| value > calculated));
 }
 
 #[test]
 fn a_modifier_click_on_the_slider_toggles_auto_without_moving_the_value() {
     let calculated = 1.4;
-    let mut row = AutomaticRow::new("Sharpen", None, Some(calculated));
+    let mut row = AutomaticRow::new(None, Some(calculated));
     let handle = row.shown().1[0];
     let track = egui::pos2(handle.x - 60., handle.y);
     for (name, pos) in [("track", track), ("handle", handle)] {
@@ -1839,13 +1604,13 @@ fn a_modifier_click_on_the_slider_toggles_auto_without_moving_the_value() {
 
 #[test]
 fn automatic_mark_follows_the_value_on_the_slider_track() {
-    let mut low = AutomaticRow::new("Sharpen", Some(1.), Some(0.5));
-    let mut high = AutomaticRow::new("Sharpen", Some(1.), Some(1.5));
+    let mut low = AutomaticRow::new(Some(1.), Some(0.5));
+    let mut high = AutomaticRow::new(Some(1.), Some(1.5));
     let low = low.shown().1[0];
     let high = high.shown().1[0];
     assert!((low.y - high.y).abs() < 0.01);
     // Half the range apart on the same track.
-    let mut middle = AutomaticRow::new("Sharpen", Some(1.), Some(1.));
+    let mut middle = AutomaticRow::new(Some(1.), Some(1.));
     let middle = middle.shown().1[0];
     assert!((middle.x - (low.x + high.x) / 2.).abs() < 0.01);
     assert!(high.x > low.x);
@@ -1854,7 +1619,7 @@ fn automatic_mark_follows_the_value_on_the_slider_track() {
 #[test]
 fn a_manual_value_equal_to_auto_stays_manual_and_unstyled() {
     let calculated = 1.4;
-    let mut row = AutomaticRow::new("Sharpen", Some(calculated), Some(calculated));
+    let mut row = AutomaticRow::new(Some(calculated), Some(calculated));
     row.default = calculated;
     let (text, marks, blue) = row.shown();
     assert_eq!(text, "1.40", "the box shows the number, not auto");
@@ -1888,14 +1653,14 @@ fn a_manual_value_equal_to_auto_stays_manual_and_unstyled() {
 
 #[test]
 fn an_unknown_automatic_value_has_no_mark_and_auto_cannot_turn_on() {
-    let mut row = AutomaticRow::new("Sharpen", Some(1.2), None);
+    let mut row = AutomaticRow::new(Some(1.2), None);
     assert!(row.shown().1.is_empty(), "no mark without a value");
     row.click(AutomaticRow::FIELD, true);
     assert_eq!(row.manual, Some(1.2), "the modifier-click does nothing");
     row.type_text("auto");
     assert_eq!(row.manual, Some(1.2), "typing auto does nothing");
     // A saved Auto request still reads auto, and the click cannot leave it.
-    let mut row = AutomaticRow::new("Sharpen", None, None);
+    let mut row = AutomaticRow::new(None, None);
     assert_eq!(row.shown().0, "auto");
     row.click(AutomaticRow::FIELD, true);
     assert_eq!(row.manual, None);
@@ -1982,7 +1747,6 @@ fn correction_groups_align_checkboxes_and_keep_highlights_inline() {
                 .unwrap()
         };
         let label = bounds("Threshold");
-        assert!(label.left() < bounds("Bad pixels").left());
         assert_eq!(bounds("Banding").left(), bounds("Speckles").left());
         assert!(bounds("Noise").top() < bounds("Correct row offsets").top());
         assert!(bounds("Correct row offsets").top() < bounds("Detail").top());
@@ -1991,10 +1755,9 @@ fn correction_groups_align_checkboxes_and_keep_highlights_inline() {
             "Noise",
             "Sharpening",
             "Amount",
-            "Corrections",
+            "Dehaze",
+            "Highlight Recovery",
             "Highlights",
-            "Advanced",
-            "Bad pixels",
         ];
         for pair in ordered.windows(2) {
             assert!(
@@ -2160,11 +1923,7 @@ fn tone_methods_show_only_their_active_controls_and_preserve_edits() {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        assert!(!unedited(ui, &settings, None, |ui, s| common::tone(
-                            ui,
-                            s,
-                            foveonic::render::family(ProcessingFamily::Merrill),
-                        )));
+                        assert!(!unedited(ui, &settings, None, |ui, _| tone::show(ui)));
                     });
                 },
             )
@@ -2179,6 +1938,24 @@ fn tone_methods_show_only_their_active_controls_and_preserve_edits() {
                 "{method:?}: {label}"
             );
         }
+        let order: &[&str] = match method {
+            PhotographicMethod::Reference => &["Exposure", "Contrast", "Shadows", "Highlights"],
+            PhotographicMethod::Universal => &[
+                "Adaptive",
+                "Exposure",
+                "Shadows",
+                "Highlights",
+                "Blacks",
+                "Whites",
+                "Brightness",
+                "Contrast",
+                "Clarity",
+            ],
+        };
+        assert!(order
+            .iter()
+            .map(|label| text_centers(&output, label)[0].y)
+            .is_sorted());
         assert!(text_centers(&output, "Camera curve").is_empty());
         assert!(text_centers(&output, "DNG | TIFF").is_empty());
         assert!(text_centers(&output, "TIFF").is_empty());
@@ -2210,11 +1987,7 @@ fn tone_and_saturation_have_separate_rows_and_visible_tonal_group() {
                             if saturation {
                                 super::saturation::show(ui, settings)
                             } else {
-                                common::tone(
-                                    ui,
-                                    settings,
-                                    foveonic::render::family(ProcessingFamily::Merrill),
-                                )
+                                tone::show(ui)
                             }
                         });
                         assert!(!changed);
@@ -2456,73 +2229,6 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
 }
 
 #[test]
-fn bad_pixel_repair_checkbox_disables_and_restores_camera_selection() {
-    let ctx = egui::Context::default();
-    let mut settings = Recipe::new("Sunlight", "Standard");
-    let mut time = 0.;
-    let mut render = |events| {
-        time += 0.25;
-        let mut changed = false;
-        let output = ctx
-            .run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600., 2000.),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        changed = processing(ui, &mut settings, None);
-                    });
-                },
-            )
-            .discard_textures();
-        (changed, output, settings.repair, settings.color_dq_gain)
-    };
-    render(vec![]);
-    let (_, output, repair, _) = render(vec![]);
-    assert_eq!(repair, Some(RepairThreshold::Camera));
-    let advanced = *text_centers(&output, "Advanced").last().unwrap();
-    for pressed in [true, false] {
-        assert!(
-            !render(vec![
-                egui::Event::PointerMoved(advanced),
-                pointer_button(advanced, pressed)
-            ])
-            .0
-        );
-    }
-    let (_, output, _, _) = render(vec![egui::Event::PointerMoved(egui::Pos2::ZERO)]);
-    let point = output
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.job.text == "Bad pixels" => {
-                Some(text.pos + text.galley.size() * 0.5)
-            }
-            _ => None,
-        })
-        .unwrap();
-    for expected in [None, Some(RepairThreshold::Camera)] {
-        let event = |pressed| egui::Event::PointerButton {
-            pos: point,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        render(vec![egui::Event::PointerMoved(point), event(true)]);
-        let (changed, _, repair, color_dq) = render(vec![event(false)]);
-        assert!(changed);
-        assert_eq!(repair, expected);
-        assert_eq!(color_dq, None);
-    }
-}
-
-#[test]
 fn exposure_help_opens_on_label_slider_and_value_without_changing_settings() {
     for point in [
         egui::pos2(45., 18.),
@@ -2645,7 +2351,6 @@ fn highlight_popover_opens_on_all_row_parts_and_switches_without_editing() {
 #[test]
 fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_controls() {
     for (label, caption) in [
-        ("Bad pixels", "Bad pixels removes the magenta patch."),
         ("Speckles", "Speckles removes the magenta dot."),
         (
             "Correct row offsets",
@@ -2657,18 +2362,15 @@ fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_contr
                 let ctx = egui::Context::default();
                 let mut settings = Recipe::new("Sunlight", "Standard");
                 match label {
-                    "Bad pixels" => {
-                        settings.repair = initially_enabled.then_some(RepairThreshold::Camera)
+                    "Speckles" => settings.noise.speckles.enabled = initially_enabled,
+                    "Correct row offsets" => {
+                        settings.noise.banding.row_correction = initially_enabled
                     }
-                    "Speckles" => settings.despeckle = initially_enabled,
-                    "Correct row offsets" => settings.row_correction = initially_enabled,
                     _ => unreachable!(),
                 }
                 let initial = settings.clone();
                 let mut time = 0.;
                 let mut frame = |events, interactive| {
-                    // egui needs closely spaced samples to recognize movement
-                    // after the disclosure click before allowing hover help.
                     time += 0.025;
                     ctx.run_ui(
                         egui::RawInput {
@@ -2693,17 +2395,6 @@ fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_contr
                     .discard_textures()
                 };
                 frame(vec![], true);
-                let output = frame(vec![], true);
-                let advanced = *text_centers(&output, "Advanced").last().unwrap();
-                for pressed in [true, false] {
-                    frame(
-                        vec![
-                            egui::Event::PointerMoved(advanced),
-                            pointer_button(advanced, pressed),
-                        ],
-                        true,
-                    );
-                }
                 let mut output = frame(vec![], true);
                 for _ in 0..8 {
                     output = frame(vec![egui::Event::PointerMoved(egui::Pos2::ZERO)], true);
@@ -2738,15 +2429,9 @@ fn correction_comparisons_open_and_switch_without_editing_even_on_disabled_contr
 
 #[test]
 fn correction_checkboxes_start_enabled_and_toggle_independently() {
-    for label in [
-        "Bad pixels",
-        "Highlights",
-        "Speckles",
-        "Correct row offsets",
-    ] {
+    for label in ["Highlights", "Speckles", "Correct row offsets"] {
         let ctx = egui::Context::default();
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
         let mut time = 0.;
         let mut render = |events| {
             time += 0.25;
@@ -2772,27 +2457,13 @@ fn correction_checkboxes_start_enabled_and_toggle_independently() {
             (
                 changed,
                 output,
-                settings.repair.is_some(),
                 settings.highlight_restoration,
-                settings.despeckle,
-                settings.row_correction,
+                settings.noise.speckles.enabled,
+                settings.noise.banding.row_correction,
             )
         };
-        let (_, output, repair, highlights, despeckle, rows) = render(vec![]);
-        assert!(repair && highlights && despeckle && rows);
-        if label != "Highlights" {
-            let advanced = *text_centers(&output, "Advanced").last().unwrap();
-            for pressed in [true, false] {
-                assert!(
-                    !render(vec![
-                        egui::Event::PointerMoved(advanced),
-                        pointer_button(advanced, pressed)
-                    ])
-                    .0
-                );
-            }
-        }
-        let (_, output, _, _, _, _) = render(vec![egui::Event::PointerMoved(egui::Pos2::ZERO)]);
+        let (_, output, highlights, despeckle, rows) = render(vec![]);
+        assert!(highlights && despeckle && rows);
         let point = output
             .shapes
             .iter()
@@ -2811,16 +2482,15 @@ fn correction_checkboxes_start_enabled_and_toggle_independently() {
             modifiers: Default::default(),
         };
         render(vec![egui::Event::PointerMoved(point), event(true)]);
-        let (changed, _, repair, highlights, despeckle, rows) = render(vec![event(false)]);
+        let (changed, _, highlights, despeckle, rows) = render(vec![event(false)]);
         assert!(changed);
         assert_eq!(
-            (repair, highlights, despeckle, rows),
-            match label {
-                "Speckles" => (true, true, false, true),
-                "Highlights" => (true, false, true, true),
-                "Correct row offsets" => (true, true, true, false),
-                _ => (false, true, true, true),
-            }
+            (highlights, despeckle, rows),
+            (
+                label != "Highlights",
+                label != "Speckles",
+                label != "Correct row offsets"
+            )
         );
     }
 }
@@ -2830,12 +2500,9 @@ fn noise_checkbox_enables_only_noise_and_preserves_inactive_settings() {
     let ctx = egui::Context::default();
     let mut settings = Recipe::new("Sunlight", "Standard");
     // Noise and detail switched off, as the app saves them.
-    settings.reconstruction = Some(foveonic::noise::Controls {
-        noise_enabled: false,
-        detail_enabled: false,
-        ..Default::default()
-    });
-    let initial = settings.reconstruction;
+    settings.noise.enabled = false;
+    settings.detail.restoration.enabled = false;
+    let initial = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
         let output = ctx
@@ -2856,10 +2523,10 @@ fn noise_checkbox_enables_only_noise_and_preserves_inactive_settings() {
                 },
             )
             .discard_textures();
-        (changed, output, settings.reconstruction)
+        (changed, output, settings.clone())
     };
-    let (changed, output, reconstruction) = frame(0., vec![]);
-    assert_eq!(reconstruction, initial);
+    let (changed, output, original) = frame(0., vec![]);
+    assert_eq!(original, initial);
     assert!(!changed);
     let point = output
         .shapes
@@ -2881,17 +2548,10 @@ fn noise_checkbox_enables_only_noise_and_preserves_inactive_settings() {
         assert!(!frame(time, vec![egui::Event::PointerMoved(point), event(true)]).0);
         let (changed, _, controls) = frame(time + 0.1, vec![event(false)]);
         assert!(changed);
-        assert_eq!(
-            controls,
-            Some(foveonic::noise::Controls {
-                noise_enabled: enabled,
-                detail_enabled: false,
-                ..Default::default()
-            })
-        );
+        let mut expected = initial.clone();
+        expected.noise.enabled = enabled;
+        assert_eq!(controls, expected);
     }
-    assert!(settings.reconstruction.is_some());
-    assert_eq!(settings.exposure, 0.);
 }
 
 /// Draws one adjustment row with these events and returns whether it changed.
@@ -3080,7 +2740,7 @@ fn option_arrows_on_a_stepped_value_move_by_whole_steps() {
 fn nudges_start_from_the_shown_digits_and_land_on_them() {
     let bounds = [-10_000., 10_000.];
     let float =
-        |value, coarse, fine| super::common::nudged(value, coarse, fine, None, false, bounds);
+        |value, coarse, fine| foveonic_widgets::nudged(value, coarse, fine, None, false, bounds);
     for (value, coarse, fine, expected) in [
         (10.04, 0., -1., 9.9), // shown "10.0": hidden digits stay hidden
         (10.04, -1., 0., 9.0),
@@ -3097,14 +2757,17 @@ fn nudges_start_from_the_shown_digits_and_land_on_them() {
             "{value} {coarse} {fine} -> {next}, expected {expected}"
         );
     }
-    let integer = |value, coarse| super::common::nudged(value, coarse, 0., None, true, bounds);
+    let integer = |value, coarse| foveonic_widgets::nudged(value, coarse, 0., None, true, bounds);
     assert_eq!(integer(1000., -1.), 999.);
     assert_eq!(integer(8., 1.), 9.);
     assert_eq!(
-        super::common::nudged(0.5, 1., 0., Some(0.25), false, bounds),
+        foveonic_widgets::nudged(0.5, 1., 0., Some(0.25), false, bounds),
         0.75
     );
-    assert_eq!(super::common::nudged(2., 1., 0., None, false, [0., 2.]), 2.);
+    assert_eq!(
+        foveonic_widgets::nudged(2., 1., 0., None, false, [0., 2.]),
+        2.
+    );
 }
 
 #[test]
@@ -3390,7 +3053,6 @@ fn family_panels_show_supported_controls_without_mutating_edits() {
     ] {
         let metadata = family_metadata(model);
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
         settings.exposure = 0.7;
         let before = settings.clone();
         let context = egui::Context::default();
@@ -3416,10 +3078,9 @@ fn family_panels_show_supported_controls_without_mutating_edits() {
             "Mode",
             "Color mode",
             "Exposure",
-            if classic { "Noise and Detail" } else { "Noise" },
+            "Noise",
             "Amount",
             "Speckles",
-            "Bad pixels",
         ] {
             assert!(
                 !panel_text_centers(&output, label).is_empty(),
@@ -3452,13 +3113,12 @@ fn family_panels_show_supported_controls_without_mutating_edits() {
 }
 
 #[test]
-fn classic_reconstruction_toggle_preserves_other_edits() {
+fn classic_speckles_remain_editable_with_noise_off() {
     let metadata = family_metadata("SIGMA SD14");
     let context = egui::Context::default();
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
     settings.exposure = 0.7;
-    settings.sharpen_amount = Some(0.4);
+    settings.detail.sharpening.camera_amount = Some(0.4);
     let initial = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
@@ -3483,29 +3143,26 @@ fn classic_reconstruction_toggle_preserves_other_edits() {
         (changed, output, settings.clone())
     };
     let (_, output, _) = frame(0., vec![]);
-    let position = text_centers(&output, "Noise and Detail")[0];
-    frame(
-        1.,
-        vec![
-            egui::Event::PointerMoved(position),
-            pointer_button(position, true),
-        ],
-    );
-    let (changed, _, disabled) = frame(1.1, vec![pointer_button(position, false)]);
-    assert!(changed);
-    let mut expected = initial.clone();
-    expected.reconstruction = None;
-    assert_eq!(disabled, expected);
-    frame(
-        2.,
-        vec![
-            egui::Event::PointerMoved(position),
-            pointer_button(position, true),
-        ],
-    );
-    let (changed, _, enabled) = frame(2.1, vec![pointer_button(position, false)]);
-    assert!(changed);
-    assert_eq!(enabled, initial);
+    let mut expected = initial;
+    for (i, label) in ["Noise", "Speckles", "Noise"].into_iter().enumerate() {
+        let position = text_centers(&output, label)[0];
+        let time = i as f64 + 1.;
+        frame(
+            time,
+            vec![
+                egui::Event::PointerMoved(position),
+                pointer_button(position, true),
+            ],
+        );
+        let (changed, _, edited) = frame(time + 0.1, vec![pointer_button(position, false)]);
+        assert!(changed);
+        if label == "Noise" {
+            expected.noise.enabled = !expected.noise.enabled;
+        } else {
+            expected.noise.speckles.enabled = !expected.noise.speckles.enabled;
+        }
+        assert_eq!(edited, expected);
+    }
 }
 
 #[test]
@@ -3516,7 +3173,6 @@ fn family_metadata_changes_normalize_only_incompatible_settings() {
     settings.rendering = Rendering::Monochrome;
     settings.exposure = 1.2;
     settings.highlight_restoration = false;
-    settings.reconstruction = Some(Default::default());
     assert!(!foveonic::render::family_of(&merrill)
         .unwrap()
         .normalize(&mut settings));
@@ -3526,7 +3182,7 @@ fn family_metadata_changes_normalize_only_incompatible_settings() {
     assert_eq!(settings.rendering, Rendering::Monochrome);
     assert_eq!(settings.exposure, 1.2);
     assert_eq!(settings.white_balance, "Shade");
-    assert!(!settings.highlight_restoration && settings.reconstruction.is_some());
+    assert!(!settings.highlight_restoration && settings.noise.enabled);
     let compatible = settings.clone();
     assert!(!foveonic::render::family_of(&merrill)
         .unwrap()
@@ -3579,10 +3235,7 @@ fn a_read_summary_selects_the_family_panel_and_anything_else_gives_a_notice() {
             .discard_textures();
         assert_eq!(text_centers(&output, "Rendering").len(), usize::from(read));
         assert_eq!(text_centers(&output, "Monochrome").len(), usize::from(read));
-        assert_eq!(
-            text_centers(&output, "Noise and Detail").len(),
-            usize::from(read)
-        );
+        assert_eq!(text_centers(&output, "Noise").len(), usize::from(read));
         let notice = match capture {
             None => Some(super::NO_SELECTION_NOTICE),
             Some(Summary::Pending) => Some(super::READING_NOTICE),
@@ -3645,7 +3298,7 @@ fn classic_monochrome_keeps_color_modes_and_preserves_disabled_preferences() {
     for hidden in ["Mono noise", "Mono banding", "Sensor mix"] {
         assert!(text_centers(&output, hidden).is_empty());
     }
-    for visible in ["Monochrome", "Mode", "Color mode", "Noise and Detail"] {
+    for visible in ["Monochrome", "Mode", "Color mode", "Noise"] {
         assert_eq!(text_centers(&output, visible).len(), 1);
     }
     let wb = text_centers(&output, "Sunlight")[0];
@@ -3731,13 +3384,7 @@ fn unsupported_tiger_geometry_keeps_inspection_without_photographic_controls() {
         text_centers(&output, "Rendering for this camera is not available yet.").len(),
         1
     );
-    for label in [
-        "Mode",
-        "Color mode",
-        "Exposure",
-        "Noise and Detail",
-        "Monochrome",
-    ] {
+    for label in ["Mode", "Color mode", "Exposure", "Noise", "Monochrome"] {
         assert!(text_centers(&output, label).is_empty());
     }
 }
@@ -3772,24 +3419,32 @@ fn ordinary_quattro_controls_arrive_with_capture_before_processing_metadata() {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            assert!(!unedited(ui, &settings, None, |ui, settings| {
-                                super::processing(
-                                    ui,
-                                    settings,
-                                    &mut None,
-                                    None,
-                                    Some(Summary::Read(&capture)),
-                                    &mut EditingSection::ALL.to_vec(),
-                                    &mut crate::editor::Menus {
-                                        prevent_color_clipping: true,
-                                        exposure_auto_compensation: Default::default(),
-                                        family: None,
-                                        several_photos: false,
-                                        library: &Default::default(),
-                                        state: &mut Default::default(),
-                                    },
-                                )
-                            }));
+                            let path = std::path::Path::new(PHOTO);
+                            let mut runtime = Runtime::rendered([(
+                                path.into(),
+                                settings.clone(),
+                                settings.clone(),
+                                None,
+                            )]);
+                            runtime.unrendered(path);
+                            runtime.begin_panel(ui.ctx(), Some(path), &|_| Some(&capture));
+                            assert!(!super::processing(
+                                ui,
+                                &settings,
+                                &mut None,
+                                None,
+                                Some(Summary::Read(&capture)),
+                                &mut EditingSection::ALL.to_vec(),
+                                &mut crate::editor::Menus {
+                                    prevent_color_clipping: true,
+                                    exposure_auto_compensation: Default::default(),
+                                    family: None,
+                                    several_photos: false,
+                                    library: &Default::default(),
+                                    state: &mut Default::default(),
+                                },
+                            ));
+                            assert!(crate::multi_edit_controls::finish_panel(ui.ctx()).is_empty());
                         });
                     },
                 )
@@ -3906,7 +3561,8 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
         "Contrast",
         "Shadows",
         "Highlights",
-        "Noise and Detail",
+        "Noise",
+        "Detail",
         "Chroma noise",
         "Luma noise",
         "Smooth / Crisp",
@@ -3919,12 +3575,9 @@ fn quattro_panel_shows_white_balance_and_tone_without_unsupported_controls() {
 
     assert_eq!(text_centers(&output, "Saturation").len(), 2);
     settings.rendering = Rendering::Monochrome;
-    settings.monochrome_smooth_crisp = Some(1. / 6.);
-    settings.reconstruction = Some(foveonic::noise::Controls {
-        chroma: 4,
-        color_smooth_crisp: 1.,
-        ..Default::default()
-    });
+    settings.detail.restoration.monochrome_smooth_crisp = Some(1. / 6.);
+    settings.noise.chroma = 4;
+    settings.detail.restoration.color_smooth_crisp = 1.;
     let before = settings.clone();
     let output = ctx
         .run_ui(
@@ -4009,10 +3662,7 @@ fn quattro_saved_slider_values_are_stable_when_full_metadata_arrives() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let summary =
             foveonic::source::MetadataSummary::new(capture.clone(), Default::default()).unwrap();
-        let saved = Recipe {
-            rendering,
-            ..Recipe::new("Sunlight", "Standard")
-        };
+        let saved = foveonic::render::camera_settings(&summary, Some(rendering)).unwrap();
         let (mut settings, _) = foveonic::render::RecipeDefaults::default()
             .open(Some(&saved), &summary)
             .unwrap();
@@ -4094,15 +3744,12 @@ fn merrill_texture_controls_are_always_visible_and_keep_their_values() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(foveonic::noise::Controls {
-        texture: foveonic::noise::TextureControls {
-            fine: 0.8,
-            coarse: 0.2,
-            fine_size: 0.75,
-            coarse_size: 1.75,
-        },
-        ..Default::default()
-    });
+    settings.detail.restoration.texture = foveonic::noise::TextureControls {
+        fine: 0.8,
+        coarse: 0.2,
+        fine_size: 0.75,
+        coarse_size: 1.75,
+    };
     let before = settings.clone();
     let output = ctx
         .run_ui(
@@ -4265,18 +3912,15 @@ fn independent_noise_and_detail_toggles_preserve_all_inactive_values() {
     let ctx = egui::Context::default();
     crate::widgets::install_style(&ctx);
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(foveonic::noise::Controls {
-        chroma: 4,
-        luminance: 1,
-        banding: 3,
-        texture: foveonic::noise::TextureControls {
-            fine: 1.3,
-            coarse: 0.4,
-            fine_size: 0.8,
-            coarse_size: 1.7,
-        },
-        ..Default::default()
-    });
+    settings.noise.chroma = 4;
+    settings.noise.color_luminance = 1;
+    settings.noise.banding.color_amount = 3;
+    settings.detail.restoration.texture = foveonic::noise::TextureControls {
+        fine: 1.3,
+        coarse: 0.4,
+        fine_size: 0.8,
+        coarse_size: 1.7,
+    };
     let original = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
@@ -4315,14 +3959,12 @@ fn independent_noise_and_detail_toggles_preserve_all_inactive_values() {
             let (changed, next, current) = frame(time + 0.1, vec![pointer_button(point, false)]);
             assert!(changed);
             let mut expected = original.clone();
-            let controls = expected.reconstruction.as_mut().unwrap();
             if label == "Detail" {
-                controls.detail_enabled = enabled;
+                expected.detail.restoration.enabled = enabled;
             } else {
-                controls.noise_enabled = enabled;
+                expected.noise.enabled = enabled;
             }
             assert_eq!(current, expected);
-            assert_eq!(current.color_dq_selected(), label == "Detail" || enabled);
             output = next;
         }
     }
@@ -4336,8 +3978,7 @@ fn section_bypasses_keep_controls_visible_fixed_and_disabled_without_losing_edit
     settings.exposure = 0.7;
     settings.tone.contrast = 0.3;
     settings.saturation = 1.2;
-    settings.sharpen_amount = Some(0.4);
-    settings.reconstruction = Some(Default::default());
+    settings.detail.sharpening.camera_amount = Some(0.4);
     let original = settings.clone();
     let mut frame = |time, events| {
         let mut changed = false;
@@ -4374,7 +4015,8 @@ fn section_bypasses_keep_controls_visible_fixed_and_disabled_without_losing_edit
         "Coarse",
         "Sharpening",
         "Amount",
-        "Corrections",
+        "Dehaze",
+        "Highlight Recovery",
         "Threshold",
     ];
     let positions = |out: &egui::FullOutput| {
@@ -4410,9 +4052,9 @@ fn section_bypasses_keep_controls_visible_fixed_and_disabled_without_losing_edit
         match label {
             "Tone" => expected.tone_enabled = false,
             "Saturation" => expected.saturation_enabled = false,
-            "Sharpening" => expected.sharpening_enabled = false,
-            "Noise" => expected.reconstruction.as_mut().unwrap().noise_enabled = false,
-            "Detail" => expected.reconstruction.as_mut().unwrap().detail_enabled = false,
+            "Sharpening" => expected.detail.sharpening.enabled = false,
+            "Noise" => expected.noise.enabled = false,
+            "Detail" => expected.detail.restoration.enabled = false,
             _ => unreachable!(),
         }
         assert_eq!(current, expected);
@@ -4595,13 +4237,13 @@ fn universal_sharpening_values_fit_the_reserved_field_and_keep_panel_width_stabl
     crate::widgets::install_style(&ctx);
     ctx.memory_mut(|m| m.set_everything_is_visible(true));
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.photographic.sharpening.method = foveonic::render::PhotographicMethod::Universal;
+    settings.detail.sharpening.method = foveonic::render::PhotographicMethod::Universal;
     for (i, threshold) in [0.01, 0.123, 0.2, 0.001, 0.00123456, 1.23456e-10, 0.]
         .into_iter()
         .enumerate()
     {
-        settings.photographic.sharpening.threshold = threshold;
-        settings.photographic.sharpening.radius = 0.3123456;
+        settings.detail.sharpening.universal.threshold = threshold;
+        settings.detail.sharpening.universal.radius = 0.3123456;
         let mut width = 0.;
         let output = ctx
             .run_ui(
@@ -4643,7 +4285,7 @@ fn universal_sharpening_values_fit_the_reserved_field_and_keep_panel_width_stabl
             "radius readout should use three significant digits"
         );
         assert_eq!(
-            settings.photographic.sharpening.radius, 0.3123456,
+            settings.detail.sharpening.universal.radius, 0.3123456,
             "formatting should preserve the stored setting"
         );
     }
@@ -4708,7 +4350,7 @@ fn scrubbing_through_tiny_values_keeps_the_editor_width_stable() {
                             .show(ui, |ui| {
                                 let mut settings = Recipe::new("Sunlight", "Standard");
                                 settings.exposure = value;
-                                let photos = vec![settings.clone(), settings];
+                                let photos = vec![settings.clone(), settings.clone()];
                                 crate::multi_edit_controls::begin_with_numeric(
                                     &ctx,
                                     photos.clone(),
@@ -4717,7 +4359,9 @@ fn scrubbing_through_tiny_values_keeps_the_editor_width_stable() {
                                 crate::multi_edit_controls::field(ui, "/exposure", |ui| {
                                     adjustment(ui, "Exposure", &mut value, -1. ..=1., 0.);
                                 });
-                                crate::multi_edit_controls::finish(&ctx);
+                                let edits = crate::multi_edit_controls::finish(&ctx);
+                                crate::multi_edit_controls::apply(&mut settings, &edits);
+                                value = settings.exposure;
                             })
                             .response
                             .rect
@@ -4756,7 +4400,7 @@ fn scrubbing_through_tiny_values_keeps_the_editor_width_stable() {
             ],
         );
         let end = start - egui::vec2(track.width() * 0.0603925, 0.);
-        let (output, width, actual) = frame(1.1, vec![egui::Event::PointerMoved(end)]);
+        let (_, width, actual) = frame(1.1, vec![egui::Event::PointerMoved(end)]);
         assert!(actual.abs() < 0.005 && actual != 0., "scrub value {actual}");
         assert!(
             (width - expected).abs() < 1.,
@@ -4764,6 +4408,8 @@ fn scrubbing_through_tiny_values_keeps_the_editor_width_stable() {
         );
         let expected_text = crate::widgets::format_numeric_value(f64::from(actual), false);
         assert_eq!(expected_text, "0.00");
+        // The panel reads back the committed values on the next frame.
+        let (output, _, _) = frame(1.15, vec![]);
         assert_eq!(text_centers(&output, &expected_text).len(), 1);
         for i in 0..4 {
             let (_, width, _) = frame(1.2 + i as f64 * 0.1, vec![pointer_button(end, false)]);
@@ -4922,8 +4568,8 @@ fn color_swatch_selection_changes_visible_values_without_editing_or_rendering() 
 fn shadow_neutralization_is_in_color_noise_and_retained_in_monochrome() {
     let context = egui::Context::default();
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.neutralize_shadows.strength = 0.8;
-    let controls = settings.neutralize_shadows;
+    settings.noise.neutralize_shadows.strength = 0.8;
+    let controls = settings.noise.neutralize_shadows;
     for rendering in [Rendering::Color, Rendering::Monochrome, Rendering::Color] {
         settings.rendering = rendering;
         let output = context
@@ -4946,18 +4592,8 @@ fn shadow_neutralization_is_in_color_noise_and_retained_in_monochrome() {
             text_centers(&output, "Neutralize").len(),
             usize::from(rendering == Rendering::Color)
         );
-        assert_eq!(settings.neutralize_shadows, controls);
+        assert_eq!(settings.noise.neutralize_shadows, controls);
     }
-}
-
-// These default-order fixtures exercise the Noise and Corrections disclosures.
-// Color Range's Advanced tab is a separate control above Noise.
-fn disclosure_centers(output: &egui::FullOutput) -> Vec<egui::Pos2> {
-    let noise = text_centers(output, "Noise")[0].y;
-    text_centers(output, "Advanced")
-        .into_iter()
-        .filter(|p| p.y > noise)
-        .collect()
 }
 
 #[test]
@@ -5021,13 +4657,7 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_automatic_value() {
                         });
                         egui::CentralPanel::default().show(ui, |ui| {
                             changed =
-                                edited(ui, &mut settings, capture.as_ref(), |ui, settings| {
-                                    common::tone(
-                                        ui,
-                                        settings,
-                                        foveonic::render::family(ProcessingFamily::Merrill),
-                                    )
-                                });
+                                edited(ui, &mut settings, capture.as_ref(), |ui, _| tone::show(ui));
                         });
                     },
                 )
@@ -5186,13 +4816,7 @@ fn tone_menu_selects_auto_exposure_source_without_a_value_context_menu() {
                         |ui| {
                             egui::CentralPanel::default().show(ui, |ui| {
                                 let response = ui.scope(|ui| {
-                                    assert!(!unedited(ui, settings, None, |ui, s| {
-                                        common::tone(
-                                            ui,
-                                            s,
-                                            foveonic::render::family(ProcessingFamily::Merrill),
-                                        )
-                                    }));
+                                    assert!(!unedited(ui, settings, None, |ui, _| tone::show(ui)));
                                 });
                                 menu_position = egui::pos2(
                                     response.response.rect.right() - 38.,
@@ -5578,10 +5202,10 @@ fn resizing_only_shortens_rows_that_need_more_label_space_and_restores_them() {
 
 #[test]
 fn every_family_tone_panel_offers_adaptive_only_for_universal() {
-    for family in [
-        foveonic::source::ProcessingFamily::Classic,
-        foveonic::source::ProcessingFamily::Merrill,
-        foveonic::source::ProcessingFamily::Quattro,
+    for metadata in [
+        family_metadata("SIGMA SD14"),
+        family_metadata("SIGMA DP2 Merrill"),
+        quattro_panel_metadata(),
     ] {
         for method in [
             foveonic::render::PhotographicMethod::Reference,
@@ -5595,13 +5219,8 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
             let output = ctx
                 .run_ui(egui::RawInput::default(), |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        let range = if family == foveonic::source::ProcessingFamily::Quattro {
-                            -2. ..=2.
-                        } else {
-                            -4. ..=4.
-                        };
-                        assert!(!unedited(ui, &settings, None, |ui, settings| {
-                            common::tone_rows(ui, settings, range)
+                        assert!(!unedited(ui, &settings, Some(&metadata), |ui, _| {
+                            tone::show(ui)
                         }));
                     });
                 })
@@ -5628,9 +5247,6 @@ fn panels_and_the_engines_table_agree_for_each_family() {
     // Fields holding several controls that a panel edits together: the
     // bias tool sets warmth, tint and the picked neutral at once.
     const GROUPS: &[&str] = &["/white_balance_bias"];
-    // Roots Merrill's detail panel builds its color and monochrome pointers
-    // on. They name no edit themselves.
-    const ROOTS: &[&str] = &["/monochrome", "/reconstruction"];
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files: Vec<_> = std::fs::read_dir(source.join("controls"))
         .unwrap()
@@ -5681,7 +5297,12 @@ fn panels_and_the_engines_table_agree_for_each_family() {
                 foveonic::render::PhotographicMethod::Reference,
                 foveonic::render::PhotographicMethod::Universal,
             ] {
-                settings.photographic.sharpening.method = method;
+                settings.detail.sharpening.method = method;
+                if family == Merrill && method == foveonic::render::PhotographicMethod::Universal {
+                    settings.noise.banding.method = MerrillBandingMethod::Directional;
+                    settings.noise.speckles.method =
+                        foveonic::render::MerrillSpeckleMethod::Compact;
+                }
                 ctx.run_ui(egui::RawInput::default(), |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         assert!(!processing_expanded(ui, &mut settings, Some(&metadata)));
@@ -5691,13 +5312,12 @@ fn panels_and_the_engines_table_agree_for_each_family() {
             }
             let bindings = crate::multi_edit_controls::bindings(&ctx);
             if family == Quattro {
-                use foveonic::render::controls::{COLOR_SMOOTH_CRISP, MONOCHROME_SMOOTH_CRISP};
                 assert_eq!(
-                    bindings.contains(COLOR_SMOOTH_CRISP),
+                    bindings.contains(Restoration::COLOR_SMOOTH_CRISP.id),
                     rendering == Rendering::Color
                 );
                 assert_eq!(
-                    bindings.contains(MONOCHROME_SMOOTH_CRISP),
+                    bindings.contains(Restoration::MONOCHROME_SMOOTH_CRISP.id),
                     rendering == Rendering::Monochrome
                 );
             }
@@ -5723,7 +5343,6 @@ fn panels_and_the_engines_table_agree_for_each_family() {
             if !(literal.starts_with('/') || formatted_root)
                 || literal.len() == 1
                 || literal.contains(' ')
-                || ROOTS.contains(&literal)
             {
                 continue;
             }
@@ -5765,26 +5384,24 @@ fn panels_and_the_engines_table_agree_for_each_family() {
 #[test]
 fn sliders_span_each_familys_own_limits_within_their_widest_span() {
     use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
-    for (family, exposure, sharpening) in [
-        (Merrill, [-4., 4.], [0., 2.]),
-        (Classic, [-4., 4.], [0., 2.]),
-        (Quattro, [-4., 4.], [-2., 2.]),
-    ] {
-        assert_eq!(slider_span(family, "/exposure", EXPOSURE_SPAN), exposure);
+    for family in [Merrill, Classic, Quattro] {
+        assert_eq!(slider_span(family, "/exposure", EXPOSURE_SPAN), [-4., 4.]);
         assert_eq!(
-            slider_span(family, "/sharpen_amount", CAMERA_SHARPENING_SPAN),
-            sharpening
+            foveonic::render::controls::number_range(family, Sharpening::CAMERA_AMOUNT.id),
+            Some([0., 4.])
         );
     }
 }
 
 #[test]
 fn a_nudge_after_a_typed_amount_survives_enter() {
-    let mut row = AutomaticRow::new("Sharpen", Some(0.5), Some(1.4));
+    let mut row = AutomaticRow::new(Some(0.5), Some(1.4));
     row.click(AutomaticRow::FIELD, false);
     row.frame(vec![egui::Event::Text("1".into())]);
     row.frame(vec![arrow(egui::Key::ArrowUp, false)]);
     let nudged = row.manual;
+    let (_, output) = row.frame(vec![]);
+    assert!(!text_centers(&output, "1.10").is_empty());
     row.frame(vec![arrow(egui::Key::Enter, false)]);
     row.frame(vec![]);
     assert_eq!(row.manual, nudged);

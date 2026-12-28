@@ -41,19 +41,15 @@ impl Key {
         self.source == other.source && self.recipe == other.recipe
     }
     fn read(path: &Path) -> Result<Self> {
-        Self::for_source(Identity::read(path)?, path)
+        Self::for_source(Identity::read(path)?, sidecar::load(path)?)
     }
     /// The key of the original with this identity and its sidecar's recipe now.
-    fn for_source(source: Identity, path: &Path) -> Result<Self> {
+    fn for_source(source: Identity, saved: sidecar::Saved) -> Result<Self> {
         Ok(Self {
             calibration: None,
             source,
             default_recipe: None,
-            recipe: sidecar::load(path)?
-                .recipe()
-                .as_ref()
-                .map(sidecar::encode)
-                .transpose()?,
+            recipe: saved.recipe().as_ref().map(sidecar::encode).transpose()?,
         })
     }
     fn location(&self, root: &Path) -> PathBuf {
@@ -108,7 +104,8 @@ impl Cache {
             )
         };
         let source = self.check(path).ok_or("original unavailable")?;
-        let mut key = Key::for_source(source.clone(), path)?;
+        let saved = sidecar::load_with_summary(path, || self.summary_for(path, &source))?;
+        let mut key = Key::for_source(source.clone(), saved)?;
         if calibrated {
             key.calibration = self.calibration_for(self.summary_for(path, &source)?.family);
         }

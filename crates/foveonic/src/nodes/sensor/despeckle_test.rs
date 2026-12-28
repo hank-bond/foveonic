@@ -227,22 +227,14 @@ fn original_presets_share_calibration_factors_with_despeckle_thresholds() {
 }
 
 #[test]
-fn corrections_are_independent_and_enabled_by_default() {
+fn speckles_are_enabled_by_default() {
     let mut s = crate::render::RenderRequest::new("Sunlight", "Standard");
-    assert!(
-        s.recipe.despeckle
-            && matches!(
-                s.recipe.repair,
-                Some(crate::render::RepairThreshold::Camera)
-            )
-    );
-    s.recipe.repair = None;
-    assert!(s.recipe.despeckle);
+    assert!(s.recipe.noise.speckles.enabled);
     assert!(
         crate::inspection::output_names(&s, crate::source::ProcessingFamily::Merrill, None)
             .contains(&"despeckle.layers")
     );
-    s.recipe.despeckle = false;
+    s.recipe.noise.speckles.enabled = false;
     assert!(
         !crate::inspection::output_names(&s, crate::source::ProcessingFamily::Merrill, None)
             .contains(&"despeckle.layers")
@@ -437,8 +429,8 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
         );
         assert_eq!(&before[i + 1..i + 3], &after[i + 1..i + 3]);
     }
-    settings.recipe.despeckle = false;
-    assert!(artifacts[1].settings.recipe.despeckle);
+    settings.recipe.noise.speckles.enabled = false;
+    assert!(artifacts[1].settings.recipe.noise.speckles.enabled);
     let again = engine
         .render_artifacts(
             &source,
@@ -485,6 +477,7 @@ fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
             method: MerrillSpeckleMethod::Compact,
             threshold: 1.,
             size,
+            ..Default::default()
         })
         .unwrap()
         .on_grid(None);
@@ -531,6 +524,7 @@ fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
                 method: MerrillSpeckleMethod::Compact,
                 threshold: 1.,
                 size,
+                ..Default::default()
             })
             .unwrap()
             .on_grid(None);
@@ -600,6 +594,7 @@ fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
                 method: MerrillSpeckleMethod::Compact,
                 threshold: 1.,
                 size: 7,
+                ..Default::default()
             })
             .unwrap()
             .on_grid(None);
@@ -645,6 +640,7 @@ fn compact_uses_smallest_detected_radius_for_every_layer() {
             method: MerrillSpeckleMethod::Compact,
             threshold: 1.,
             size,
+            ..Default::default()
         })
         .unwrap()
         .on_grid(None);
@@ -686,6 +682,7 @@ fn compact_uses_original_highlight_codes_after_calibration() {
             method: MerrillSpeckleMethod::Compact,
             threshold: 1.,
             size,
+            ..Default::default()
         })
         .unwrap()
         .on_grid(None);
@@ -759,6 +756,7 @@ fn compact_repairs_isolated_clipped_layers_but_preserves_supported_highlights() 
             method: MerrillSpeckleMethod::Compact,
             threshold: 0.8,
             size,
+            ..Default::default()
         })
         .unwrap()
         .on_grid(None);
@@ -1038,7 +1036,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
             settings.recipe.white_balance = family.default_white_balance(&source.metadata).unwrap();
             settings.recipe.color_mode = family.default_color_mode(&source.metadata);
             settings.parameters.working_scale = Scale::new(divisor).unwrap();
-            settings.recipe.merrill_speckles.method = method;
+            settings.recipe.noise.speckles.method = method;
             let artifacts = engine
                 .render_artifacts(
                     &source,
@@ -1158,9 +1156,9 @@ fn reduced_flower_repair_preserves_yellow_detail() {
         MerrillSpeckleMethod::Compact,
     ] {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         settings.parameters.working_scale = Scale::new(8).unwrap();
-        settings.recipe.merrill_speckles.method = method;
+        settings.recipe.noise.speckles.method = method;
         let artifact = engine
             .render_artifacts(&source, &settings, &["final"], &mut Profile::default())
             .unwrap()

@@ -86,27 +86,19 @@ class ExampleTests(unittest.TestCase):
             for variant in data['variants']:
                 self.assertTrue((path.parent / variant['image']).is_file())
 
-    def test_complementary_defect_examples_keep_the_companion_correction_on(self):
-        for identifier, companion, flags in [
-            ('bad-pixels', '--despeckle', ['--no-repair', '--repair']),
-            ('speckles', '--repair', ['--no-despeckle', '--despeckle']),
-        ]:
-            with self.subTest(example=identifier):
-                data = examples.load_manifest(examples.CATALOG / identifier / 'comparison.json')
-                self.assertIn(companion, data['base_args'])
-                self.assertNotIn('--reconstruction', data['base_args'])
-                self.assertEqual(data['base_args'][data['base_args'].index('--sharpen') + 1], '0')
-                self.assertEqual([v['args'] for v in data['variants']], [[flag] for flag in flags])
-                left, top, right, bottom = data['crop']
-                self.assertEqual([right - left, bottom - top], [64, 64])
-                self.assertEqual(data['image_size'], [400, 400])
+    def test_speckles_changes_only_despeckle_with_automatic_camera_repair(self):
+        data = examples.load_manifest(examples.CATALOG / 'speckles' / 'comparison.json')
+        self.assertEqual(data['base_args'][data['base_args'].index('--sharpen') + 1], '0')
+        self.assertEqual([v['args'] for v in data['variants']], [['--no-despeckle'], ['--despeckle']])
+        left, top, right, bottom = data['crop']
+        self.assertEqual([right - left, bottom - top], [64, 64])
+        self.assertEqual(data['image_size'], [400, 400])
 
     def test_row_banding_brightens_both_sides_without_smoothing_or_resizing(self):
         data = examples.load_manifest(examples.CATALOG / 'row-banding' / 'comparison.json')
         args = data['base_args']
         self.assertEqual(args[args.index('--exposure') + 1], '3')
-        self.assertNotIn('--reconstruction', args)
-        for companion in ['--repair', '--despeckle', '--highlight-restoration']:
+        for companion in ['--despeckle', '--highlight-restoration']:
             self.assertIn(companion, args)
         self.assertEqual([v['args'] for v in data['variants']],
                          [['--no-row-correction'], ['--row-correction']])

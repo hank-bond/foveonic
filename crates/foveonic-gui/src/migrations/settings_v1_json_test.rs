@@ -1,4 +1,4 @@
-//! Checks that presets and family defaults saved as whole recipes become the control entries today's editor would save.
+//! Checks that presets and family defaults saved as whole recipes become the control entries saved by version 2.
 
 use super::*;
 use crate::editor::{Scope, Section};
@@ -25,13 +25,15 @@ fn today(recipe: &Value, family_name: &str, scope: Scope) -> Value {
     serde_json::to_value(scope.entries(&settings, family(family_name))).unwrap()
 }
 
-/// The fixture's presets and defaults arrive as the entries today's editor
+/// The fixture's presets and defaults arrive as the entries version 2
 /// saves for the same recipe, family and scope. Its Tone presets of one
 /// name from three families agree, so they arrive as one.
 #[test]
-fn whole_recipes_become_the_entries_todays_editor_saves() {
+fn whole_recipes_become_the_entries_version_two_saved() {
     let library = earlier_library();
     let converted = super::library(library.clone());
+    let v2: Value =
+        serde_json::from_str(crate::migrations::settings_v2_json::STEP.fixture).unwrap();
     let presets = converted["presets"].as_array().unwrap();
     for preset in library["presets"].as_array().unwrap() {
         let name = preset["name"].as_str().unwrap();
@@ -42,14 +44,34 @@ fn whole_recipes_become_the_entries_todays_editor_saves() {
             }
             None => Scope::All,
         };
-        let expected = today(&preset["settings"], family, scope);
+        let settings = &preset["settings"];
+        let expected = match scope {
+            // The version 2 writer saved all offered controls in this fixture's defaults.
+            // Whole-editor presets excluded framing and absent optional controls.
+            Scope::All => Value::Object(
+                v2["editor"]["defaults"][family]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .filter(|id| !matches!(id.as_str(), "/crop" | "/rotation"))
+                    .filter_map(|id| {
+                        let value = settings.pointer(id)?;
+                        let value = if id == "/reconstruction" {
+                            Value::Bool(!value.is_null())
+                        } else {
+                            value.clone()
+                        };
+                        Some((id.clone(), value))
+                    })
+                    .collect(),
+            ),
+            Scope::Tool(_) => today(settings, family, scope),
+        };
         let arrived = presets
             .iter()
             .find(|arrived| arrived["name"] == name)
             .unwrap_or_else(|| panic!("{name} arrived"));
-        for (id, value) in expected.as_object().unwrap() {
-            assert_eq!(&arrived["entries"][id], value, "{name} {family} {id}");
-        }
+        assert_eq!(arrived["entries"], expected, "{name} {family}");
     }
     let names: Vec<_> = presets
         .iter()

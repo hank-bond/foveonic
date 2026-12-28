@@ -509,6 +509,7 @@ fn row_and_column_estimators_transpose_without_blending_a_real_edge() {
         method: columns.method,
         rows: columns.columns,
         columns: columns.rows,
+        ..columns
     };
     let expected = read(
         &gpu,

@@ -4,26 +4,28 @@ use super::*;
 use crate::preferences::EditingSection;
 use crate::DiscardTextures as _;
 use eframe::egui;
-use foveonic::render::RepairThreshold;
 
 const PANEL_SIZE: egui::Vec2 = egui::vec2(600., 4000.);
 
-/// The two editing photos, drawn and edited the way the app does each frame.
+/// The editing photos, drawn and edited the way the app does each frame.
 struct Panel {
     ctx: egui::Context,
     runtime: Runtime,
     focus: usize,
+    show_tiles: bool,
     records: BTreeMap<PathBuf, Arc<Metadata>>,
     sidecars: sidecars::Session,
     range_preview: Option<usize>,
     time: f64,
     output: egui::FullOutput,
+    batches: Vec<Vec<PathBuf>>,
     kept: Vec<Kept>,
     editor: crate::editor::State,
+    library: foveonic::shared_settings::Library,
 }
 
 fn path(index: usize) -> PathBuf {
-    PathBuf::from(["a.x3f", "b.x3f"][index])
+    PathBuf::from(["a.x3f", "b.x3f", "c.x3f"][index])
 }
 
 fn metadata(model: &str, compensation: &str) -> Metadata {
@@ -58,17 +60,14 @@ fn metadata(model: &str, compensation: &str) -> Metadata {
 /// Merrill photos with every switch and checkbox on, differing in unrelated values.
 fn photos() -> [Recipe; 2] {
     let mut a = Recipe::new("Sunlight", "Standard");
-    a.reconstruction = Some(foveonic::noise::Controls {
-        noise_enabled: true,
-        detail_enabled: true,
-        ..Default::default()
-    });
-    a.despeckle = true;
+    a.noise.enabled = true;
+    a.detail.restoration.enabled = true;
+    a.noise.speckles.enabled = true;
     a.highlight_restoration = true;
-    a.repair = Some(RepairThreshold::Camera);
-    a.row_correction = true;
-    a.merrill_banding.enabled = true;
-    a.merrill_banding.method = foveonic::render::MerrillBandingMethod::Reference;
+
+    a.noise.banding.row_correction = true;
+    a.noise.banding.enabled = true;
+    a.noise.banding.method = foveonic::render::MerrillBandingMethod::Reference;
     let mut b = a.clone();
     a.exposure = 0.5;
     b.exposure = -0.3;
@@ -80,7 +79,7 @@ impl Panel {
     fn new(settings: [Recipe; 2]) -> Self {
         Self::with_models(settings, ["SIGMA DP2 Merrill"; 2])
     }
-    fn with_models(settings: [Recipe; 2], models: [&str; 2]) -> Self {
+    fn with_models<const N: usize>(settings: [Recipe; N], models: [&str; N]) -> Self {
         let ctx = egui::Context::default();
         crate::widgets::install_style(&ctx);
         let mut sidecars = sidecars::Session::new(
@@ -89,18 +88,20 @@ impl Panel {
             Arc::new(foveonic::disk_cache::Cache::new()),
         );
         sidecars.set_memory_only(true);
-        let runtime = Runtime::rendered(settings.into_iter().zip(["-1", "-2"]).enumerate().map(
-            |(index, (settings, compensation))| {
+        let runtime = Runtime::rendered(settings.into_iter().zip(models).enumerate().map(
+            |(index, (settings, model))| {
                 let mut numeric = settings.clone();
-                numeric.sharpen_amount = numeric.sharpen_amount.or(Some(0.3));
-                numeric.color_dq_gain = numeric.color_dq_gain.or(Some(1.));
+                numeric.detail.sharpening.camera_amount =
+                    numeric.detail.sharpening.camera_amount.or(Some(0.3));
+
                 numeric.highlight_threshold_ev = numeric.highlight_threshold_ev.or(Some(0.));
-                let metadata = Some(Arc::new(metadata(models[index], compensation)));
+                let metadata = Some(Arc::new(metadata(model, &format!("-{}", index + 1))));
                 (path(index), settings, numeric, metadata)
             },
         ));
         let mut panel = Self {
             focus: 0,
+            show_tiles: false,
             records: runtime
                 .editing_paths
                 .iter()
@@ -112,8 +113,10 @@ impl Panel {
             range_preview: None,
             time: 0.,
             output: Default::default(),
+            batches: Vec::new(),
             kept: Vec::new(),
             editor: Default::default(),
+            library: Default::default(),
         };
         panel.frame(vec![]);
         panel
@@ -129,9 +132,14 @@ impl Panel {
 
     /// Draw one frame of the panel and apply its edits to the editing photos.
     fn frame(&mut self, events: Vec<egui::Event>) {
+        self.window_frame(events, true);
+    }
+
+    fn window_frame(&mut self, events: Vec<egui::Event>, focused: bool) {
         self.time += 0.1;
         let Self {
             focus,
+            show_tiles,
             records,
             ctx,
             runtime,
@@ -139,18 +147,22 @@ impl Panel {
             range_preview,
             time,
             kept,
+            batches,
             editor,
+            library,
             ..
         } = self;
         self.output = ctx
             .run_ui(
                 egui::RawInput {
+                    focused,
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, PANEL_SIZE)),
                     time: Some(*time),
                     events,
                     ..Default::default()
                 },
                 |ui| {
+                    crate::automation::begin_frame(ctx);
                     let focused = path(*focus);
                     let settings = runtime.settings(&focused).unwrap().clone();
                     let metadata = runtime.metadata(&focused);
@@ -170,12 +182,14 @@ impl Panel {
                                 exposure_auto_compensation: Default::default(),
                                 family: summary.map(|s| s.family),
                                 several_photos: runtime.multiple(),
-                                library: &Default::default(),
+                                library,
                                 state: editor,
                             },
                         );
                     });
+                    batches.clear();
                     for batch in multi_edit_controls::finish_panel(ctx) {
+                        batches.push(batch.paths.clone());
                         kept.extend(
                             runtime
                                 .edit(
@@ -187,7 +201,7 @@ impl Panel {
                                 .kept,
                         );
                     }
-                    if ctx.read_response(crate::mixer::id()).is_some() {
+                    if *show_tiles || ctx.read_response(crate::mixer::id()).is_some() {
                         adjustment_reset::paint_tiles(ui, runtime);
                     }
                 },
@@ -210,10 +224,7 @@ impl Panel {
 
     fn sharpening_tracks(&self) -> Vec<egui::Pos2> {
         let header = self.texts("Sharpening")[0];
-        let next = self
-            .texts("Corrections")
-            .first()
-            .map_or(PANEL_SIZE.y, |p| p.y);
+        let next = self.texts("Dehaze").first().map_or(PANEL_SIZE.y, |p| p.y);
         self.texts("Amount")
             .into_iter()
             .filter(|p| p.y > header.y && p.y < next)
@@ -260,7 +271,7 @@ impl Panel {
             .filter(|shape| {
                 matches!(&shape.shape, egui::Shape::LineSegment { points, stroke }
                     if points[0].x == points[1].x
-                        && stroke.width == crate::multi_edit_controls::AUTOMATIC_MARK_WIDTH
+                        && stroke.width == foveonic_widgets::AUTOMATIC_MARK_WIDTH
                         && (points[0].lerp(points[1], 0.5).y - y).abs() < 3.)
             })
             .count()
@@ -279,32 +290,29 @@ fn switches_and_checkboxes_reach_every_editing_photo() {
             s.color_editor_enabled = !s.color_editor_enabled
         }),
         ("Sharpening", false, |s| {
-            s.sharpening_enabled = !s.sharpening_enabled
+            s.detail.sharpening.enabled = !s.detail.sharpening.enabled
         }),
-        ("Corrections", false, |s| {
-            s.corrections_enabled = !s.corrections_enabled
+        ("Noise", false, |s| s.noise.enabled = !s.noise.enabled),
+        ("Detail", false, |s| {
+            s.detail.restoration.enabled = !s.detail.restoration.enabled
         }),
-        ("Speckles", false, |s| s.despeckle = !s.despeckle),
+        ("Speckles", false, |s| {
+            s.noise.speckles.enabled = !s.noise.speckles.enabled
+        }),
         // The Tone section's Highlights row comes first.
         ("Highlights", true, |s| {
             s.highlight_restoration = !s.highlight_restoration
         }),
-        ("Bad pixels", false, |s| s.repair = None),
         ("Correct row offsets", false, |s| {
-            s.row_correction = !s.row_correction
+            s.noise.banding.row_correction = !s.noise.banding.row_correction
         }),
         ("Banding", false, |s| {
-            s.merrill_banding.enabled = !s.merrill_banding.enabled
+            s.noise.banding.enabled = !s.noise.banding.enabled
         }),
     ];
     for (label, last, toggle) in cases {
         let original = photos();
         let mut panel = Panel::new(original.clone());
-        if label == "Bad pixels" {
-            // Corrections' Advanced disclosure comes last.
-            panel.click(*panel.texts("Advanced").last().unwrap());
-            panel.frame(vec![]);
-        }
         let texts = panel.texts(label);
         let point = if last { texts.last() } else { texts.first() };
         panel.click(*point.unwrap_or_else(|| panic!("{label} is drawn")));
@@ -645,15 +653,36 @@ fn a_pending_typed_amount_does_not_follow_the_selection() {
 }
 
 #[test]
+fn one_fine_slider_edits_both_merrill_renderings() {
+    for mono in 0..2 {
+        let mut original = photos();
+        original[mono].rendering = foveonic::render::Rendering::Monochrome;
+        original[mono].detail.restoration.texture.coarse = 1.5;
+        let mut panel = Panel::new(original.clone());
+        let labels = panel.texts("Fine");
+        assert_eq!(labels.len(), 1);
+        panel.click(egui::pos2(PANEL_SIZE.x - 150., labels[0].y));
+        for (index, mut expected) in original.into_iter().enumerate() {
+            let edited = panel.settings(index);
+            let fine = edited.detail.restoration.texture.fine;
+            assert_ne!(fine, expected.detail.restoration.texture.fine);
+            expected.detail.restoration.texture.fine = fine;
+            assert_eq!(edited, expected);
+            assert_eq!(panel.saved(index), Some(&expected));
+        }
+    }
+}
+
+#[test]
 fn mixed_sharpening_edits_only_the_visible_method_in_either_order() {
     for camera in [0, 1] {
         let universal = 1 - camera;
         let mut original = photos();
-        original[camera].sharpen_amount = Some(0.5);
-        original[universal].sharpen_amount = Some(0.75);
-        original[universal].photographic.sharpening.method =
+        original[camera].detail.sharpening.camera_amount = Some(0.5);
+        original[universal].detail.sharpening.camera_amount = Some(0.75);
+        original[universal].detail.sharpening.method =
             foveonic::render::PhotographicMethod::Universal;
-        original[universal].photographic.sharpening.amount = 1.25;
+        original[universal].detail.sharpening.universal.amount = 1.25;
         for (row, target) in [camera, universal].into_iter().enumerate() {
             let mut panel = Panel::new(original.clone());
             panel.focus = 1;
@@ -673,28 +702,36 @@ fn mixed_sharpening_edits_only_the_visible_method_in_either_order() {
 fn bypassed_sharpening_keeps_its_settings_and_mixed_click_enables_everyone() {
     for off in [0, 1] {
         let mut original = photos();
-        original[off].sharpening_enabled = false;
-        original[off].sharpen_amount = Some(3.);
-        original[1 - off].sharpen_amount = Some(0.5);
+        original[off].detail.sharpening.enabled = false;
+        original[off].detail.sharpening.camera_amount = Some(3.);
+        original[1 - off].detail.sharpening.camera_amount = Some(0.5);
         let mut panel = Panel::new(original.clone());
         panel.click(panel.sharpening_tracks()[0]);
         assert_eq!(panel.settings(off), original[off]);
         assert!(panel.saved(off).is_none());
-        let amount = panel.settings(1 - off).sharpen_amount.unwrap();
-        assert!(amount > 0.5 && amount < 2., "{amount}");
+        let amount = panel
+            .settings(1 - off)
+            .detail
+            .sharpening
+            .camera_amount
+            .unwrap();
+        assert!(amount > 0.5 && amount < 4., "{amount}");
         panel.click(panel.texts("Sharpening")[0]);
-        original[off].sharpening_enabled = true;
+        original[off].detail.sharpening.enabled = true;
         assert_eq!(panel.settings(off), original[off]);
-        assert!(panel.settings(1 - off).sharpening_enabled);
-        assert_eq!(panel.settings(1 - off).sharpen_amount, Some(amount));
+        assert!(panel.settings(1 - off).detail.sharpening.enabled);
+        assert_eq!(
+            panel.settings(1 - off).detail.sharpening.camera_amount,
+            Some(amount)
+        );
     }
 }
 
 #[test]
 fn pending_camera_auto_waits_without_blocking_universal_then_joins() {
     let mut original = photos();
-    original[0].sharpen_amount = None;
-    original[1].photographic.sharpening.method = foveonic::render::PhotographicMethod::Universal;
+    original[0].detail.sharpening.camera_amount = None;
+    original[1].detail.sharpening.method = foveonic::render::PhotographicMethod::Universal;
     let mut panel = Panel::with_models(original.clone(), ["SIGMA sd Quattro"; 2]);
     let camera = panel.runtime.photos.get_mut(&path(0)).unwrap();
     camera.metadata = None;
@@ -706,8 +743,8 @@ fn pending_camera_auto_waits_without_blocking_universal_then_joins() {
     assert_eq!(panel.settings(0), original[0]);
     panel.click(tracks[1]);
     assert_ne!(
-        panel.settings(1).photographic.sharpening.amount,
-        original[1].photographic.sharpening.amount
+        panel.settings(1).detail.sharpening.universal.amount,
+        original[1].detail.sharpening.universal.amount
     );
     assert!(panel.saved(0).is_none());
     panel.runtime.set_metadata(
@@ -717,14 +754,14 @@ fn pending_camera_auto_waits_without_blocking_universal_then_joins() {
     );
     panel.frame(vec![]);
     panel.click(panel.sharpening_tracks()[0]);
-    assert!(panel.settings(0).sharpen_amount.is_some());
+    assert!(panel.settings(0).detail.sharpening.camera_amount.is_some());
 }
 
 #[test]
 fn only_edited_previews_are_invalidated_when_one_amount_is_already_set() {
     let mut original = photos();
-    original[0].sharpen_amount = Some(1.);
-    original[1].sharpen_amount = Some(0.5);
+    original[0].detail.sharpening.camera_amount = Some(1.);
+    original[1].detail.sharpening.camera_amount = Some(0.5);
     let mut panel = Panel::new(original);
     let result = panel.runtime.edit(
         &[path(0), path(1)],
@@ -744,8 +781,8 @@ fn only_edited_previews_are_invalidated_when_one_amount_is_already_set() {
 #[test]
 fn a_camera_drag_keeps_the_press_scale_after_clipping_across_families() {
     let mut original = photos();
-    original[0].sharpen_amount = Some(3.);
-    original[1].sharpen_amount = Some(-2.);
+    original[0].detail.sharpening.camera_amount = Some(3.);
+    original[1].detail.sharpening.camera_amount = Some(0.);
     let mut panel = Panel::with_models(original, ["SIGMA DP2 Merrill", "SIGMA sd Quattro"]);
     let row = panel.sharpening_tracks()[0].y;
     let handles: Vec<_> = panel
@@ -768,23 +805,23 @@ fn a_camera_drag_keeps_the_press_scale_after_clipping_across_families() {
     };
     panel.frame(vec![egui::Event::PointerMoved(high), button(high, true)]);
     panel.frame(vec![egui::Event::PointerMoved(low)]);
-    assert_eq!(panel.settings(0).sharpen_amount, Some(0.));
-    assert_eq!(panel.settings(1).sharpen_amount, Some(-2.));
+    assert_eq!(panel.settings(0).detail.sharpening.camera_amount, Some(0.));
+    assert_eq!(panel.settings(1).detail.sharpening.camera_amount, Some(0.));
     panel.frame(vec![egui::Event::PointerMoved(low.lerp(high, 0.9))]);
-    assert_eq!(panel.settings(0).sharpen_amount, Some(2.5));
-    assert_eq!(panel.settings(1).sharpen_amount, Some(-2.));
+    assert_eq!(panel.settings(0).detail.sharpening.camera_amount, Some(2.7));
+    assert_eq!(panel.settings(1).detail.sharpening.camera_amount, Some(0.));
     panel.frame(vec![egui::Event::PointerMoved(high)]);
     panel.frame(vec![button(high, false)]);
-    assert_eq!(panel.settings(0).sharpen_amount, Some(3.));
+    assert_eq!(panel.settings(0).detail.sharpening.camera_amount, Some(3.));
 }
 
 #[test]
 fn mixed_sharpening_has_one_selector_and_preserves_inactive_values_on_switch() {
     use foveonic::render::PhotographicMethod;
     let mut original = photos();
-    original[0].sharpen_amount = Some(0.7);
-    original[1].sharpen_amount = Some(0.3);
-    original[1].photographic.sharpening.method = PhotographicMethod::Universal;
+    original[0].detail.sharpening.camera_amount = Some(0.7);
+    original[1].detail.sharpening.camera_amount = Some(0.3);
+    original[1].detail.sharpening.method = PhotographicMethod::Universal;
     let mut panel = Panel::new(original.clone());
     assert_eq!(panel.texts("Camera · 1/2").len(), 1);
     assert_eq!(panel.texts("Universal · 1/2").len(), 1);
@@ -811,7 +848,7 @@ fn mixed_sharpening_has_one_selector_and_preserves_inactive_values_on_switch() {
     panel.frame(vec![]);
     assert_eq!(panel.sharpening_tracks().len(), 1);
     assert!(panel.texts("Camera · 1/2").is_empty());
-    original[1].photographic.sharpening.method = PhotographicMethod::Reference;
+    original[1].detail.sharpening.method = PhotographicMethod::Reference;
     assert_eq!(panel.settings(0), original[0]);
     assert!(panel.saved(0).is_none());
     assert_eq!(panel.settings(1), original[1]);
@@ -838,8 +875,8 @@ fn unavailable_cameras_do_not_block_or_receive_sharpening_on_either_focus() {
     for unreadable in [true, false] {
         for focus in [0, 1] {
             let mut original = photos();
-            original[0].sharpen_amount = Some(0.5);
-            original[1].sharpen_amount = Some(0.8);
+            original[0].detail.sharpening.camera_amount = Some(0.5);
+            original[1].detail.sharpening.camera_amount = Some(0.8);
             let mut panel =
                 Panel::with_models(original.clone(), ["SIGMA DP2 Merrill", "SIGMA dp2 Quattro"]);
             if unreadable {
@@ -851,7 +888,10 @@ fn unavailable_cameras_do_not_block_or_receive_sharpening_on_either_focus() {
             panel.focus = focus;
             panel.frame(vec![]);
             panel.click(panel.sharpening_tracks()[0]);
-            assert_ne!(panel.settings(0).sharpen_amount, original[0].sharpen_amount);
+            assert_ne!(
+                panel.settings(0).detail.sharpening.camera_amount,
+                original[0].detail.sharpening.camera_amount
+            );
             assert!(panel.saved(1).is_none());
             assert_eq!(panel.settings(1), original[1]);
         }
@@ -1065,3 +1105,6 @@ fn pending_shadow_is_blank_until_leaving_auto_uses_the_manual_default() {
 
 #[path = "adjustment_reset_test.rs"]
 mod adjustment_reset;
+
+#[path = "participation_test.rs"]
+mod participation;

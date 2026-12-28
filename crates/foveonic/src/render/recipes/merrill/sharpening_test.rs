@@ -20,7 +20,7 @@ fn metadata(resolution: Option<&str>) -> Metadata {
 #[test]
 fn reduced_raw_resolutions_and_working_sizes_sharpen_less() {
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.sharpen_amount = Some(1.);
+    settings.recipe.detail.sharpening.camera_amount = Some(1.);
     let applied = |settings: &RenderRequest, resolution| {
         applied_sharpen_amount(settings, &metadata(resolution)).unwrap()
     };

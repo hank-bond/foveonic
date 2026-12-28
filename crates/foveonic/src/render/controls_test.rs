@@ -58,10 +58,7 @@ fn every_recipe_field_is_a_control() {
             .strip_prefix(outer)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
-    let mut settings = Recipe {
-        reconstruction: Some(Default::default()),
-        ..Default::default()
-    };
+    let mut settings = Recipe::default();
     settings
         .photographic
         .color_editor
@@ -124,10 +121,7 @@ fn ranges_match_what_the_engine_accepts() {
             _ => Json::from(value),
         };
         let raw = |value: f32| {
-            let mut recipe = recipe(&Recipe {
-                reconstruction: Some(Default::default()),
-                ..Default::default()
-            });
+            let mut recipe = recipe(&Recipe::default());
             *recipe.pointer_mut(control.id).unwrap() = json(value);
             read(recipe)
         };
@@ -153,7 +147,9 @@ fn family_ranges_are_what_validation_accepts() {
         let base = camera_defaults(&metadata);
         base.validate_for_camera(&metadata).unwrap();
         for control in CONTROLS {
-            let Some(Value::Number(low, high)) = control.value_for(family) else {
+            let Some(Value::Number(low, high) | Value::Automatic(low, high)) =
+                control.value_for(family)
+            else {
                 continue;
             };
             for end in [low, high].into_iter().filter(|end| end.is_finite()) {
@@ -201,14 +197,14 @@ fn controls_a_family_does_not_offer_are_skipped_and_refused() {
     let metadata = camera(Quattro);
     let base = camera_defaults(&metadata);
     let (applied, skipped) = apply(
-        &entry("/merrill_noise_method", Json::from("multiscale_rows")),
+        &entry("/noise/method", Json::from("multiscale_rows")),
         &base,
         &metadata.record,
     );
     assert_eq!(applied, base);
     assert_eq!(skipped[0].why, Why::NotOffered);
     let mut recipe = recipe(&base);
-    *recipe.pointer_mut("/merrill_noise_method").unwrap() = Json::from("multiscale_rows");
+    *recipe.pointer_mut("/noise/method").unwrap() = Json::from("multiscale_rows");
     let error = read(recipe)
         .unwrap()
         .validate_for_camera(&metadata)
@@ -250,69 +246,22 @@ fn unknown_ids_and_options_the_camera_lacks_are_skipped_with_their_reason() {
 /// recorded choices. Classic turns its noise controls on and off as a whole
 /// and takes none of their values alone.
 #[test]
-fn optional_parts_fill_with_the_familys_defaults_and_turn_off() {
-    let merrill = camera(Merrill);
-    let off = Recipe {
-        reconstruction: None,
-        ..camera_defaults(&merrill)
-    };
-    let (chroma, _) = apply(
-        &entry("/reconstruction/chroma", Json::from(1)),
-        &off,
-        &merrill.record,
-    );
-    let recorded = super::super::family(Merrill)
-        .recorded_noise_controls(&merrill.record)
-        .unwrap();
-    assert_eq!(
-        chroma.reconstruction,
-        Some(crate::noise::Controls {
-            chroma: 1,
-            ..recorded
-        })
-    );
-
-    let classic = camera(Classic);
-    let off = Recipe {
-        reconstruction: None,
-        ..camera_defaults(&classic)
-    };
-    let recorded = super::super::family(Classic)
-        .recorded_noise_controls(&classic.record)
-        .unwrap();
-    let (on, _) = apply(
-        &entry("/reconstruction", Json::Bool(true)),
-        &off,
-        &classic.record,
-    );
-    assert_eq!(on.reconstruction, Some(recorded));
-    let (_, skipped) = apply(
-        &entry("/reconstruction/chroma", Json::from(1)),
-        &off,
-        &classic.record,
-    );
-    assert_eq!(skipped[0].why, Why::NotOffered);
-    let (off, _) = apply(
-        &entry("/reconstruction", Json::Bool(false)),
-        &on,
-        &classic.record,
-    );
-    assert_eq!(off.reconstruction, None);
-    assert_eq!(entries(&off, Classic)["/reconstruction"], Json::Bool(false));
-    assert_eq!(entries(&on, Classic)["/reconstruction"], Json::Bool(true));
-}
-
-#[test]
-fn classic_checkbox_assignments_leave_other_families_noise_alone() {
-    for enabled in [false, true] {
-        let request = serde_json::json!({"reconstruction": enabled});
-        assert_eq!(
-            assignments(&request, Classic, [NOISE]),
-            entry(NOISE, enabled.into())
+fn every_family_uses_the_same_noise_switch_and_keeps_inactive_amounts() {
+    for family in ProcessingFamily::ALL {
+        let m = camera(family);
+        let mut base = camera_defaults(&m);
+        base.noise.chroma = 3;
+        let (off, skipped) = apply(
+            &entry(Noise::ENABLED.id, Json::Bool(false)),
+            &base,
+            &m.record,
         );
-        for family in [Merrill, Quattro] {
-            assert!(assignments(&request, family, [NOISE]).is_empty());
-        }
+        assert!(skipped.is_empty());
+        assert!(!off.noise.enabled);
+        assert_eq!(entries(&off, family)[Noise::ENABLED.id], Json::Bool(false));
+        let (on, skipped) = apply(&entry(Noise::ENABLED.id, Json::Bool(true)), &off, &m.record);
+        assert!(skipped.is_empty());
+        assert_eq!(on, base);
     }
 }
 
@@ -365,7 +314,7 @@ fn a_familys_entries_rebuild_its_settings() {
         let mut edited = camera_defaults(&metadata);
         edited.tone.contrast = 0.4;
         edited.exposure = 0.5;
-        edited.sharpen_amount = Some(0.5);
+        edited.detail.sharpening.camera_amount = Some(0.5);
         let base = camera_defaults(&metadata);
         let (rebuilt, skipped) = apply(&entries(&edited, family), &base, &metadata.record);
         assert!(skipped.is_empty(), "{family:?}: {skipped:?}");
@@ -388,7 +337,7 @@ fn every_choice_and_switch_flag_reaches_its_field() {
                         );
                     }
                 }
-                (Form::Value, Value::Switch) | (Form::OnOff(..), _) => {
+                (Form::Value, Value::Switch) => {
                     let on = lookup(&name).unwrap();
                     let off = lookup(&format!("--no-{}", flag.name)).unwrap();
                     assert!(!on.takes_value() && off.negated);
@@ -458,32 +407,36 @@ fn partial_edits_keep_refused_choices_intact() {
 fn sharpening_flags_bind_the_saved_fields_read_by_the_panel() {
     let mut edits = Entries::new();
     for (flag, value, id) in [
-        ("--no-sharpening-section", None, "/sharpening_enabled"),
-        ("--sharpen", Some("1.5"), "/sharpen_amount"),
+        (
+            "--no-sharpening-section",
+            None,
+            "/detail/sharpening/enabled",
+        ),
+        ("--sharpen", Some("1.5"), "/detail/sharpening/camera_amount"),
         (
             "--sharpen-method",
             Some("universal"),
-            "/photographic/sharpening/method",
+            "/detail/sharpening/method",
         ),
         (
             "--universal-sharpen",
             Some("2.5"),
-            "/photographic/sharpening/amount",
+            "/detail/sharpening/universal/amount",
         ),
         (
             "--sharpen-radius",
             Some("1.25"),
-            "/photographic/sharpening/radius",
+            "/detail/sharpening/universal/radius",
         ),
         (
             "--sharpen-threshold",
             Some("0.125"),
-            "/photographic/sharpening/threshold",
+            "/detail/sharpening/universal/threshold",
         ),
         (
             "--halo-suppression",
             Some("0.75"),
-            "/photographic/sharpening/halo_suppression",
+            "/detail/sharpening/universal/halo_suppression",
         ),
     ] {
         let given = lookup(flag).unwrap().entries(value).unwrap();
@@ -496,11 +449,14 @@ fn sharpening_flags_bind_the_saved_fields_read_by_the_panel() {
         assert!(skipped.is_empty(), "{skipped:?}");
         let saved = crate::sidecar::encode(&edited).unwrap();
         let reopened = crate::sidecar::decode(&saved).unwrap();
-        assert!(!Recipe::SHARPENING_ENABLED.read(&reopened));
-        assert_eq!(Recipe::SHARPEN_AMOUNT.read(&reopened), Some(1.5));
-        let sharp = &reopened.photographic.sharpening;
+        assert!(!Sharpening::ENABLED.read(&reopened.detail.sharpening));
         assert_eq!(
-            UniversalSharpening::METHOD.read(sharp),
+            Sharpening::CAMERA_AMOUNT.read(&reopened.detail.sharpening),
+            Some(1.5)
+        );
+        let sharp = &reopened.detail.sharpening.universal;
+        assert_eq!(
+            Sharpening::METHOD.read(&reopened.detail.sharpening),
             crate::render::PhotographicMethod::Universal
         );
         assert_eq!(UniversalSharpening::AMOUNT.read(sharp), 2.5);
@@ -519,8 +475,55 @@ fn universal_sharpening_keeps_the_saved_ranges_on_every_family() {
             ("threshold", [0., 0.2]),
             ("halo_suppression", [0., 1.]),
         ] {
-            let id = format!("/photographic/sharpening/{field}");
+            let id = format!("/detail/sharpening/universal/{field}");
             assert_eq!(number_range(family, &id), Some(expected), "{family:?} {id}");
+        }
+    }
+}
+
+#[test]
+fn control_edits_reach_render_change_reporting() {
+    for family in ProcessingFamily::ALL {
+        let metadata = camera(family);
+        let base = camera_defaults(&metadata);
+        let before = base.clone().into_request();
+        for control in CONTROLS {
+            let Some(kind) = control.value_for(family) else {
+                continue;
+            };
+            let mut samples = vec![
+                Json::Bool(true),
+                Json::Bool(false),
+                Json::from(0),
+                Json::from(1),
+                Json::from(2),
+                Json::from(0.5),
+                Json::from(-0.5),
+                Json::Null,
+            ];
+            if let Value::Choice(choices) = kind {
+                samples.extend(choices.iter().map(|(_, value)| Json::from(*value)));
+            }
+            let mut exercised = false;
+            for value in samples {
+                let (after, skipped) = apply(&entry(control.id, value), &base, &metadata.record);
+                if !skipped.is_empty() || after == base {
+                    continue;
+                }
+                assert!(
+                    !before.changed_parameters(&after.into_request()).is_empty(),
+                    "{family:?} {}",
+                    control.id
+                );
+                exercised = true;
+                break;
+            }
+            if matches!(
+                kind,
+                Value::Switch | Value::Number(..) | Value::Whole(..) | Value::Automatic(..)
+            ) {
+                assert!(exercised, "missing sample for {family:?} {}", control.id);
+            }
         }
     }
 }

@@ -155,7 +155,15 @@ impl App {
                 // Selection applies before the next frame draws.
                 ui.ctx().request_repaint();
             }
-            paint_tile_frame(ui, rect, caption.rect, path, target, &self.multi_edit);
+            paint_tile_frame(
+                ui,
+                rect,
+                caption.rect,
+                path,
+                target,
+                &self.multi_edit,
+                self.browser.record(path),
+            );
         }
         if layout.overflow > 0 {
             let rect = layout
@@ -221,6 +229,7 @@ pub(crate) fn paint_tile_frame(
     path: &std::path::Path,
     target: bool,
     photos: &crate::multi_edit_runtime::Runtime,
+    summary: Option<&foveonic::source::MetadataSummary>,
 ) {
     let selection = ui.visuals().selection;
     let stroke = if target {
@@ -231,12 +240,20 @@ pub(crate) fn paint_tile_frame(
     ui.painter()
         .rect_stroke(rect, 2., stroke, egui::StrokeKind::Inside);
     let mut font = egui::TextStyle::Body.resolve(ui.style());
-    let highlighted = target && crate::mixer::highlighted(ui.ctx(), path);
-    let text = if let Some(photo) = photos.settings(path).filter(|_| highlighted) {
+    let feedback = if target {
+        crate::multi_edit_controls::feedback(ui.ctx(), path, photos, summary).or_else(|| {
+            let photo = photos
+                .settings(path)
+                .filter(|_| crate::mixer::highlighted(ui.ctx(), path))?;
+            let [r, g, b] = photo.monochrome.mix.map(|v| v * 100.);
+            Some(format!("R{r:.0}% G{g:.0}% B{b:.0}%"))
+        })
+    } else {
+        None
+    };
+    let text = if let Some(label) = feedback {
         ui.painter()
             .rect_filled(caption.shrink(3.), 0., selection.bg_fill);
-        let [r, g, b] = photo.monochrome.mix.map(|v| v * 100.);
-        let label = format!("R{r:.0}% G{g:.0}% B{b:.0}%");
         let width = ui
             .painter()
             .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)

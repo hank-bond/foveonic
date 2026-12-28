@@ -1,9 +1,8 @@
-//! Copies originals, publishes complete outputs, and stores destination import and hidden decisions.
+//! Copies originals and stores destination import and hidden decisions.
 
-use crate::source::Result;
+use crate::{files::ConflictPolicy, source::Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
     fs::{self, File, FileTimes},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -138,70 +137,30 @@ impl History {
     }
 }
 
-/// Paths a batch has claimed. They compare without case, so two names that
-/// differ only by case never share a file on a case-insensitive volume.
-#[derive(Default)]
-pub struct Reserved(HashSet<String>);
-impl Reserved {
-    fn key(path: &Path) -> String {
-        path.to_string_lossy().to_lowercase()
-    }
-    pub fn insert(&mut self, path: &Path) {
-        self.0.insert(Self::key(path));
-    }
-    pub fn contains(&self, path: &Path) -> bool {
-        self.0.contains(&Self::key(path))
-    }
-}
-impl<P: AsRef<Path>> FromIterator<P> for Reserved {
-    fn from_iter<I: IntoIterator<Item = P>>(paths: I) -> Self {
-        let mut reserved = Self::default();
-        for path in paths {
-            reserved.insert(path.as_ref());
-        }
-        reserved
+/// A rendered import keeps the originals under the destination's x3f folder.
+pub fn originals_folder(destination: &Path, render: bool) -> PathBuf {
+    if render {
+        destination.join("x3f")
+    } else {
+        destination.to_owned()
     }
 }
 
-/// Keep each photo's outputs together, with distinct names within a submitted batch.
-pub fn available_name(
-    source: &Path,
-    originals: &Path,
-    destination: &Path,
-    extensions: &[&str],
-    conflict: ConflictPolicy,
-    reserved: &Reserved,
-) -> Result<PathBuf> {
-    let name = source.file_name().ok_or("source has no filename")?;
-    let stem = source.file_stem().ok_or("source has no stem")?;
-    let extension = source.extension().ok_or("source has no extension")?;
-    for suffix in 0..u32::MAX {
-        let name = if suffix == 0 {
-            name.to_os_string()
-        } else {
-            let mut name = stem.to_os_string();
-            name.push(format!("-{suffix}."));
-            name.push(extension);
-            name
-        };
-        let name = PathBuf::from(name);
-        let paths: Vec<_> = std::iter::once(originals.join(&name))
-            .chain(std::iter::once(crate::sidecar::path(
-                &originals.join(&name),
-            )))
-            .chain(
-                extensions
-                    .iter()
-                    .map(|extension| destination.join(&name).with_extension(extension)),
-            )
-            .collect();
-        if paths.iter().all(|path| {
-            !reserved.contains(path) && (conflict == ConflictPolicy::Overwrite || !path.exists())
-        }) {
-            return Ok(name);
-        }
+impl crate::files::CopyPaths {
+    /// Publish the frozen edits beside the completed local copy.
+    #[allow(clippy::disallowed_methods)] // Import copies are native only.
+    pub fn write_sidecar(
+        &self,
+        recipe: &crate::render::Recipe,
+        conflict: ConflictPolicy,
+    ) -> Result<()> {
+        let bytes = crate::sidecar::encode(recipe)?;
+        fs::create_dir_all(self.sidecar.parent().ok_or("sidecar has no parent")?)?;
+        crate::files::write_output(&self.sidecar, conflict, |temporary| {
+            fs::write(temporary, bytes)?;
+            Ok(())
+        })
     }
-    Err("no free import filename".into())
 }
 
 /// Copy with the selected conflict policy, publishing only a completed file.
@@ -271,53 +230,6 @@ pub fn copy_original(
                 source: Some(source.to_string_lossy().into_owned()),
                 destination: Some(destination.to_string_lossy().into_owned()),
                 settings: Some(serde_json::json!({"conflict":conflict,"expected_identity":expected,"temporary":temporary_path.as_ref().map(|path|path.to_string_lossy()),"cleanup":"temporary-file drop attempts cleanup"})),
-                ..Default::default()
-            },
-        )
-    })
-}
-
-/// Determines whether a completed file replaces an existing destination or keeps both versions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ConflictPolicy {
-    #[default]
-    Overwrite,
-    Rename,
-}
-
-/// Render beside the destination and publish only a complete, synced output.
-/// Overwrite replaces atomically and keeps the replaced file's permissions.
-/// Rename refuses a collision at publication. In a browser the output is
-/// written straight to its download, which arrives whole.
-pub fn write_output(
-    destination: &Path,
-    conflict: ConflictPolicy,
-    write: impl FnOnce(&Path) -> Result<()>,
-) -> Result<()> {
-    let mut phase = "create-temporary-directory";
-    let mut temporary_path = None;
-    let result = (|| {
-        let staged = crate::platform::files::stage(destination)?;
-        temporary_path = Some(staged.path().to_owned());
-        phase = "encode-output";
-        write(staged.path())?;
-        phase = "sync-output";
-        staged.sync()?;
-        phase = "keep-permissions";
-        staged.keep_permissions(destination)?;
-        phase = "publish-output";
-        staged.publish(destination, conflict == ConflictPolicy::Overwrite)?;
-        Ok(())
-    })();
-    result.map_err(|error| {
-        crate::support::reported_error(
-            "output.publish",
-            error,
-            crate::support::OperationContext {
-                component: Some("import".into()),
-                phase: Some(phase.into()),
-                destination: Some(destination.to_string_lossy().into_owned()),
-                settings: Some(serde_json::json!({"conflict":conflict,"temporary":temporary_path.as_ref().map(|path|path.to_string_lossy()),"cleanup":"temporary-directory drop attempts cleanup"})),
                 ..Default::default()
             },
         )

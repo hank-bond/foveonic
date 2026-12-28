@@ -1,16 +1,17 @@
-//! Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, names batch outputs and plans conversions from a recipe source.
+//! Plans one output per photo for batch and command-line exports and binds each completed render to its reserved destination.
 
 use crate::diagnostics as trace;
 use crate::support::{self, Level, OperationContext};
 use crate::{
-    importing::{ConflictPolicy, Reserved},
+    acquisition::Photos,
+    files::{ConflictPolicy, Reservations},
     inspection::{Artifact, Content},
     output::{EncodingOptions, Format},
     profile::{Mode, Profile},
     render::{
         self,
         controls::{Entries, Skipped},
-        EncodedImage, Engine, ImageCache, NativePhoto, Outcome, Outputs, PhotoKey, Purpose, Render,
+        EncodedImage, Engine, ImageCache, Outcome, Outputs, PhotoKey, Purpose, Render,
         RenderParameters, RenderRequest, Resolution, Scheduler, Start, WorkingSet,
     },
     shared_settings::{Library, RecipeSource},
@@ -24,8 +25,9 @@ use std::{
     },
 };
 
-/// One file to write.
+/// One planned file.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Output {
     pub path: PathBuf,
     pub format: Format,
@@ -40,32 +42,6 @@ pub struct OutputOptions {
     pub conflict: ConflictPolicy,
 }
 
-/// The one batch naming rule: the source's stem, then `-1`, `-2` and so on
-/// until the name is free under `conflict` and not reserved by an earlier
-/// photo of the batch. Reprocessing may replace old outputs under Overwrite,
-/// while different photos in one batch always keep distinct names.
-pub fn output_path(
-    source: &Path,
-    directory: &Path,
-    format: Format,
-    conflict: ConflictPolicy,
-    reserved: &Reserved,
-) -> Result<PathBuf> {
-    let stem = source.file_stem().ok_or("source has no filename")?;
-    for suffix in 0..u32::MAX {
-        let mut name = stem.to_os_string();
-        if suffix != 0 {
-            name.push(format!("-{suffix}"));
-        }
-        name.push(format!(".{}", format.extension()));
-        let path = directory.join(name);
-        if !reserved.contains(&path) && (conflict == ConflictPolicy::Overwrite || !path.exists()) {
-            return Ok(path);
-        }
-    }
-    Err("no free output filename".into())
-}
-
 /// Where a conversion writes each photo's file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -77,21 +53,25 @@ pub enum Destination {
     File(PathBuf),
 }
 impl Destination {
-    /// The output path for the photo at `input`, by the one batch naming
-    /// rule unless the destination is a file.
-    pub fn path(
+    fn plan<T>(
         &self,
         input: &Path,
         format: Format,
         conflict: ConflictPolicy,
-        reserved: &Reserved,
-    ) -> Result<PathBuf> {
+        reserved: &mut Reservations,
+        prepare: impl FnOnce(PathBuf) -> Result<T>,
+    ) -> Result<T> {
         let directory = match self {
-            Self::File(path) => return Ok(path.clone()),
+            Self::File(path) => {
+                reserved.exact(path)?;
+                return prepare(path.clone());
+            }
             Self::Folder(directory) => directory,
             Self::BesideOriginals => input.parent().ok_or("original has no folder")?,
         };
-        output_path(input, directory, format, conflict, reserved)
+        reserved.plan(input, directory, Some(format), None, conflict, |files| {
+            prepare(files.output.expect("one requested format").0)
+        })
     }
 }
 
@@ -110,31 +90,13 @@ pub struct Conversion {
 }
 
 impl Conversion {
-    /// Start with the photo's recipe so a refused override leaves the
-    /// original choice available. Rendering determines the camera defaults.
     fn recipe_for(
         &self,
         library: &Library,
         record: &MetadataSummary,
         saved: Option<&render::Recipe>,
     ) -> Result<(render::Recipe, Vec<Skipped>)> {
-        let mut entries = library.entries(&self.recipe, record.family, saved)?;
-        if entries.is_empty() {
-            return render::camera_settings_with(&self.entries, record);
-        }
-        if let Some(rendering) = self.entries.get("/rendering") {
-            entries
-                .to_mut()
-                .insert("/rendering".into(), rendering.clone());
-        }
-        let (base, mut skipped) = render::camera_settings_with(&entries, record)?;
-        if self.entries.is_empty() {
-            return Ok((base, skipped));
-        }
-        skipped.retain(|skip| !self.entries.contains_key(&skip.id));
-        let (settings, refused) = render::controls::apply(&self.entries, &base, record);
-        skipped.extend(refused);
-        Ok((settings, skipped))
+        library.recipe_for(&self.recipe, record, saved, &self.entries)
     }
 }
 
@@ -159,45 +121,142 @@ pub fn plan_conversion(
     if matches!(conversion.destination, Destination::File(_)) && inputs.len() != 1 {
         return Err("an output file names one photo's output".into());
     }
-    let mut reserved = Reserved::default();
+    let mut reserved = Reservations::new(inputs)?;
     Ok(inputs
         .iter()
         .map(|input| {
-            let planned = plan_photo(input, conversion, library, &reserved);
-            if let Ok((export, _)) = &planned {
-                // A photo that failed planning writes nothing, so its name stays free.
-                reserved.insert(&export.output().path);
-            }
-            planned
+            conversion.destination.plan(
+                input,
+                conversion.format,
+                conversion.options.conflict,
+                &mut reserved,
+                |path| {
+                    prepare(
+                        input,
+                        input,
+                        Edits::Selected(conversion, library),
+                        &conversion.parameters,
+                        Output {
+                            path,
+                            format: conversion.format,
+                            options: conversion.options,
+                        },
+                    )
+                },
+            )
         })
         .collect())
 }
 
-fn plan_photo(
-    input: &Path,
-    conversion: &Conversion,
-    library: &Library,
-    reserved: &Reserved,
-) -> Result<Planned> {
-    let Conversion {
-        format, options, ..
-    } = *conversion;
-    let path = conversion
-        .destination
-        .path(input, format, options.conflict, reserved)?;
-    let metadata = render::read_metadata(input)?;
-    let saved = match conversion.recipe {
-        RecipeSource::Sidecar => saved_recipe(input)?,
-        _ => None,
+/// One format for the whole batch. Only a copy-only import omits it.
+pub struct BatchOutput {
+    pub format: Option<Format>,
+    pub parameters: RenderParameters,
+    pub options: OutputOptions,
+}
+
+/// The files to make for one frozen photo, in copy then render order.
+pub struct PhotoPlan {
+    pub copy: Option<crate::files::CopyPaths>,
+    pub render: Option<Planned>,
+}
+
+/// Reserve all sources before the first plan. An import protects the
+/// entire card, including unpicked photos. Iterate one photo at a time so
+/// the caller can stop between metadata reads.
+pub fn plan_frozen<'a>(
+    photos: impl Iterator<Item = (&'a Path, &'a render::Recipe)> + Clone + 'a,
+    directory: &'a Path,
+    import_sources: Option<&[PathBuf]>,
+    output: &'a BatchOutput,
+) -> Result<impl Iterator<Item = Result<PhotoPlan>> + 'a> {
+    let selected = photos.clone().map(|(path, _)| path);
+    let (mut reserved, originals) = match import_sources {
+        Some(sources) => {
+            // The browser includes the picks in its card inventory. Check each path once.
+            let paths = selected
+                .chain(sources.iter().map(PathBuf::as_path))
+                .collect::<std::collections::HashSet<_>>();
+            (
+                Reservations::new(paths)?,
+                Some(crate::importing::originals_folder(
+                    directory,
+                    output.format.is_some(),
+                )),
+            )
+        }
+        None if output.format.is_some() => (Reservations::new(selected)?, None),
+        None => return Err("export needs an output format".into()),
     };
-    let (recipe, skipped) = conversion.recipe_for(library, &metadata.record, saved.as_ref())?;
-    let output = Output {
-        path,
-        format,
-        options,
+    Ok(photos.map(move |(input, recipe)| {
+        reserved.plan(
+            input,
+            directory,
+            output.format,
+            originals.as_deref(),
+            output.options.conflict,
+            |files| {
+                let photo = files
+                    .copy
+                    .as_ref()
+                    .map_or(input, |copy| copy.original.as_path());
+                let render = files
+                    .output
+                    .map(|(path, format)| {
+                        prepare(
+                            input,
+                            photo,
+                            Edits::Frozen(recipe),
+                            &output.parameters,
+                            Output {
+                                path,
+                                format,
+                                options: output.options,
+                            },
+                        )
+                    })
+                    .transpose()?;
+                Ok(PhotoPlan {
+                    copy: files.copy,
+                    render,
+                })
+            },
+        )
+    }))
+}
+
+enum Edits<'a> {
+    Frozen(&'a render::Recipe),
+    Selected(&'a Conversion, &'a Library),
+}
+
+/// Read the card's metadata before an import creates its local working copy.
+fn prepare(
+    input: &Path,
+    photo: &Path,
+    edits: Edits<'_>,
+    parameters: &RenderParameters,
+    output: Output,
+) -> Result<Planned> {
+    let metadata = render::read_metadata(input)?;
+    let (recipe, skipped) = match edits {
+        Edits::Frozen(recipe) => {
+            render::RecipeDefaults::default().open(Some(recipe), &metadata.record)?
+        }
+        Edits::Selected(conversion, library) => {
+            let saved = match conversion.recipe {
+                RecipeSource::Sidecar => {
+                    saved_recipe(crate::sidecar::load_with_summary(input, || {
+                        Ok(&metadata.record)
+                    })?)?
+                }
+                _ => None,
+            };
+            conversion.recipe_for(library, &metadata.record, saved.as_ref())?
+        }
     };
     Ok((
-        Export::plan(&recipe, &conversion.parameters, &metadata, input, &output)?,
+        Export::plan(&recipe, parameters, &metadata, photo, &output)?,
         skipped,
     ))
 }
@@ -205,8 +264,8 @@ fn plan_photo(
 /// The photo's saved recipe, or None when it has none. A recipe that
 /// cannot be read or used is an error: the app would open the photo with
 /// its defaults, which a conversion must not pass off as the photo's edits.
-fn saved_recipe(input: &Path) -> Result<Option<render::Recipe>> {
-    match crate::sidecar::load(input)? {
+fn saved_recipe(saved: crate::sidecar::Saved) -> Result<Option<render::Recipe>> {
+    match saved {
         crate::sidecar::Saved::Malformed(error) => Err(error),
         saved => Ok(saved.recipe()),
     }
@@ -215,8 +274,7 @@ fn saved_recipe(input: &Path) -> Result<Option<render::Recipe>> {
 /// An export whose recipe and output were checked, for the scheduler to
 /// render, the rendering engine to encode, and `publish` to write.
 pub struct Export {
-    /// The photo's path, which names its working photo. An import renders
-    /// its copy under the original's path.
+    /// The working photo, which for an import is the completed local copy.
     photo: PathBuf,
     output: Output,
     /// The recipe as rendered: at Quality, with the output's sections and
@@ -225,9 +283,15 @@ pub struct Export {
     context: OperationContext,
 }
 
-/// An export's pixels or DNG, ready to write without the GPU.
-pub struct Encoded(EncodedOutput);
-enum EncodedOutput {
+/// The result can cross threads without exposing the encoded bytes or
+/// letting the receiver choose a different destination.
+pub struct Completion {
+    output: Output,
+    context: OperationContext,
+    result: Result<Encoded>,
+}
+
+enum Encoded {
     Image {
         image: EncodedImage,
         metadata: Arc<Metadata>,
@@ -236,11 +300,38 @@ enum EncodedOutput {
 }
 
 impl Export {
+    /// An already-open capture may outlive its path. Without a batch's
+    /// source inventory, this operation can only create a new file.
+    pub fn from_opened(
+        photo: &Path,
+        source: &Source,
+        settings: &RenderRequest,
+        destination: &Path,
+        encoding: EncodingOptions,
+    ) -> Result<Self> {
+        Reservations::new([photo])?.exact(destination)?;
+        let output = Output {
+            path: destination.to_owned(),
+            format: Format::from_extension(destination)?,
+            options: OutputOptions {
+                encoding,
+                conflict: ConflictPolicy::Rename,
+            },
+        };
+        Self::plan(
+            &settings.recipe,
+            &settings.parameters,
+            &source.metadata,
+            photo,
+            &output,
+        )
+    }
+
     /// Check `recipe` against `metadata`, the camera of the photo at
     /// `photo`, and `output`, and report that the export started. A refused
     /// export is reported here. Planning needs no sensor samples, so a batch
     /// can plan every photo before it renders any.
-    pub fn plan(
+    fn plan(
         recipe: &render::Recipe,
         parameters: &RenderParameters,
         metadata: &Metadata,
@@ -340,15 +431,15 @@ impl Export {
         let Content::Image(image) = artifact.content else {
             return Err("export output is not an image".into());
         };
-        Ok(Encoded(match self.output.format {
-            Format::Dng => EncodedOutput::Dng(Box::new(crate::dng::encode(
+        Ok(match self.output.format {
+            Format::Dng => Encoded::Dng(Box::new(crate::dng::encode(
                 engine,
                 source,
                 &self.settings,
                 &image,
                 profile,
             )?)),
-            format => EncodedOutput::Image {
+            format => Encoded::Image {
                 image: engine.encode(
                     &image,
                     self.output.options.encoding.native_jxl(format),
@@ -356,7 +447,7 @@ impl Export {
                 )?,
                 metadata: image.metadata.clone(),
             },
-        }))
+        })
     }
 
     /// Encode what a render of `source` for this export ended with, adding
@@ -368,8 +459,8 @@ impl Export {
         source: &Source,
         outcome: Outcome,
         profile: &mut Profile,
-    ) -> Option<Result<Encoded>> {
-        Some(match outcome {
+    ) -> Option<Completion> {
+        let result = match outcome {
             Outcome::Rendered(artifacts, rendered) => {
                 profile.append(rendered);
                 self.encode(engine, source, artifacts, profile)
@@ -377,14 +468,32 @@ impl Export {
             Outcome::NeedsOriginal => return None,
             Outcome::Cancelled => Err("export cancelled".into()),
             Outcome::Failed(error) => Err(error),
-        })
+        };
+        Some(self.completion(result))
     }
 
-    /// Write what the render and encoding produced, publishing only a
-    /// complete file under the output's conflict policy, and report the result.
-    pub fn publish(&self, encoded: Result<Encoded>, profile: &mut Profile) -> Result<()> {
-        let output = &self.output;
-        let mut context = self.context.clone();
+    fn completion(&self, result: Result<Encoded>) -> Completion {
+        Completion {
+            output: self.output.clone(),
+            context: self.context.clone(),
+            result,
+        }
+    }
+
+    /// Complete an export that could not reach the renderer.
+    pub fn failed(&self, error: Box<dyn std::error::Error + Send + Sync>) -> Completion {
+        self.completion(Err(error))
+    }
+}
+
+impl Completion {
+    /// Publish at most once, on the caller's thread, after rendering.
+    pub fn publish(self, profile: &mut Profile) -> Result<()> {
+        let Self {
+            output,
+            mut context,
+            result: encoded,
+        } = self;
         let _export = trace::scope_with(trace::Category::Cpu, "export.write", |fields| {
             fields
                 .str("destination", &output.path.to_string_lossy())
@@ -393,10 +502,10 @@ impl Export {
         let mut phase = "render";
         let result = encoded.and_then(|encoded| {
             phase = "write-output";
-            crate::importing::write_output(&output.path, output.options.conflict, |temporary| {
-                match &encoded.0 {
-                    EncodedOutput::Dng(dng) => dng.write(temporary, profile),
-                    EncodedOutput::Image { image, metadata } => {
+            crate::files::write_output(&output.path, output.options.conflict, |temporary| {
+                match &encoded {
+                    Encoded::Dng(dng) => dng.write(temporary, profile),
+                    Encoded::Image { image, metadata } => {
                         let mut file =
                             std::io::BufWriter::new(crate::platform::files::create_new(temporary)?);
                         crate::output::write(
@@ -464,11 +573,12 @@ impl render::Job for Job {
 
 /// Loads each job's original and encodes what it rendered.
 struct Host<'a> {
+    photos: Photos,
     exports: &'a [Export],
     open: &'a mut dyn FnMut(&Export) -> Result<Arc<Source>>,
     mode: Mode,
     /// Exports encoded or failed since the last tick, by index, with their profiles.
-    done: Vec<(u64, Result<Encoded>, Profile)>,
+    done: Vec<(u64, Completion, Profile)>,
 }
 
 impl render::Host<Job> for Host<'_> {
@@ -480,29 +590,30 @@ impl render::Host<Job> for Host<'_> {
         _alone: bool,
     ) -> Start {
         let export = &self.exports[job.index as usize];
-        let key = PhotoKey {
-            photo: job.index,
-            resolution: Resolution::Native,
-        };
-        if !working.contains(key) {
-            let source = match (self.open)(export) {
-                Ok(source) => source,
-                Err(error) => {
-                    let profile = std::mem::take(&mut job.profile);
-                    self.done.push((job.index, Err(error), profile));
-                    return Start::Finished;
+        let prepared = (|| {
+            let source = match &job.source {
+                Some(source) => source.clone(),
+                None => {
+                    let source = (self.open)(export)?;
+                    job.profile.host.extend_from_slice(source.load_timings());
+                    job.source = Some(source.clone());
+                    source
                 }
             };
-            job.profile.host.extend_from_slice(source.load_timings());
-            let photo = NativePhoto::new(source.clone());
-            if let Err(error) = working.insert_native(job.index, photo, engine, Purpose::Export) {
-                let profile = std::mem::take(&mut job.profile);
-                self.done.push((job.index, Err(error), profile));
+            self.photos
+                .bind_native(working, export.photo(), source, engine, Purpose::Export)
+        })();
+        let mut render = match prepared {
+            Ok(binding) => export.render(binding.key),
+            Err(error) => {
+                self.done.push((
+                    job.index,
+                    export.failed(error),
+                    std::mem::take(&mut job.profile),
+                ));
                 return Start::Finished;
             }
-            job.source = Some(source);
-        }
-        let mut render = export.render(key);
+        };
         render.profile = Profile::new(self.mode);
         Start::Render(Box::new(render))
     }
@@ -512,11 +623,12 @@ impl render::Host<Job> for Host<'_> {
             .source
             .take()
             .expect("a started export loaded its original");
-        let encoded = self.exports[job.index as usize]
+        let export = &self.exports[job.index as usize];
+        let completion = export
             .finish(engine, &source, outcome, &mut job.profile)
             // Nothing releases a command-line export's photo while it runs.
-            .unwrap_or_else(|| Err("export render did not complete".into()));
-        self.done.push((job.index, encoded, job.profile));
+            .unwrap_or_else(|| export.failed("export render did not complete".into()));
+        self.done.push((job.index, completion, job.profile));
     }
 }
 
@@ -551,6 +663,7 @@ impl Exporter {
             });
         }
         let mut host = Host {
+            photos: Photos::default(),
             exports,
             open: &mut open,
             mode,
@@ -563,14 +676,17 @@ impl Exporter {
                 break;
             }
             let (_, working) = self.scheduler.engine_and_working();
-            for (index, encoded, mut profile) in done {
-                let removed = working.remove(PhotoKey {
-                    photo: index,
-                    resolution: Resolution::Native,
-                });
-                // A failed release is reported as the export's result.
+            for (index, mut completion, mut profile) in done {
                 let index = index as usize;
-                let result = exports[index].publish(removed.and(encoded), &mut profile);
+                let export = &exports[index];
+                let removed = host
+                    .photos
+                    .key(export.photo(), Resolution::Native)
+                    .map(|key| working.remove(key))
+                    .transpose();
+                host.photos.prune(working);
+                completion.result = removed.and(completion.result);
+                let result = completion.publish(&mut profile);
                 finished(index, result, profile);
             }
         }

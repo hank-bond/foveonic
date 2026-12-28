@@ -30,7 +30,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
     let engine = Engine::test_executor();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.recipe.photographic.tone_method = crate::render::PhotographicMethod::Universal;
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.set_layer_controls(Default::default());
     let mut session = NativePhoto::new(source.clone());
     let baseline = session_image(&engine, &mut session, &settings, &mut Profile::default());
     let baseline_bytes = engine.readback_image(&baseline).unwrap();

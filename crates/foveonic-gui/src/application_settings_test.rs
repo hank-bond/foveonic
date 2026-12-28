@@ -76,10 +76,7 @@ fn each_family_shows_the_recipe_its_previews_use() {
     // It holds Merrill controls of two sections, so it is a whole-editor
     // preset and only Merrill's dropdown lists it.
     let merrill_only = [
-        (
-            "/merrill_noise_method".into(),
-            serde_json::json!("multiscale_rows"),
-        ),
+        ("/noise/method".into(), serde_json::json!("multiscale_rows")),
         ("/highlight_mode".into(), serde_json::json!("color_field")),
     ];
     shared
@@ -112,10 +109,7 @@ fn choosing_a_recipe_stores_it_for_that_family_only() {
     // It holds Merrill controls of two sections, so it is a whole-editor
     // preset and only Merrill's dropdown lists it.
     let merrill_only = [
-        (
-            "/merrill_noise_method".into(),
-            serde_json::json!("multiscale_rows"),
-        ),
+        ("/noise/method".into(), serde_json::json!("multiscale_rows")),
         ("/highlight_mode".into(), serde_json::json!("color_field")),
     ];
     shared

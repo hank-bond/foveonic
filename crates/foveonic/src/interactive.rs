@@ -151,23 +151,6 @@ impl RenderRequest {
             "mono-mix"
         );
         changed!(
-            self.recipe.monochrome.detail_enabled != next.recipe.monochrome.detail_enabled
-                || self.recipe.monochrome.texture != next.recipe.monochrome.texture,
-            "mono-detail"
-        );
-        changed!(
-            self.recipe.monochrome.noise != next.recipe.monochrome.noise,
-            "mono-noise"
-        );
-        changed!(
-            self.recipe.monochrome_smooth_crisp != next.recipe.monochrome_smooth_crisp,
-            "mono-smoothness"
-        );
-        changed!(
-            self.recipe.monochrome.banding != next.recipe.monochrome.banding,
-            "mono-banding"
-        );
-        changed!(
             self.recipe.white_balance != next.recipe.white_balance,
             "white-balance"
         );
@@ -179,7 +162,11 @@ impl RenderRequest {
             self.recipe.color_mode != next.recipe.color_mode,
             "color-mode"
         );
-        changed!(self.recipe.repair != next.recipe.repair, "repair");
+        changed!(
+            self.recipe.prevent_color_clipping != next.recipe.prevent_color_clipping,
+            "prevent-color-clipping"
+        );
+        changed!(self.recipe.crop != next.recipe.crop, "crop");
         changed!(
             self.recipe.highlight_restoration != next.recipe.highlight_restoration,
             "highlight-restoration"
@@ -201,37 +188,79 @@ impl RenderRequest {
             self.recipe.color_field != next.recipe.color_field,
             "color-field"
         );
-        changed!(self.recipe.despeckle != next.recipe.despeckle, "despeckle");
+        let (a, b) = (&self.recipe.noise, &next.recipe.noise);
+        changed!(a.speckles.enabled != b.speckles.enabled, "despeckle");
         changed!(
-            self.recipe.merrill_speckles != next.recipe.merrill_speckles,
+            a.speckles.method != b.speckles.method
+                || a.speckles.threshold != b.speckles.threshold
+                || a.speckles.size != b.speckles.size,
             "merrill-speckles"
         );
         changed!(
-            self.recipe.neutralize_shadows != next.recipe.neutralize_shadows,
+            a.neutralize_shadows != b.neutralize_shadows,
             "neutralize-shadows"
         );
+        changed!(a.method != b.method, "merrill-noise-method");
         changed!(
-            self.recipe.row_correction != next.recipe.row_correction,
+            a.banding.row_correction != b.banding.row_correction,
             "row-correction"
         );
         changed!(
-            self.recipe.merrill_noise_method != next.recipe.merrill_noise_method,
-            "merrill-noise-method"
+            a.banding.color_amount != b.banding.color_amount,
+            "banding-noise"
         );
         changed!(
-            self.recipe.merrill_banding != next.recipe.merrill_banding,
+            a.banding.monochrome_amount != b.banding.monochrome_amount,
+            "mono-banding"
+        );
+        changed!(
+            a.banding.enabled != b.banding.enabled
+                || a.banding.method != b.banding.method
+                || a.banding.rows != b.banding.rows
+                || a.banding.columns != b.banding.columns,
             "merrill-banding"
         );
+        changed!(a.enabled != b.enabled, "noise-enabled");
+        changed!(a.chroma != b.chroma, "chroma-noise");
+        changed!(a.color_luminance != b.color_luminance, "luma-noise");
         changed!(
-            self.recipe.color_dq_gain.map(f32::to_bits)
-                != next.recipe.color_dq_gain.map(f32::to_bits),
-            "color-dq"
+            a.monochrome_luminance != b.monochrome_luminance,
+            "mono-noise"
+        );
+        let (a, b) = (&self.recipe.detail, &next.recipe.detail);
+        changed!(
+            a.sharpening.enabled != b.sharpening.enabled,
+            "sharpening-enabled"
         );
         changed!(
-            self.recipe.sharpen_amount.map(f32::to_bits)
-                != next.recipe.sharpen_amount.map(f32::to_bits),
+            a.sharpening.method != b.sharpening.method,
+            "sharpening-method"
+        );
+        changed!(
+            a.sharpening.universal != b.sharpening.universal,
+            "universal-sharpening"
+        );
+        changed!(
+            a.sharpening.camera_amount != b.sharpening.camera_amount,
             "sharpen"
         );
+        changed!(
+            a.restoration.enabled != b.restoration.enabled,
+            "detail-enabled"
+        );
+        changed!(
+            a.restoration.color_smooth_crisp != b.restoration.color_smooth_crisp,
+            "detail"
+        );
+        changed!(
+            a.restoration.monochrome_smooth_crisp != b.restoration.monochrome_smooth_crisp,
+            "mono-smoothness"
+        );
+        let (a, b) = (a.restoration.texture, b.restoration.texture);
+        changed!(a.fine_size != b.fine_size, "fine-size");
+        changed!(a.coarse_size != b.coarse_size, "coarse-size");
+        changed!(a.fine != b.fine, "fine-detail");
+        changed!(a.coarse != b.coarse, "coarse-detail");
         changed!(
             self.recipe.exposure.to_bits() != next.recipe.exposure.to_bits()
                 || self.recipe.exposure_auto != next.recipe.exposure_auto
@@ -291,41 +320,6 @@ impl RenderRequest {
             self.recipe.color_editor_enabled != next.recipe.color_editor_enabled,
             "color-editor-enabled"
         );
-        changed!(
-            self.recipe.sharpening_enabled != next.recipe.sharpening_enabled,
-            "refinement-enabled"
-        );
-        match (self.recipe.reconstruction, next.recipe.reconstruction) {
-            (Some(a), Some(b)) => {
-                changed!(a.noise_enabled != b.noise_enabled, "noise-enabled");
-                changed!(a.detail_enabled != b.detail_enabled, "detail-enabled");
-                changed!(
-                    a.color_smooth_crisp.to_bits() != b.color_smooth_crisp.to_bits(),
-                    "detail"
-                );
-                changed!(
-                    a.texture.fine_size.to_bits() != b.texture.fine_size.to_bits(),
-                    "fine-size"
-                );
-                changed!(
-                    a.texture.coarse_size.to_bits() != b.texture.coarse_size.to_bits(),
-                    "coarse-size"
-                );
-                changed!(
-                    a.texture.fine.to_bits() != b.texture.fine.to_bits(),
-                    "fine-detail"
-                );
-                changed!(
-                    a.texture.coarse.to_bits() != b.texture.coarse.to_bits(),
-                    "coarse-detail"
-                );
-                changed!(a.chroma != b.chroma, "chroma-noise");
-                changed!(a.luminance != b.luminance, "luma-noise");
-                changed!(a.banding != b.banding, "banding-noise");
-            }
-            (None, None) => {}
-            _ => changes.push("reconstruction"),
-        }
         changes
     }
 }
@@ -1999,16 +1993,16 @@ mod tests {
         b.recipe.exposure = 0.1;
         assert_eq!(a.changed_parameters(&b), vec!["exposure"]);
         b = a.clone();
-        b.recipe.reconstruction = Some(Default::default());
-        assert_eq!(a.changed_parameters(&b), vec!["reconstruction"]);
+        b.recipe.noise.enabled = false;
+        assert_eq!(a.changed_parameters(&b), vec!["noise-enabled"]);
         let mut c = b.clone();
-        c.recipe.reconstruction.as_mut().unwrap().color_smooth_crisp = 1.1;
+        c.recipe.detail.restoration.color_smooth_crisp = 1.1;
         assert_eq!(b.changed_parameters(&c), vec!["detail"]);
         b = a.clone();
-        b.recipe.merrill_speckles.threshold = 0.25;
+        b.recipe.noise.speckles.threshold = 0.25;
         assert_eq!(a.changed_parameters(&b), vec!["merrill-speckles"]);
         c = b.clone();
-        c.recipe.neutralize_shadows.strength = 0.8;
+        c.recipe.noise.neutralize_shadows.strength = 0.8;
         assert_eq!(b.changed_parameters(&c), vec!["neutralize-shadows"]);
     }
     #[test]

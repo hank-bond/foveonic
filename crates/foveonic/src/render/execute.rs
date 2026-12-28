@@ -2288,7 +2288,7 @@ mod observation_tests {
         let input = recipes::RecipeInput::Original(&source);
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(4).unwrap();
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         let graph = recipes::build_camera(
             &engine,
             input,
@@ -2362,7 +2362,7 @@ mod observation_tests {
         let input = recipes::RecipeInput::Original(&source);
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(8).unwrap();
-        settings.recipe.reconstruction = Some(crate::noise::Controls {
+        settings.recipe.set_layer_controls(crate::noise::Controls {
             chroma: 0,
             luminance: 0,
             detail_enabled: false,
@@ -3855,7 +3855,7 @@ mod observation_tests {
             family.default_white_balance(&source.metadata).unwrap(),
             family.default_color_mode(&source.metadata),
         );
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         settings.parameters.working_scale = Scale::new(4).unwrap();
         for names in [&pair[..1], &pair[1..], &pair[..]] {
             let graph = recipes::build_camera(
@@ -3919,10 +3919,10 @@ mod observation_tests {
         let input = recipes::RecipeInput::Original(&source);
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(4).unwrap();
-        settings.recipe.merrill_banding.enabled = true;
-        settings.recipe.merrill_banding.method = MerrillBandingMethod::Directional;
-        settings.recipe.merrill_banding.rows.bands[1].strength = 0.8;
-        let controls = settings.recipe.reconstruction.get_or_insert_default();
+        settings.recipe.noise.banding.enabled = true;
+        settings.recipe.noise.banding.method = MerrillBandingMethod::Directional;
+        settings.recipe.noise.banding.rows.bands[1].strength = 0.8;
+        let controls = &mut settings.recipe.detail.restoration;
         controls.texture.fine = 1.2;
         controls.texture.coarse = 0.5;
         for (view, tiles) in [
@@ -3955,7 +3955,7 @@ mod observation_tests {
         let source = Source::open(crate::test_originals().join(filename)).unwrap();
         let input = recipes::RecipeInput::Original(&source);
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         settings.parameters.working_scale = scale;
         for &names in pairs {
             let graph = recipes::build_camera(
@@ -4074,7 +4074,7 @@ mod observation_tests {
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         settings.parameters.working_scale = Scale::new(4).unwrap();
         let mut profile = Profile::new(Mode::Wall);
         engine
@@ -4109,7 +4109,7 @@ mod observation_tests {
         let input = recipes::RecipeInput::Original(&source);
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.recipe.rendering = Rendering::Monochrome;
-        settings.recipe.monochrome.noise = 2;
+        settings.recipe.noise.monochrome_luminance = 2;
         settings.parameters.working_scale = Scale::new(4).unwrap();
         let names = ["noise.rgb", "noise.source-after"];
         let graph = recipes::build_camera(

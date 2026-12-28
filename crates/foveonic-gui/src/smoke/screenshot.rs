@@ -42,7 +42,7 @@ mod tests {
         recipe.settings.validate_values().unwrap();
         assert_eq!(recipe.settings.white_balance, "Sunlight");
         assert_eq!(recipe.settings.color_mode, "Standard");
-        assert!(recipe.settings.reconstruction.is_some());
+        assert!(recipe.settings.noise.enabled);
         assert_eq!(recipe.settings.highlight_threshold_ev, Some(0.71));
         assert_eq!(recipe.settings.tone.highlights, 0.);
         assert_eq!(TARGETS, ["preview", "readme"]);

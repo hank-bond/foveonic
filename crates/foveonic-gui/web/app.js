@@ -10,30 +10,31 @@ document.title = `Foveonic ${version()}`;
 // Chosen files appear to the interface under this made-up folder path.
 const ROOT = "/chosen";
 const PHOTO = /\.x3f$/i;
-// Each entry is a file and its path inside the chosen folder. `directory` is
-// given when the page may write the folder.
+// An unreadable record must stay distinct from a missing one. Otherwise
+// the engine could open older edits and replace the file it could not read.
 async function choose(name, entries, directory = null) {
   const folder = `${ROOT}/${name}`;
-  const texts = new Map();
+  const records = new Map();
   const photos = new Map();
   for (const [path, file] of entries) {
-    if (PHOTO.test(file.name)) photos.set(`${folder}/${path}`, file);
+    const key = `${folder}/${path}`;
+    if (file instanceof Error) records.set(key, file);
+    else if (PHOTO.test(file.name)) photos.set(key, file);
     else if (isRecord(path)) {
       try {
-        texts.set(`${folder}/${path}`, await file.text());
+        records.set(key, await file.text());
       } catch (error) {
-        console.warn(`skipped ${path}`, error);
+        records.set(key, new Error(`Could not read ${path}: ${error}`));
       }
     }
   }
-  chooseFolder(folder, directory, texts, photos);
+  chooseFolder(folder, directory, records, photos);
   for (const [path, file] of photos) register_file(path, file, file.size, file.lastModified);
   folder_chosen(folder);
 }
 
 // Cameras keep photos in subfolders such as DCIM/100SIGMA, so the whole tree
-// is registered, with the recipes and ratings beside them. An entry the
-// browser will not read is left out.
+// is registered, with the recipes and ratings beside them.
 async function photosWithin(directory, prefix = "") {
   const found = [];
   try {
@@ -43,11 +44,12 @@ async function photosWithin(directory, prefix = "") {
         if (entry.kind === "directory") found.push(...(await photosWithin(entry, `${path}/`)));
         else if (PHOTO.test(entry.name) || isRecord(path)) found.push([path, await entry.getFile()]);
       } catch (error) {
-        console.warn(`skipped ${path}`, error);
+        if (isRecord(path)) found.push([path, new Error(`Could not read ${path}: ${error}`)]);
+        else console.warn(`skipped ${path}`, error);
       }
     }
   } catch (error) {
-    console.warn(`stopped listing ${prefix || directory.name}`, error);
+    found.push([prefix, new Error(`Could not list ${prefix || directory.name}: ${error}`)]);
   }
   return found;
 }

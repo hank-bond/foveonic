@@ -24,6 +24,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[backlog](./backlog.md)** Deferred work has a reason to resume and a link to the evidence that should inform that decision.
 - **[coherence-cleanup](./coherence-cleanup.md)** Audit six areas for duplicated decisions and close each with evidence of what changed or why the remaining differences matter.
 - **[comparable-runs](./comparable-runs.md)** Generate a render run from any revision and compare two runs for pixel changes and timing, and time every behavioral step, so release checks need nothing stored on one machine.
+- **[editing-widgets](./editing-widgets.md)** Audit the photographic editor from control declarations through gestures, tools and writes, and test one typed path for every selection.
 - **[general-raw-editor](./general-raw-editor.md)** Make Foveonic a general raw editor with Fujifilm RAF as the stress test: one camera description, steps with methods, one owner for an original, and a mosaic path to the shared RGB boundary.
 - **[help-system](./help-system.md)** Rebuild control help as one source per control: a sentence on hover, folded detail, a guide link, generated facts and owner-reviewed text.
 - **[monochrome-patch-latency](./monochrome-patch-latency.md)** Limiting the Merrill monochrome histogram to a zoomed patch makes the first zoom faster; in the app the background full-size image serves later moves, and only loupe moves stay slower.

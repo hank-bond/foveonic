@@ -407,3 +407,84 @@ fn settings_that_cannot_be_brought_over_say_why_and_leave_only_a_fresh_start() {
     assert!(shown(&ctx, &offer).is_empty(), "the question closes");
     assert!(next_launch(settings, &directory).loaded());
 }
+
+#[test]
+fn opening_an_import_photo_waits_for_the_startup_choice() {
+    use crate::{folder_loader::Loader, preferences::FolderMode, startup};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let photo = root.join("photo.x3f");
+    std::fs::write(&photo, []).unwrap();
+    let mut previous: Value = serde_json::from_str(settings_v2_json::STEP.fixture).unwrap();
+    previous["last_folder"] = json!(root);
+    previous["last_folder_mode"] = json!("Import");
+    let mut storage = Storage::default();
+    (settings_v2_json::STEP.place)(&previous.to_string(), &mut storage, &root);
+    let current = root.join(foveonic::shared_settings::FILE);
+    let mut settings = AppSettings::at(Some(current.clone()));
+    let mut offer = Offer::new(
+        Earlier::find(Some(&storage), Some(&root)),
+        settings.loaded(),
+    );
+    let ctx = egui::Context::default();
+    let loader = Loader::new(ctx.clone(), true);
+    let mut explicit = Some(photo.clone());
+    startup::open_folder(&loader, &settings.value, &offer, &mut explicit);
+    assert!(!loader.loading());
+    assert!(!current.exists());
+
+    let choice = click(&ctx, &offer, "Bring over");
+    offer.apply(choice, &mut settings, None);
+    startup::open_folder(&loader, &settings.value, &offer, &mut explicit);
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
+    let opened = loop {
+        if let Some(ready) = loader.receive() {
+            break ready;
+        }
+        assert!(web_time::Instant::now() < deadline);
+        foveonic::platform::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert_eq!(opened.path, photo);
+    assert_eq!(opened.result.unwrap().1, FolderMode::Import);
+    assert!(opened.earlier.is_empty());
+}
+
+#[test]
+fn skipping_a_release_keeps_the_same_shared_preset_sharpening_scale() {
+    use foveonic::{
+        render::{controls, Recipe},
+        source::Metadata,
+    };
+    let mut file: Value = serde_json::from_str(settings_v1_json::STEP.fixture).unwrap();
+    let old: Value = serde_json::from_str(SETTINGS_JSON).unwrap();
+    let quattro = old["editor"]["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Quattro newer look")
+        .unwrap();
+    let presets = file["editor"]["presets"].as_array_mut().unwrap();
+    for amount in [-1, 0, 1] {
+        let mut preset = quattro.clone();
+        preset["name"] = json!(amount.to_string());
+        preset["settings"]["sharpen_amount"] = json!(amount);
+        presets.push(preset);
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let mut storage = Storage::default();
+    (settings_v1_json::STEP.place)(&file.to_string(), &mut storage, directory.path());
+    let found = Earlier::find(Some(&storage), Some(directory.path()));
+    let migrated = preferences(found.bring_over(&found.sources(), None).unwrap());
+    let record = Metadata::synthetic(Quattro, [1, 1], Default::default()).record;
+    let mut start = Recipe::default();
+    start.detail.sharpening.camera_amount = Some(3.5);
+    for (name, expected) in [("-1", 3.5), ("0", 0.), ("1", 1.)] {
+        let preset = migrated.shared.editor.existing_preset(name).unwrap();
+        let (applied, _) = controls::apply(&preset.entries, &start, &record);
+        assert_eq!(
+            applied.detail.sharpening.camera_amount,
+            Some(expected),
+            "{name}"
+        );
+    }
+}

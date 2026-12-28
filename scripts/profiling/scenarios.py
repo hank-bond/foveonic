@@ -17,7 +17,8 @@ from watch_workloads import require_quiet, concurrent_workloads
 from file_hash import digest
 from results import PROCESSING_QUALITIES, include_assertions, render_result
 from interaction_latency import matched_workload, summarize_slider_drag, summarize_ui_ticks, summarize_paint_hitches
-from inputs import MONOCHROME_CAPTURES, stage_inputs
+from behavioral import SECTIONS
+from inputs import MONOCHROME_CAPTURES, SIDECAR_VERSION, sidecar_path, stage_inputs
 from scenario_checks import checked_scenario_images, pointer_value, same_numeric, validate_choice_recipes, check_cache_workflow
 from image_replay import replay_images
 from cache_workflow import associate_trace, retention_assertion
@@ -258,12 +259,12 @@ def shutdown_assertions(native_result, inputs):
                      and type(row.get('old_task_revision')) is int
                      and row['old_task_revision'] < after)
         source = Path(item['staged_source'])
-        sidecar = source.parent/'foveonic'/(source.name+'.foveonic.json')
+        sidecar = sidecar_path(source)
         actual, failure = None, None
         try:
             envelope = json.loads(sidecar.read_text())
-            settings = envelope['settings']
-            if envelope.get('format') != 'foveonic-editing' or envelope.get('version') != 1 or settings.get('exposure_auto') is not False:
+            settings = envelope['recipe']
+            if envelope.get('format') != 'foveonic-editing' or envelope.get('version') != SIDECAR_VERSION or settings.get('exposure_auto') is not False:
                 raise ValueError('invalid sidecar envelope or automatic exposure')
             actual = settings.get('exposure')
             passed = same_numeric(actual, expected)
@@ -294,6 +295,9 @@ def prepare_trial(args, selected, directory, source_hash):
     if args.scenario == 'background-edit':
         (directory/'background-output').mkdir()
     inputs = stage_inputs(selected, directory / 'inputs')
+    if getattr(args, 'build_comparison', False):
+        from perf_compare import stage_comparison_recipes
+        stage_comparison_recipes(selected, inputs)
     if getattr(args, 'monochrome_capture', None):
         # The app and the fresh renderer both read these photos as shot in monochrome.
         os.environ[MONOCHROME_CAPTURES] = os.pathsep.join(inputs[i]['staged_source'] for i in args.monochrome_capture)
@@ -489,7 +493,11 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
         include_assertions(test_result, comparisons)
     test_result_path = evidence/'test-result.json'
     test_result_path.write_text(json.dumps(test_result, indent=2)+'\n')
-    workload_key=matched_workload(manifest,native_result)
+    if getattr(args, 'build_comparison', False):
+        from perf_compare import comparison_settings
+        workload_key = matched_workload(manifest, native_result, comparison_settings)
+    else:
+        workload_key = matched_workload(manifest, native_result)
     timing_valid = timing_valid and workload_key['descriptor']['geometry_complete']
     manifest['timing_valid'] = timing_valid
     result['passed'] = result['passed'] and test_result['outcome']=='passed' and workload_key['descriptor']['cache_policy_matches']
@@ -695,8 +703,9 @@ def argument_parser():
     parser.add_argument('--drag-pattern',choices=['forward','scrub'],default='forward',help='pointer path for slider-drag')
     parser.add_argument('--theme',choices=['dark','light'],default='dark',help='workspace theme for slider-drag')
     parser.add_argument('--initial-values',choices=['mixed','equal'],default='mixed',help='expected relation of staged values for slider-drag')
+    parser.add_argument('--build-comparison', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--background',action='store_true',help='run the scenario window behind normal windows without requesting foreground activation')
-    parser.add_argument('--editing-section',choices=['WhiteBalance','Mix','Tone','Saturation','ColorEditor','Noise','Detail','Sharpening','Corrections'],default='Tone',help='move this editing section into view for slider-drag')
+    parser.add_argument('--editing-section',choices=SECTIONS,default='Tone',help='move this editing section into view for slider-drag')
     parser.add_argument('--prune-verified-images',action='store_true',help='retain checked proofs and remove only complete successful slider raw samples')
     parser.add_argument('--batch-image-verification', action='store_true', help='verify all photos of a correctness case with one independent device and fresh graphs')
     parser.add_argument('--compare-images',type=Path,metavar='RENDERER',help='compare final slider or journey frames with fresh renders from this profile_pipeline binary')

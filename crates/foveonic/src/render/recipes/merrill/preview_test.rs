@@ -311,7 +311,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.set_layer_controls(Default::default());
     let saved_edits = crate::sidecar::encode(&settings.recipe).unwrap();
     let full = engine
         .render(&source, &settings, &mut Profile::default())
@@ -336,7 +336,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         .iter()
         .any(|s| s.stage == "submit row banding correction"));
     assert!(
-        fast.settings().recipe.row_correction,
+        fast.settings().recipe.noise.banding.row_correction,
         "preview policy must retain the authored edit"
     );
     assert_eq!(
@@ -359,13 +359,13 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         .iter()
         .all(|v| v.is_finite()));
     let mut bypassed = settings.clone();
-    bypassed.recipe.reconstruction = None;
+    bypassed.recipe.noise.enabled = false;
     let unchecked = engine
         .render(&source, &bypassed, &mut Profile::default())
         .unwrap();
     assert_ne!(engine.readback_image(&unchecked).unwrap(), fast_bytes);
     let mut stronger = settings.clone();
-    stronger.recipe.reconstruction.as_mut().unwrap().luminance = 4;
+    stronger.recipe.noise.color_luminance = 4;
     let stronger = engine
         .render(&source, &stronger, &mut Profile::default())
         .unwrap();
@@ -375,13 +375,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
             1 => {
                 settings.recipe.exposure = 0.5;
                 settings.recipe.saturation = 0.7;
-                settings
-                    .recipe
-                    .reconstruction
-                    .as_mut()
-                    .unwrap()
-                    .texture
-                    .fine = 0.9;
+                settings.recipe.detail.restoration.texture.fine = 0.9;
             }
             2 => settings.parameters.working_scale = Scale::NATIVE,
             3 => settings.parameters.working_scale = Scale::new(2).unwrap(),
@@ -420,13 +414,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
     let inspection = Box::new(artifacts.remove(0).content.into_image().expect("image"));
     let native_extent = source.metadata.record.extent.stored;
     assert_eq!(inspection.description().extent, native_extent);
-    settings
-        .recipe
-        .reconstruction
-        .as_mut()
-        .unwrap()
-        .texture
-        .coarse = 0.25;
+    settings.recipe.detail.restoration.texture.coarse = 0.25;
     let mut profile = Profile::new(Mode::Wall);
     let dng = engine
         .render_dng_base(&source, &settings, &mut profile)
@@ -459,9 +447,9 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         for divisor in [1, 2, 4, 8] {
             let mut settings = RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.reconstruction = Some(Default::default());
+            settings.recipe.set_layer_controls(Default::default());
             settings.recipe.rendering = rendering;
-            settings.recipe.despeckle = false;
+            settings.recipe.noise.speckles.enabled = false;
             settings.parameters.working_scale = Scale::new(divisor).unwrap();
             let recipe = crate::render::recipes::merrill::technical::build(
                 &engine,
@@ -525,7 +513,7 @@ fn speckle_inputs_share_the_requested_working_grid() {
             let mut settings = RenderRequest::new("Sunlight", "Standard");
             settings.recipe.rendering = rendering;
             settings.parameters.working_scale = Scale::new(divisor).unwrap();
-            settings.recipe.merrill_speckles.method = method;
+            settings.recipe.noise.speckles.method = method;
             let recipe = super::super::technical::build(
                 &engine,
                 crate::render::recipes::RecipeInput::Original(&source),
@@ -683,15 +671,14 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
         let source = std::sync::Arc::new(source);
         for (noise, tuned) in [(false, false), (true, false), (true, true)] {
             let mut settings = RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.reconstruction = noise.then(Default::default);
+            settings.recipe.noise.enabled = noise;
             if tuned {
-                settings.recipe.reconstruction.as_mut().unwrap().texture =
-                    crate::noise::TextureControls {
-                        fine: 0.8,
-                        coarse: 0.25,
-                        fine_size: 2.,
-                        coarse_size: 2.,
-                    };
+                settings.recipe.detail.restoration.texture = crate::noise::TextureControls {
+                    fine: 0.8,
+                    coarse: 0.25,
+                    fine_size: 2.,
+                    coarse_size: 2.,
+                };
             }
             if global_context && noise {
                 assert_eq!(
@@ -701,7 +688,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
                     0.5
                 );
             }
-            settings.recipe.sharpen_amount = Some(0.75);
+            settings.recipe.detail.sharpening.camera_amount = Some(0.75);
             settings.recipe.saturation = 0.8;
             let full = engine
                 .render(&source, &settings, &mut Profile::default())
@@ -809,16 +796,15 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     let source = std::sync::Arc::new(Source::open(root.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    // Isolate tile filtering. Speckle correction now follows the Noise bypass,
-    // while a recipe without reconstruction can still select sensor corrections.
-    settings.recipe.despeckle = false;
-    settings.recipe.reconstruction = Some(Default::default());
+    // Isolate tile filtering from the speckle correction that follows Noise.
+    settings.recipe.noise.speckles.enabled = false;
+    settings.recipe.set_layer_controls(Default::default());
     let reference = engine
         .render(&source, &settings, &mut Profile::default())
         .unwrap();
     let reference = engine.readback_image(&reference).unwrap();
-    let controls = settings.recipe.reconstruction.as_mut().unwrap();
-    controls.detail_enabled = false;
+    let controls = &mut settings.recipe.detail.restoration;
+    controls.enabled = false;
     controls.texture = crate::noise::TextureControls {
         fine: 1.5,
         coarse: 0.2,
@@ -835,9 +821,9 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     drop(reference);
     // An enabled but neutral Detail section needs no filtering when Noise is off.
     let mut neutral_only = settings.clone();
-    let controls = neutral_only.recipe.reconstruction.as_mut().unwrap();
-    controls.noise_enabled = false;
-    controls.detail_enabled = true;
+    neutral_only.recipe.noise.enabled = false;
+    let controls = &mut neutral_only.recipe.detail.restoration;
+    controls.enabled = true;
     controls.texture.fine = 1.;
     controls.texture.coarse = 1.;
     let mut profile = Profile::new(Mode::Wall);
@@ -848,7 +834,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
             | "submit reference pattern conditioning"
             | "submit texture restoration"
     )));
-    neutral_only.recipe.reconstruction = None;
+    neutral_only.recipe.detail.restoration.enabled = false;
     let bypass = engine
         .render(&source, &neutral_only, &mut Profile::default())
         .unwrap();
@@ -861,9 +847,8 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
         (true, true),
         (false, true),
     ] {
-        let controls = settings.recipe.reconstruction.as_mut().unwrap();
-        controls.noise_enabled = noise;
-        controls.detail_enabled = detail;
+        settings.recipe.noise.enabled = noise;
+        settings.recipe.detail.restoration.enabled = detail;
         let mut profile = Profile::new(Mode::Wall);
         let fresh = engine.render(&source, &settings, &mut profile).unwrap();
         let fresh = engine.readback_image(&fresh).unwrap();
@@ -889,7 +874,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
         );
         if !noise && !detail {
             let mut bypass = settings.clone();
-            bypass.recipe.reconstruction = None;
+            bypass.recipe.detail.restoration = Default::default();
             let bypass = engine
                 .render(&source, &bypass, &mut Profile::default())
                 .unwrap();
@@ -928,9 +913,9 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     settings.recipe.exposure = 0.7;
     settings.recipe.saturation = 1.2;
     settings.recipe.tone.contrast = 0.3;
-    settings.recipe.sharpen_amount = Some(0.75);
+    settings.recipe.detail.sharpening.camera_amount = Some(0.75);
     settings.recipe.tone_enabled = false;
-    settings.recipe.sharpening_enabled = false;
+    settings.recipe.detail.sharpening.enabled = false;
     let image = engine
         .render_samples(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -939,7 +924,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
         .processing_settings(crate::source::ProcessingFamily::Merrill)
         .into_owned();
     neutral.recipe.tone_enabled = true;
-    neutral.recipe.sharpening_enabled = true;
+    neutral.recipe.detail.sharpening.enabled = true;
     let expected = engine
         .render(&source, &neutral, &mut Profile::default())
         .unwrap();
@@ -1160,10 +1145,10 @@ fn row_table_after_a_patch_matches_a_fresh_whole_render() {
     let height = source.metadata.height();
     let mut session = NativePhoto::new(source.clone());
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
-    settings.recipe.row_correction = true;
-    settings.recipe.merrill_banding.enabled = true;
-    settings.recipe.merrill_banding.method = MerrillBandingMethod::Reference;
+    settings.recipe.set_layer_controls(Default::default());
+    settings.recipe.noise.banding.row_correction = true;
+    settings.recipe.noise.banding.enabled = true;
+    settings.recipe.noise.banding.method = MerrillBandingMethod::Reference;
     let render = |photo: &mut NativePhoto, settings: &RenderRequest, names: &[&str]| {
         let outputs = engine
             .render_native_photo(photo, settings, names, || false, &mut Profile::default())

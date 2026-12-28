@@ -8,7 +8,7 @@ mod selection;
 pub use selection::Selection;
 mod worker;
 use crate::platform::sync::{mpsc, Mutex};
-use crate::source::{FileIdentity as Identity, LoadStage, Result, Source};
+use crate::source::{FileIdentity as Identity, LoadStage, Result, Source, SourceOrigin};
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -50,6 +50,13 @@ impl Default for Settings {
         }
     }
 }
+/// Only a photo opened for display contributes a browsing record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpenFor {
+    Display,
+    Export,
+}
+
 /// Whether the build has a temporary directory to keep a disk cache in.
 /// Without one the cache starts disabled and offers no control.
 pub fn available() -> bool {
@@ -345,23 +352,33 @@ impl Cache {
         Ok(summary)
     }
 
-    /// Decode a photograph from its original. Where the cache is active, the
-    /// writer adds the photo's selection record in the background unless it
-    /// is already there. This is the only way entries from originals are written.
-    pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
-        let identity = self.check(path);
-        let source = Arc::new(Source::open_with_progress(path, progress)?);
-        if let Some(identity) = identity {
-            if self.control.lock().unwrap().settings.active() {
+    /// Report the identity verified by the decoder even for an export. The
+    /// next view may otherwise reuse pixels from an earlier file at this path.
+    pub fn open(
+        &self,
+        path: &Path,
+        purpose: OpenFor,
+        progress: impl Fn(LoadStage),
+    ) -> Result<Arc<Source>> {
+        let source = Source::open_with_progress(path, progress).inspect_err(|_| {
+            // A damaged replacement also invalidates the previous observation.
+            self.check(path);
+        })?;
+        if let SourceOrigin::File(identity) = source.origin() {
+            let mut control = self.control.lock().unwrap();
+            control.identities.insert(path.to_owned(), identity.clone());
+            let store = purpose == OpenFor::Display && control.settings.active();
+            drop(control);
+            if store {
                 // A busy writer drops the entry, never the image.
                 let _ = self.writer.try_send(Command::Store {
                     path: path.to_owned(),
-                    identity,
+                    identity: identity.clone(),
                     record: Box::new(source.metadata.record.clone()),
                 });
             }
         }
-        Ok(source)
+        Ok(Arc::new(source))
     }
 }
 

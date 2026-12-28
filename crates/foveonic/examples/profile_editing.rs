@@ -421,16 +421,10 @@ fn prepare_edit_base(base: &mut RenderRequest, kind: &str) {
     use foveonic::render::PhotographicMethod;
     match kind {
         "noise" => {
-            base.recipe
-                .reconstruction
-                .get_or_insert_with(Default::default)
-                .chroma = 0;
+            base.recipe.noise.chroma = 0;
         }
         "luma-noise" => {
-            base.recipe
-                .reconstruction
-                .get_or_insert_with(Default::default)
-                .luminance = 0;
+            base.recipe.noise.color_luminance = 0;
         }
         "shadows" | "highlights" | "clarity" => {
             base.recipe.tone_enabled = true;
@@ -440,8 +434,8 @@ fn prepare_edit_base(base: &mut RenderRequest, kind: &str) {
             base.recipe.photographic.saturation_method = PhotographicMethod::Universal;
         }
         "sharpen" => {
-            base.recipe.sharpening_enabled = true;
-            base.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
+            base.recipe.detail.sharpening.enabled = true;
+            base.recipe.detail.sharpening.method = PhotographicMethod::Universal;
         }
         "dehaze" if base.recipe.dehaze.amount == 0. => {
             base.recipe.dehaze.amount = 10.;
@@ -451,6 +445,7 @@ fn prepare_edit_base(base: &mut RenderRequest, kind: &str) {
 }
 
 fn edit(base: &RenderRequest, kind: &str, index: usize, sweep: bool) -> RenderRequest {
+    let hdr_limit = foveonic::render::TonalRanges::MAX_AMOUNT;
     let mut settings = base.clone();
     let step = |amplitude: f32, sweep_step: f32| {
         if sweep {
@@ -467,26 +462,20 @@ fn edit(base: &RenderRequest, kind: &str, index: usize, sweep: bool) -> RenderRe
             settings.recipe.exposure = (settings.recipe.exposure + step(0.25, 0.01)).clamp(-4., 4.);
         }
         "noise" => {
-            settings
-                .recipe
-                .reconstruction
-                .get_or_insert_with(Default::default)
-                .chroma = if index.is_multiple_of(2) { 1 } else { 2 };
+            settings.recipe.noise.chroma = if index.is_multiple_of(2) { 1 } else { 2 };
         }
         "luma-noise" => {
-            settings
-                .recipe
-                .reconstruction
-                .get_or_insert_with(Default::default)
-                .luminance = if index.is_multiple_of(2) { 1 } else { 2 };
+            settings.recipe.noise.color_luminance = if index.is_multiple_of(2) { 1 } else { 2 };
         }
         "shadows" => {
-            settings.recipe.tonal_ranges.shadows =
-                (settings.recipe.tonal_ranges.shadows + step(0.25, 0.02)).clamp(-2., 2.);
+            settings.recipe.tonal_ranges.shadows = (settings.recipe.tonal_ranges.shadows
+                + step(0.25, 0.02))
+            .clamp(-hdr_limit, hdr_limit);
         }
         "highlights" => {
-            settings.recipe.tonal_ranges.highlights =
-                (settings.recipe.tonal_ranges.highlights + step(0.25, 0.02)).clamp(-2., 2.);
+            settings.recipe.tonal_ranges.highlights = (settings.recipe.tonal_ranges.highlights
+                + step(0.25, 0.02))
+            .clamp(-hdr_limit, hdr_limit);
         }
         "saturation" => {
             settings.recipe.photographic.perceptual.saturation =
@@ -498,8 +487,8 @@ fn edit(base: &RenderRequest, kind: &str, index: usize, sweep: bool) -> RenderRe
                 (settings.recipe.photographic.local_contrast + step(0.15, 0.015)).clamp(-1., 1.);
         }
         "sharpen" => {
-            settings.recipe.sharpening_enabled = true;
-            settings.recipe.photographic.sharpening.amount = if sweep {
+            settings.recipe.detail.sharpening.enabled = true;
+            settings.recipe.detail.sharpening.universal.amount = if sweep {
                 (0.2 + 0.02 * (index + 1) as f32).clamp(0., 2.)
             } else if index.is_multiple_of(2) {
                 0.75
@@ -981,6 +970,23 @@ mod tests {
         assert!(parse(&["--capture-dir", "capture", "--reduced", "--workers", "2"]).is_err());
     }
     #[test]
+    fn hdr_sweeps_stop_at_the_declared_limit() {
+        let base = RenderRequest::new("Sunlight", "Standard");
+        let limit = foveonic::render::TonalRanges::MAX_AMOUNT;
+        assert_eq!(
+            edit(&base, "shadows", 99, true).recipe.tonal_ranges.shadows,
+            limit
+        );
+        assert_eq!(
+            edit(&base, "highlights", 99, true)
+                .recipe
+                .tonal_ranges
+                .highlights,
+            limit
+        );
+    }
+
+    #[test]
     fn edits_alternate_and_force_manual_exposure() {
         let mut base = RenderRequest::new("Sunlight", "Standard");
         base.recipe.exposure_auto = true;
@@ -988,23 +994,9 @@ mod tests {
         assert_eq!(edit(&base, "exposure", 0, false).recipe.exposure, 1.25);
         assert_eq!(edit(&base, "exposure", 1, false).recipe.exposure, 0.75);
         assert!(!edit(&base, "exposure", 0, false).recipe.exposure_auto);
-        assert_eq!(
-            edit(&base, "noise", 0, false)
-                .recipe
-                .reconstruction
-                .unwrap()
-                .chroma,
-            1
-        );
-        assert_eq!(
-            edit(&base, "noise", 1, false)
-                .recipe
-                .reconstruction
-                .unwrap()
-                .chroma,
-            2
-        );
-        assert!(base.recipe.reconstruction.is_none());
+        assert_eq!(edit(&base, "noise", 0, false).recipe.noise.chroma, 1);
+        assert_eq!(edit(&base, "noise", 1, false).recipe.noise.chroma, 2);
+        assert_eq!(base.recipe.noise, Default::default());
         let values: HashSet<_> = (0..100)
             .map(|i| edit(&base, "exposure", i, true).recipe.exposure.to_bits())
             .collect();
@@ -1027,9 +1019,9 @@ mod tests {
                     assert!(a.recipe.universal_saturation());
                 }
                 "sharpen" => {
-                    assert!(a.recipe.sharpening_enabled);
+                    assert!(a.recipe.detail.sharpening.enabled);
                     assert_eq!(
-                        a.recipe.photographic.sharpening.method,
+                        a.recipe.detail.sharpening.method,
                         foveonic::render::PhotographicMethod::Universal
                     );
                 }

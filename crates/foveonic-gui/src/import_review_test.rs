@@ -209,16 +209,18 @@ fn process_waits_only_for_edits_to_batch_photos() {
         let cache = Arc::new(Cache::new());
         let exports = crate::rendering::worker::Exports::disconnected();
         let mut review = Review::new(exports, cache.clone(), context.clone());
-        let mut sidecars = sidecars::Session::new(context.clone(), false, cache);
+        let sidecars = sidecars::Session::new(context.clone(), false, cache);
         let mut browser = Browser::new(context);
         browser.import_mode = import;
         browser.files = vec![a.clone(), b.clone()];
         browser.reindex_files();
         review.rescan(&mut browser, Some(destination.path()));
-        sidecars.apply_unloaded(
-            a.clone(),
-            [("/exposure".into(), serde_json::json!(0.5))].into(),
-        );
+        let mut editor = crate::multi_edit_runtime::TestEditor {
+            photos: Default::default(),
+            session: sidecars,
+        };
+        editor.paste_exposure(&a, 0.5);
+        let sidecars = editor.session;
         // Do not receive the paste reply until we have checked both selections.
         for target in [&a, &b] {
             if import {
@@ -249,7 +251,8 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     use crate::preferences::Organizer;
     use foveonic::{
         export,
-        importing::{ConflictPolicy, Identity},
+        files::ConflictPolicy,
+        importing::Identity,
         output::Format,
         render::{Engine, ProcessingSections, Recipe, RenderParameters, TiffColorSpace},
         shared_settings::{Library, RecipeSource},
@@ -337,9 +340,22 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         assert!(Instant::now() < deadline, "selected recipes did not load");
         foveonic::platform::thread::sleep(Duration::from_millis(5));
     }
-    let mut sidecars = sidecars::Session::new(context.clone(), true, cache.clone());
+    let metadata = Arc::new(foveonic::render::read_metadata(&paths[0]).unwrap());
+    let photos = crate::multi_edit_runtime::Runtime::rendered([(
+        paths[0].clone(),
+        recipes[0].clone(),
+        recipes[0].clone(),
+        Some(metadata),
+    )]);
+    let mut editor = crate::multi_edit_runtime::TestEditor {
+        photos,
+        session: sidecars::Session::new(context.clone(), true, cache.clone()),
+    };
     recipes[0].exposure = 1.2;
-    sidecars.apply(paths[0].clone(), recipes[0].clone());
+    assert!(editor
+        .paste_exposure(&paths[0], recipes[0].exposure)
+        .render_changed());
+    assert!(!editor.session.applying());
     let sections = ProcessingSections {
         saturation: false,
         ..Default::default()
@@ -353,36 +369,32 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     // The second photo has a scanned recipe, but two later pastes are still pending.
     recipes[1].exposure = 1.7;
     for exposure in [0.8, recipes[1].exposure] {
-        sidecars.apply_unloaded(
-            paths[1].clone(),
-            [("/exposure".into(), serde_json::json!(exposure))].into(),
-        );
+        editor.paste_exposure(&paths[1], exposure);
     }
-    assert!(!review.ready(&browser, &sidecars));
-    review.submit(Default::default(), &browser, &sidecars, &options);
+    assert!(editor.session.applying_to(&paths[1]));
+    assert!(!review.ready(&browser, &editor.session));
+    review.submit(Default::default(), &browser, &editor.session, &options);
     assert_eq!(review.worker.progress().total, 0);
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !review.ready(&browser, &sidecars) {
-        sidecars.receive();
+    while !review.ready(&browser, &editor.session) {
+        editor.session.receive();
         assert!(Instant::now() < deadline, "paste did not finish");
         foveonic::platform::thread::sleep(Duration::from_millis(5));
     }
     let priority = cache.priority().demand(Priority::Viewport);
-    review.submit(Default::default(), &browser, &sidecars, &options);
+    review.submit(Default::default(), &browser, &editor.session, &options);
     assert_eq!(review.worker.progress().total, 2);
     assert!(
-        !review.ready(&browser, &sidecars),
+        !review.ready(&browser, &editor.session),
         "a second batch must wait"
     );
     options.format = Format::Dng;
     options.tiff_color_space = None;
     options.tiff_sections.saturation = true;
     options.conflict = ConflictPolicy::Rename;
-    assert_eq!(options.formats(), [Format::Dng]);
+    assert_eq!(options.format, Format::Dng);
     assert_eq!(options.conflict, ConflictPolicy::Rename);
-    let mut later = recipes[0].clone();
-    later.exposure = 2.2;
-    sidecars.apply(paths[0].clone(), later);
+    assert!(editor.paste_exposure(&paths[0], 2.2).render_changed());
     browser.files.clear();
     review.prepare_browse(&browser, None);
     // Give the CLI conversion the same recipes the GUI held at submission.
@@ -517,4 +529,71 @@ fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
     if std::fs::hard_link(&original, path).is_err() {
         std::fs::copy(original, path).unwrap();
     }
+}
+
+#[test]
+fn overwrite_import_preserves_an_unpicked_original_and_its_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path();
+    let unpicked = folder.join("same.x3f");
+    let picked = folder.join("card/same.x3f");
+    fs::create_dir(folder.join("card")).unwrap();
+    // Copy-only import reads saved recipes and copies the original bytes without rendering.
+    for (path, bytes, exposure) in [(&unpicked, "first", 1.0), (&picked, "second", 2.0)] {
+        fs::write(path, bytes).unwrap();
+        let mut recipe = foveonic::render::Recipe::new("Sunlight", "Standard");
+        recipe.exposure = exposure;
+        foveonic::sidecar::save(path, &recipe).unwrap();
+    }
+    let edits = foveonic::sidecar::path(&unpicked);
+    let before = fs::read(&edits).unwrap();
+    let ctx = egui::Context::default();
+    let cache = Arc::new(Cache::new());
+    let sidecars = sidecars::Session::new(ctx.clone(), false, cache.clone());
+    let mut review = Review::new(
+        crate::rendering::worker::Exports::disconnected(),
+        cache,
+        ctx.clone(),
+    );
+    let mut browser = Browser::new(ctx.clone());
+    browser.import_mode = true;
+    browser.open_discovered(
+        folder.into(),
+        crate::browser::folders::discover(folder).unwrap(),
+    );
+    review.rescan(&mut browser, Some(folder));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while review.scanning {
+        review.update(&mut browser);
+        assert!(Instant::now() < deadline);
+        foveonic::platform::thread::sleep(Duration::from_millis(5));
+    }
+    browser.set_actions(vec![(
+        crate::shortcuts::BrowserAction::TogglePick,
+        egui::Modifiers::NONE,
+    )]);
+    let _ = ctx
+        .run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                browser.organizer(ui, Some(&picked), crate::preferences::Organizer::Icons);
+            });
+        })
+        .discard_textures();
+    assert_eq!(browser.mark(&picked), Mark::Pick);
+    assert_eq!(browser.mark(&unpicked), Mark::Unmarked);
+    let settings = processing::Settings {
+        copy_only: true,
+        ..Default::default()
+    };
+    review.submit(Default::default(), &browser, &sidecars, &settings);
+    while review.worker.summary().running {
+        assert!(Instant::now() < deadline);
+        foveonic::platform::thread::sleep(Duration::from_millis(5));
+    }
+    let progress = review.worker.progress();
+    assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+    assert_eq!(progress.completed, 1);
+    assert_eq!(fs::read(&unpicked).unwrap(), b"first");
+    assert_eq!(fs::read(edits).unwrap(), before);
+    assert_eq!(fs::read(folder.join("same-1.x3f")).unwrap(), b"second");
 }

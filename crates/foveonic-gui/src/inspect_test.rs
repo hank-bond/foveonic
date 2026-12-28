@@ -187,8 +187,7 @@ fn scrolling_inspect_popup_keeps_disclosure_arrows_clear_of_long_labels() {
         crate::widgets::install_style(&ctx);
         ctx.global_style_mut(|style| style.override_font_id = Some(egui::FontId::proportional(em)));
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
-        settings.sharpen_amount = Some(1.);
+        settings.detail.sharpening.camera_amount = Some(1.);
         let mut output = "final".to_owned();
         let mut channel = -1;
         let mut draw = |events| {
@@ -634,8 +633,7 @@ fn classic_selection_normalizes_unavailable_stages_and_layer_components() {
         .into(),
         ..Default::default()
     });
-    let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(Default::default());
+    let settings = Recipe::new("Sunlight", "Standard");
     let mut output = "noise.layers".into();
     let mut channel = 1;
     normalize(

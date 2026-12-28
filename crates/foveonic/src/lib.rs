@@ -3,6 +3,7 @@
 // Native code drops real handles explicitly at a known point.
 #![cfg_attr(browser, allow(clippy::drop_non_drop))]
 
+pub mod acquisition;
 mod capture_metadata;
 pub mod color_space;
 pub mod crop;
@@ -14,6 +15,7 @@ pub mod disk_cache;
 pub mod dng;
 pub mod export;
 mod file_permissions;
+pub mod files;
 mod gpu;
 pub mod priority;
 pub use gpu::device_features as gpu_device_features;

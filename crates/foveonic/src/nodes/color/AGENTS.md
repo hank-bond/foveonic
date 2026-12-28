@@ -29,7 +29,7 @@ Keep tiled sample meanings and side-output dependencies explicit. Noise controls
 - **[mod.rs](./mod.rs)** Owns color noise preparation, reconstruction, and camera color conditioning.
 - **[neighborhood_decorrelate.rs](./neighborhood_decorrelate.rs)** Decorrelates RGB noise through ordered neighborhood updates with supplied variance and weight tables.
 - **[noise.rs](./noise.rs)** Prepares the fixed Merrill noise base, column conditioning, and camera-derived processing couplings.
-- **[noise_controls.rs](./noise_controls.rs)** Defines independent Merrill cleanup and texture controls, retaining saved Quattro Smooth/Crisp values.
+- **[noise_controls.rs](./noise_controls.rs)** Defines the layer processing inputs for Merrill and Quattro.
 - **[packed_lab.rs](./packed_lab.rs)** Converts unsigned RGB code triples to packed Lab codes and back with supplied matrices.
 - **[pattern.rs](./pattern.rs)** Prepares repeatable pattern-correction geometry without moving photo work to the CPU.
 - **[purple_fringe.rs](./purple_fringe.rs)** Corrects spatial green fringes through three immutable, brightness-preserving RGB passes.

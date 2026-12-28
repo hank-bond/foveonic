@@ -16,7 +16,8 @@ pub(super) fn smooth_crisp_level(value: f32) -> Result<u8> {
 }
 
 pub(in crate::render) const EXPOSURE_RANGE: [f32; 2] = [-4., 4.];
-pub(in crate::render) const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
+/// The camera records a signed adjustment around its normal sharpening.
+pub(super) const SHARPENING_BASELINE: f32 = 2.;
 
 pub(super) fn validate_exposure(exposure: f64) -> Result<()> {
     let [low, high] = EXPOSURE_RANGE.map(f64::from);
@@ -30,9 +31,7 @@ pub(super) fn validate_exposure(exposure: f64) -> Result<()> {
 pub(in crate::render) fn validate_photographic(
     settings: &crate::render::RenderRequest,
 ) -> Result<()> {
-    if let Some(controls) = settings.recipe.reconstruction {
-        smooth_crisp_level(controls.color_smooth_crisp)?;
-    }
+    smooth_crisp_level(settings.recipe.detail.restoration.color_smooth_crisp)?;
     validate_exposure(f64::from(settings.recipe.exposure))?;
     let mut selected = settings.recipe.clone();
     normalize_photographic(
@@ -53,20 +52,19 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Recipe, correctio
     supported.prevent_color_clipping = settings.prevent_color_clipping;
     supported.white_balance_bias = settings.white_balance_bias;
     if !corrections {
-        supported.repair = settings.repair;
-        supported.despeckle = settings.despeckle;
+        supported.noise.speckles.enabled = settings.noise.speckles.enabled;
         supported.highlight_restoration = settings.highlight_restoration;
     }
     supported.rendering = settings.rendering;
-    supported.monochrome.noise = settings.monochrome.noise;
-    supported.monochrome.detail_enabled = settings.monochrome.detail_enabled;
+    supported.noise.monochrome_luminance = settings.noise.monochrome_luminance;
+    supported.detail.restoration.enabled = settings.detail.restoration.enabled;
     supported.monochrome.mix = settings.monochrome.mix;
-    supported.monochrome_smooth_crisp = settings.monochrome_smooth_crisp;
+    supported.detail.restoration.monochrome_smooth_crisp =
+        settings.detail.restoration.monochrome_smooth_crisp;
     supported.tone_enabled = settings.tone_enabled;
     supported.saturation_enabled = settings.saturation_enabled;
-    supported.corrections_enabled = settings.corrections_enabled;
     supported.color_editor_enabled = settings.color_editor_enabled;
-    supported.sharpening_enabled = settings.sharpening_enabled;
+    supported.detail.sharpening = settings.detail.sharpening;
     supported.exposure = settings
         .exposure
         .clamp(EXPOSURE_RANGE[0], EXPOSURE_RANGE[1]);
@@ -74,20 +72,12 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Recipe, correctio
     supported.photographic = settings.photographic;
     supported.tonal_ranges = settings.tonal_ranges;
     supported.saturation = settings.saturation;
-    supported.sharpen_amount = settings
-        .sharpen_amount
-        .map(|v| v.clamp(SHARPENING_RANGE[0], SHARPENING_RANGE[1]));
     supported.highlight_amount = settings.highlight_amount;
-    supported.reconstruction = settings
-        .reconstruction
-        .map(|controls| crate::noise::Controls {
-            chroma: controls.chroma,
-            luminance: controls.luminance,
-            color_smooth_crisp: controls.color_smooth_crisp.clamp(0., 1.),
-            noise_enabled: controls.noise_enabled,
-            detail_enabled: controls.detail_enabled,
-            ..default_noise_controls()
-        });
+    supported.noise.enabled = settings.noise.enabled;
+    supported.noise.chroma = settings.noise.chroma;
+    supported.noise.color_luminance = settings.noise.color_luminance;
+    supported.detail.restoration.color_smooth_crisp =
+        settings.detail.restoration.color_smooth_crisp.clamp(0., 1.);
     supported.crop = settings.crop;
     supported.rotation = settings.rotation;
     if supported == *settings {
@@ -290,15 +280,15 @@ fn apply_capture_defaults(settings: &mut Recipe, record: &MetadataSummary) -> Re
     settings.tone.contrast = f64::from(contrast.unwrap_or(0.));
     settings.tone.shadows = f64::from(shadows.unwrap_or(0.));
     settings.tone.highlights = f64::from(highlights.unwrap_or(0.));
-    settings.reconstruction = Some(captured_noise_controls(record)?);
+    settings.set_layer_controls(captured_noise_controls(record)?);
     settings.saturation = 1. + captured.saturation.unwrap_or(0.) * 0.5;
     // Leave source-derived sharpening unresolved so a rendering-mode switch
     // selects the matching color or monochrome header value.
-    settings.sharpen_amount = None;
+    settings.detail.sharpening.camera_amount = None;
     settings.monochrome.mix = captured
         .mono_mix
         .unwrap_or(crate::render::MonochromeControls::default().mix);
-    settings.monochrome.noise =
+    settings.noise.monochrome_luminance =
         (captured.mono_luminance_noise.unwrap_or(0.5).clamp(0., 1.) * 4.) as u32;
     settings.validate_values()
 }
@@ -319,9 +309,10 @@ fn editing_defaults(record: &MetadataSummary, rendering: Rendering) -> Result<Re
     };
     apply_capture_defaults(&mut defaults, record)?;
     let captured = record.choices.adjustments()?;
-    defaults.monochrome_smooth_crisp = Some(captured.mono_smoothness.unwrap_or(0.5));
+    defaults.detail.restoration.monochrome_smooth_crisp =
+        Some(captured.mono_smoothness.unwrap_or(0.5));
     // Fresh defaults leave the amount to the capture, so this is what they resolve to.
-    defaults.sharpen_amount = Some(default_sharpen_amount(&defaults, record)?);
+    defaults.detail.sharpening.camera_amount = Some(default_sharpen_amount(&defaults, record)?);
     defaults.highlight_amount = Some(captured.highlight_correction.unwrap_or(1.));
     Ok(defaults)
 }
@@ -332,12 +323,12 @@ pub(in crate::render) fn default_sharpen_amount(
     record: &MetadataSummary,
 ) -> Result<f32> {
     let captured = record.choices.adjustments()?;
-    Ok(if settings.is_monochrome() {
+    let adjustment = if settings.is_monochrome() {
         captured.mono_sharpness
     } else {
         captured.sharpness
-    }
-    .unwrap_or(0.))
+    };
+    Ok(SHARPENING_BASELINE + adjustment.unwrap_or(0.))
 }
 
 impl crate::render::Family for super::Quattro {
@@ -384,7 +375,7 @@ impl crate::render::Family for super::Quattro {
     /// Full metadata checks the variant's geometry and processing version.
     fn editing_available(&self, metadata: Option<&Metadata>) -> bool {
         metadata.is_none_or(|metadata| {
-            super::inspection::outputs(Some(metadata))
+            super::inspection::outputs(Some(metadata), &Recipe::default())
                 .iter()
                 .any(|output| output.name == "final")
         })
@@ -402,16 +393,12 @@ impl crate::render::Family for super::Quattro {
         false
     }
 
-    fn noise_holds_speckles(&self) -> bool {
-        false
-    }
-
     fn inspection_outputs(
         &self,
-        _settings: &crate::render::RenderRequest,
+        settings: &crate::render::RenderRequest,
         metadata: Option<&Metadata>,
     ) -> Vec<&'static str> {
-        super::inspection::outputs(metadata)
+        super::inspection::outputs(metadata, &settings.recipe)
             .into_iter()
             .map(|output| output.name)
             .collect()

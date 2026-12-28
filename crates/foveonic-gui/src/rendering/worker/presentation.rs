@@ -598,7 +598,6 @@ mod tests {
             let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.reconstruction = Some(Default::default());
             worker.submit(request(
                 &path,
                 1,
@@ -750,7 +749,6 @@ mod tests {
             let verifier = engine.executor(foveonic::priority::Priority::Viewport);
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.reconstruction = Some(Default::default());
             // Holding the first delivery queues both edits, so the worker
             // sees only revision 3.
             let hold = worker.hold_delivery(path.clone(), 1);
@@ -861,8 +859,7 @@ mod tests {
         let engine = Engine::new().unwrap();
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
-        let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
+        let settings = RenderRequest::new("Sunlight", "Standard");
         worker.submit(request(
             &path,
             1,

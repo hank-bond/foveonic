@@ -66,7 +66,7 @@ HEADLESS_EDIT_CASES = (
     ('merrill-1p-draft-clarity', ['merrill-hazy-coast.x3f'], 'clarity', 'draft', True, []),
     ('merrill-1p-draft-sharpen', ['merrill-hazy-coast.x3f'], 'sharpen', 'draft', True, []),
     ('merrill-1p-draft-wb', ['merrill-hazy-coast.x3f'], 'wb', 'draft', True, []),
-    ('merrill-1p-draft-noise', ['merrill-hazy-coast.x3f'], 'noise', 'draft', True, ['--reconstruction']),
+    ('merrill-1p-draft-noise', ['merrill-hazy-coast.x3f'], 'noise', 'draft', True, ['--noise']),
     ('merrill-1p-draft-dehaze', ['merrill-hazy-coast.x3f'], 'dehaze', 'draft', True, ['--dehaze', '25']),
     ('quattro-1p-draft-exposure', ['dp2-quattro.x3f'], 'exposure', 'draft', True, []),
     ('quattro-1p-draft-shadows', ['dp2-quattro.x3f'], 'shadows', 'draft', True, []),
@@ -85,7 +85,7 @@ HEADLESS_EDIT_CASES = (
         'blue-parking-sign.x3f',
         'low-light-speaker-and-desk.x3f',
         'sunlit-red-flower.x3f',
-    ], 'noise', 'draft', True, ['--reconstruction']),
+    ], 'noise', 'draft', True, ['--noise']),
 )
 
 

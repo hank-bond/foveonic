@@ -669,13 +669,7 @@ fn verify_region(
 fn apply_edit(settings: &mut RenderRequest, scenario: &str) {
     match scenario {
         "exposure" => settings.recipe.exposure += 0.5,
-        "noise" => {
-            settings.recipe.reconstruction = if settings.recipe.reconstruction.is_some() {
-                None
-            } else {
-                Some(Default::default())
-            }
-        }
+        "noise" => settings.recipe.noise.enabled = !settings.recipe.noise.enabled,
         _ => {}
     }
 }

@@ -2,7 +2,7 @@
   "id": "row-banding",
   "title": "Correct row offsets",
   "description": "Automatically corrects uneven sensor rows to reduce stripes. This is separate from Column strength, which controls stripes along the other sensor axis. Rotation can make row stripes appear vertical. Usually best left on. General grain remains.",
-  "note": "Shadow crop at Exposure +3 EV. Noise and Detail is off. The stripes look vertical because the photo is rotated.",
+  "note": "Shadow crop at Exposure +3 EV. Camera repair stays on. The stripes look vertical because the photo is rotated.",
   "source": "paper-and-recycling-can.x3f",
   "crop": [1940, 3672, 2340, 4072],
   "image_size": [400, 400],
@@ -10,7 +10,7 @@
     "--wb", "Sunlight", "--mode", "Standard", "--exposure", "3",
     "--contrast", "0", "--shadows", "0", "--highlights", "0",
     "--saturation", "1", "--sharpen", "0",
-    "--repair", "--despeckle", "--highlight-restoration", "--highlight-threshold", "auto"
+    "--despeckle", "--highlight-restoration", "--highlight-threshold", "auto"
   ],
   "variants": [
     {

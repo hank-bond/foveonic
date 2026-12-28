@@ -1,6 +1,6 @@
 //! Tracks which retained working photo belongs to which verified original, and prepares working photos for rendering.
 
-use foveonic::{
+use crate::{
     disk_cache::Cache,
     profile::Profile,
     render::{
@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-type AcquireSource<'a> = dyn FnMut(&Path, u64) -> Result<Option<Arc<Source>>> + 'a;
+type AcquireSource<'a> = dyn FnMut(&Path) -> Result<Option<Arc<Source>>> + 'a;
 
 fn source_identity(
     verified: Option<SourceOrigin>,
@@ -24,10 +24,16 @@ fn source_identity(
 }
 
 /// Whether a reduced working photo is ready to render.
-pub(super) enum Readiness {
+pub enum Readiness {
     Ready,
     NeedsSource,
     Superseded,
+}
+
+/// Whether the caller added a working photo or borrowed one already in use.
+pub struct NativeBinding {
+    pub key: PhotoKey,
+    pub inserted: bool,
 }
 
 struct Photo {
@@ -35,13 +41,12 @@ struct Photo {
     identity: SourceOrigin,
     id: u64,
 }
-pub(super) struct Loaded {
+pub struct Loaded {
     pub metadata: Arc<Metadata>,
     path: PathBuf,
     identity: SourceOrigin,
     id: u64,
     source: Option<Arc<Source>>,
-    revision: u64,
 }
 impl Loaded {
     pub fn origin(&self) -> &SourceOrigin {
@@ -53,7 +58,7 @@ impl Loaded {
 }
 /// Maps each original's path to the working photos made from its verified identity.
 #[derive(Default)]
-pub(super) struct Photos {
+pub struct Photos {
     photos: Vec<Photo>,
     next_id: u64,
 }
@@ -71,7 +76,7 @@ impl Photos {
         Some(key(self.id(path)?, resolution))
     }
     /// Forget photos whose working photos were all released.
-    pub(super) fn prune(&mut self, working: &WorkingSet) {
+    pub fn prune(&mut self, working: &WorkingSet) {
         self.photos.retain(|photo| {
             working.contains(key(photo.id, Resolution::Native))
                 || working.contains(key(photo.id, Resolution::Reduced))
@@ -88,8 +93,8 @@ impl Photos {
         if let Some(metadata) = metadata {
             engine.release_native_preparation(&metadata);
         }
-        foveonic::diagnostics::event(
-            foveonic::diagnostics::Category::Cache,
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Cache,
             "cache.processing.invalidated",
             |fields| {
                 fields
@@ -155,7 +160,7 @@ impl Photos {
             .with_native(id, operation)?
             .ok_or_else(|| "native working photo is not retained".into())
     }
-    pub fn shared_source(
+    fn shared_source(
         &self,
         working: &WorkingSet,
         path: &Path,
@@ -165,47 +170,76 @@ impl Photos {
             .filter(|session| session.source().origin() == origin)
             .map(NativePhoto::shared_source)
     }
-    #[allow(clippy::too_many_arguments)]
+    /// Acquire on demand. An offline view can reuse a previously verified photo.
     pub fn load_native(
         &mut self,
         working: &mut WorkingSet,
         path: &Path,
-        revision: u64,
         cache: &Cache,
         engine: &Engine,
         purpose: Purpose,
         acquire: &mut AcquireSource<'_>,
     ) -> Result<bool> {
-        let id = self.verified_id(working, path, cache, engine)?;
-        if let Some(id) = id.filter(|id| working.native(*id).is_some()) {
-            working.record_use(
-                PhotoKey {
-                    photo: id,
-                    resolution: Resolution::Native,
-                },
-                purpose,
-            );
-            self.native_event(path, "hit", "same_source");
-            return Ok(true);
+        if let Some(id) = self.verified_id(working, path, cache, engine)? {
+            if self.reuse_native(working, path, id, purpose) {
+                return Ok(true);
+            }
         }
-        let Some(source) = open_source(acquire, path, revision)? else {
+        let Some(source) = acquire(path)? else {
             self.native_event(path, "pending", "not_retained");
             return Ok(false);
         };
-        let id = self.register(working, path, source.origin().clone(), engine)?;
-        working.insert_native(id, NativePhoto::new(source), engine, purpose)?;
-        self.native_event(path, "loaded", "not_retained");
+        self.bind_native(working, path, source, engine, purpose)?;
         Ok(true)
     }
+
+    /// A caller already holding the decoded original knows its identity even
+    /// when the browser's last observation of this path is stale.
+    pub fn bind_native(
+        &mut self,
+        working: &mut WorkingSet,
+        path: &Path,
+        source: Arc<Source>,
+        engine: &Engine,
+        purpose: Purpose,
+    ) -> Result<NativeBinding> {
+        let id = self.register(working, path, source.origin().clone(), engine)?;
+        let inserted = !self.reuse_native(working, path, id, purpose);
+        if inserted {
+            working.insert_native(id, NativePhoto::new(source), engine, purpose)?;
+            self.native_event(path, "loaded", "not_retained");
+        }
+        Ok(NativeBinding {
+            key: key(id, Resolution::Native),
+            inserted,
+        })
+    }
+
+    fn reuse_native(
+        &self,
+        working: &mut WorkingSet,
+        path: &Path,
+        id: u64,
+        purpose: Purpose,
+    ) -> bool {
+        let key = key(id, Resolution::Native);
+        if !working.contains(key) {
+            return false;
+        }
+        working.record_use(key, purpose);
+        self.native_event(path, "hit", "same_source");
+        true
+    }
+
     fn native_event(&self, path: &Path, decision: &str, reason: &str) {
-        foveonic::diagnostics::event(
-            foveonic::diagnostics::Category::Cache,
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Cache,
             "cache.native_source",
             |fields| {
                 fields
                     .str("decision", decision)
                     .str("reason", reason)
-                    .u64("requested_photo", foveonic::diagnostics::photo_id(path));
+                    .u64("requested_photo", crate::diagnostics::photo_id(path));
                 if let Some(id) = self.id(path) {
                     fields.u64("session", id);
                 }
@@ -230,18 +264,16 @@ impl Photos {
         engine.clear_preparation();
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn load_reduced(
         &mut self,
         working: &mut WorkingSet,
         path: &Path,
-        revision: u64,
         cache: &Cache,
         engine: &Engine,
         acquire: &mut AcquireSource<'_>,
     ) -> Result<Option<Loaded>> {
-        let _scope = foveonic::diagnostics::scope_with(
-            foveonic::diagnostics::Category::Cache,
+        let _scope = crate::diagnostics::scope_with(
+            crate::diagnostics::Category::Cache,
             "cache.processing.lookup",
             |fields| {
                 fields.str("source", &path.to_string_lossy());
@@ -249,8 +281,8 @@ impl Photos {
         );
         if let Some(id) = self.verified_id(working, path, cache, engine)? {
             if let Some(session) = working.reduced(id) {
-                foveonic::diagnostics::event(
-                    foveonic::diagnostics::Category::Cache,
+                crate::diagnostics::event(
+                    crate::diagnostics::Category::Cache,
                     "cache.processing.hit",
                     |fields| {
                         fields
@@ -270,12 +302,11 @@ impl Photos {
                         .clone(),
                     id,
                     source: None,
-                    revision,
                 }));
             }
         }
-        foveonic::diagnostics::event(
-            foveonic::diagnostics::Category::Cache,
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Cache,
             "cache.processing.miss",
             |fields| {
                 fields
@@ -286,7 +317,7 @@ impl Photos {
         let source = if let Some(session) = self.native(working, path) {
             session.shared_source()
         } else {
-            let Some(source) = open_source(acquire, path, revision)? else {
+            let Some(source) = acquire(path)? else {
                 return Ok(None);
             };
             source
@@ -299,7 +330,6 @@ impl Photos {
             identity,
             id,
             source: Some(source),
-            revision,
         }))
     }
     /// Make sure a reduced working photo exists for these settings. `refresh`
@@ -327,14 +357,14 @@ impl Photos {
         let original = if let Some(source) = loaded.source.take() {
             source
         } else {
-            let Some(source) = open_source(acquire, &loaded.path, loaded.revision)? else {
+            let Some(source) = acquire(&loaded.path)? else {
                 return Ok(Readiness::NeedsSource);
             };
             source
         };
         if working.contains(reduced) {
-            foveonic::diagnostics::event(
-                foveonic::diagnostics::Category::Cache,
+            crate::diagnostics::event(
+                crate::diagnostics::Category::Cache,
                 "cache.processing.refresh",
                 |fields| {
                     fields.str("source", &loaded.path.to_string_lossy());
@@ -355,8 +385,8 @@ impl Photos {
             ReducedPreparation::Superseded => return Ok(Readiness::Superseded),
         };
         working.insert_reduced(loaded.id, session, engine, purpose)?;
-        foveonic::diagnostics::event(
-            foveonic::diagnostics::Category::Cache,
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Cache,
             "cache.processing.inserted",
             |fields| {
                 fields.str("source", &loaded.path.to_string_lossy());
@@ -369,24 +399,13 @@ impl Photos {
     }
 }
 
-fn open_source(
-    acquire: &mut AcquireSource<'_>,
-    path: &Path,
-    revision: u64,
-) -> Result<Option<Arc<Source>>> {
-    let Some(source) = acquire(path, revision)? else {
-        return Ok(None);
-    };
-    super::record_source_load(revision, path, &source);
-    Ok(Some(source))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use foveonic::source::FileIdentity;
+    use crate::disk_cache::OpenFor;
+    use crate::source::FileIdentity;
 
-    use foveonic::{
+    use crate::{
         inspection::{Artifact, Content},
         render::{PhotoRender, RenderProgress, Scale},
     };
@@ -422,33 +441,23 @@ mod tests {
         fn load_reduced(
             &mut self,
             path: &Path,
-            revision: u64,
             cache: &Cache,
             engine: &Engine,
             acquire: &mut AcquireSource<'_>,
         ) -> Result<Option<Loaded>> {
             self.photos
-                .load_reduced(&mut self.working, path, revision, cache, engine, acquire)
+                .load_reduced(&mut self.working, path, cache, engine, acquire)
         }
-        #[allow(clippy::too_many_arguments)]
         fn load_native(
             &mut self,
             path: &Path,
-            revision: u64,
             cache: &Cache,
             engine: &Engine,
             purpose: Purpose,
             acquire: &mut AcquireSource<'_>,
         ) -> Result<bool> {
-            self.photos.load_native(
-                &mut self.working,
-                path,
-                revision,
-                cache,
-                engine,
-                purpose,
-                acquire,
-            )
+            self.photos
+                .load_native(&mut self.working, path, cache, engine, purpose, acquire)
         }
         fn native(&self, path: &Path) -> Option<&NativePhoto> {
             self.photos.native(&self.working, path)
@@ -463,8 +472,8 @@ mod tests {
         fn memory_resources(
             &self,
             engine: &Engine,
-            reservation: &foveonic::render::MemoryReservation,
-        ) -> foveonic::render::MemoryResources {
+            reservation: &crate::render::MemoryReservation,
+        ) -> crate::render::MemoryResources {
             engine.memory_resources(&self.working, reservation)
         }
         fn shared_source(&self, path: &Path, origin: &SourceOrigin) -> Option<Arc<Source>> {
@@ -477,8 +486,8 @@ mod tests {
             &mut self,
             engine: &Engine,
             target: u64,
-            reservation: &foveonic::render::MemoryReservation,
-        ) -> foveonic::render::MemoryTrim {
+            reservation: &crate::render::MemoryReservation,
+        ) -> crate::render::MemoryTrim {
             let trim = engine.trim_memory(&mut self.working, target, reservation);
             self.photos.prune(&self.working);
             trim
@@ -497,12 +506,11 @@ mod tests {
             acquire: &mut AcquireSource<'_>,
             progress: &dyn Fn(RenderProgress),
         ) -> Result<RenderOutcome> {
-            let (id, path, identity, metadata, revision) = (
+            let (id, path, identity, metadata) = (
                 loaded.id,
                 loaded.path.clone(),
                 loaded.identity.clone(),
                 loaded.metadata.clone(),
-                loaded.revision,
             );
             let mut next = Some(loaded);
             for refresh in [false, true] {
@@ -512,7 +520,6 @@ mod tests {
                     identity: identity.clone(),
                     id,
                     source: None,
-                    revision,
                 });
                 match self.photos.ready_reduced(
                     &mut self.working,
@@ -578,7 +585,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn newly_prepared_cancelled_sensor_data_remains_accounted_and_retries_without_reloading() {
-        let root = foveonic::test_originals();
+        let root = crate::test_originals();
         let path = root.join("blue-parking-sign.x3f");
         let engine = Engine::new().unwrap();
         let cache = Cache::new();
@@ -589,7 +596,7 @@ mod tests {
         let source_lifetime = Arc::downgrade(&original);
         let mut acquired = Some(original);
         let loaded = photos
-            .load_reduced(&path, 1, &cache, &engine, &mut |_, _| Ok(acquired.take()))
+            .load_reduced(&path, &cache, &engine, &mut |_| Ok(acquired.take()))
             .unwrap()
             .unwrap();
         let prepared = std::cell::Cell::new(false);
@@ -605,7 +612,7 @@ mod tests {
                     ready
                 },
                 &mut Profile::default(),
-                &mut |_, _| panic!("source already acquired"),
+                &mut |_| panic!("source already acquired"),
                 &|_| {},
             )
             .unwrap();
@@ -623,7 +630,7 @@ mod tests {
                 > 0
         );
         let loaded = photos
-            .load_reduced(&path, 2, &cache, &engine, &mut |_, _| {
+            .load_reduced(&path, &cache, &engine, &mut |_| {
                 panic!("prepared sensor data must be reused")
             })
             .unwrap()
@@ -636,7 +643,7 @@ mod tests {
                 Purpose::Edit,
                 &|| false,
                 &mut Profile::default(),
-                &mut |_, _| panic!("prepared sensor data must be reused"),
+                &mut |_| panic!("prepared sensor data must be reused"),
                 &|_| {},
             )
             .unwrap()
@@ -664,32 +671,31 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn reduced_photo_switches_reprepare_and_native_promotion_match_fresh() {
-        let root = foveonic::test_originals();
+        let root = crate::test_originals();
         let paths = [
             root.join("blue-parking-sign.x3f"),
             root.join("merrill-hazy-coast.x3f"),
         ];
         let engine = Engine::new().unwrap();
         let cache = Cache::new();
-        cache.configure(foveonic::disk_cache::Settings {
+        cache.configure(crate::disk_cache::Settings {
             enabled: false,
             ..Default::default()
         });
         let mut photos = TestPhotos::default();
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.working_scale = Scale::new(8).unwrap();
-        settings.recipe.reconstruction = Some(Default::default());
         settings.parameters.dehaze_estimate = true;
         settings.recipe.dehaze.shadow = None;
         for (round, index) in [0, 1, 0, 1, 0].into_iter().enumerate() {
             let path = &paths[index];
             settings.recipe.exposure = round as f32 * 0.1;
             if round == 4 {
-                settings.recipe.reconstruction.as_mut().unwrap().chroma = 4;
+                settings.recipe.noise.chroma = 4;
             }
             let loaded = photos
-                .load_reduced(path, 0, &cache, &engine, &mut |path, _| {
-                    cache.open(path, |_| {}).map(Some)
+                .load_reduced(path, &cache, &engine, &mut |path| {
+                    cache.open(path, OpenFor::Display, |_| {}).map(Some)
                 })
                 .unwrap()
                 .expect("ready source");
@@ -702,7 +708,7 @@ mod tests {
                     Purpose::Edit,
                     &|| false,
                     &mut Profile::default(),
-                    &mut |path, _| cache.open(path, |_| {}).map(Some),
+                    &mut |path| cache.open(path, OpenFor::Display, |_| {}).map(Some),
                     &|_| {},
                 )
                 .unwrap()
@@ -719,7 +725,7 @@ mod tests {
             let Content::Image(image) = artifact.content else {
                 panic!("expected image");
             };
-            let verifier = engine.executor(foveonic::priority::Priority::Viewport);
+            let verifier = engine.executor(crate::priority::Priority::Viewport);
             let fresh = verifier
                 .render_artifacts(
                     &Source::open(path).unwrap(),
@@ -742,14 +748,9 @@ mod tests {
         }
         assert_eq!(photos.working.len(), 2);
         assert!(photos
-            .load_native(
-                &paths[0],
-                0,
-                &cache,
-                &engine,
-                Purpose::Edit,
-                &mut |path, _| cache.open(path, |_| {}).map(Some)
-            )
+            .load_native(&paths[0], &cache, &engine, Purpose::Edit, &mut |path| cache
+                .open(path, OpenFor::Display, |_| {})
+                .map(Some))
             .unwrap());
         let mut full = settings.clone();
         full.parameters.working_scale = Scale::NATIVE;
@@ -768,8 +769,8 @@ mod tests {
         let mut active_haze = settings.clone();
         active_haze.recipe.dehaze.amount = 10.;
         let loaded = photos
-            .load_reduced(&paths[0], 0, &cache, &engine, &mut |path, _| {
-                cache.open(path, |_| {}).map(Some)
+            .load_reduced(&paths[0], &cache, &engine, &mut |path| {
+                cache.open(path, OpenFor::Display, |_| {}).map(Some)
             })
             .unwrap()
             .expect("ready source");
@@ -781,7 +782,7 @@ mod tests {
                 Purpose::Edit,
                 &|| false,
                 &mut Profile::default(),
-                &mut |path, _| cache.open(path, |_| {}).map(Some),
+                &mut |path| cache.open(path, OpenFor::Display, |_| {}).map(Some),
                 &|_| {},
             )
             .unwrap()
@@ -789,8 +790,8 @@ mod tests {
             .is_some());
         assert!(photos.native(&paths[0]).is_some());
         let loaded = photos
-            .load_reduced(&paths[0], 0, &cache, &engine, &mut |path, _| {
-                cache.open(path, |_| {}).map(Some)
+            .load_reduced(&paths[0], &cache, &engine, &mut |path| {
+                cache.open(path, OpenFor::Display, |_| {}).map(Some)
             })
             .unwrap()
             .expect("ready source");
@@ -802,7 +803,7 @@ mod tests {
                 Purpose::Edit,
                 &|| false,
                 &mut Profile::default(),
-                &mut |path, _| cache.open(path, |_| {}).map(Some),
+                &mut |path| cache.open(path, OpenFor::Display, |_| {}).map(Some),
                 &|_| {},
             )
             .unwrap()
@@ -818,7 +819,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn native_photo_return_reuses_source_and_replacement_invalidates_both_grids() {
-        let root = foveonic::test_originals();
+        let root = crate::test_originals();
         let directory = tempfile::tempdir().unwrap();
         let a = directory.path().join("a.x3f");
         let b = directory.path().join("b.x3f");
@@ -832,9 +833,9 @@ mod tests {
         let mut saved = Vec::new();
         for path in [&a, &b] {
             assert!(photos
-                .load_native(path, 0, &cache, &engine, Purpose::Edit, &mut |path, _| {
+                .load_native(path, &cache, &engine, Purpose::Edit, &mut |path| {
                     acquired += 1;
-                    cache.open(path, |_| {}).map(Some)
+                    cache.open(path, OpenFor::Display, |_| {}).map(Some)
                 })
                 .unwrap());
             let artifacts = photos
@@ -864,7 +865,7 @@ mod tests {
         assert_eq!(trim.over_target_bytes, 0);
         for (index, path) in [&a, &b, &a].into_iter().enumerate() {
             assert!(photos
-                .load_native(path, 1, &cache, &engine, Purpose::Edit, &mut |_, _| panic!(
+                .load_native(path, &cache, &engine, Purpose::Edit, &mut |_| panic!(
                     "retained native source must not be acquired again"
                 ))
                 .unwrap());
@@ -888,7 +889,7 @@ mod tests {
                 engine.readback_image(&saved[index % 2]).unwrap()
             );
         }
-        let verifier = engine.executor(foveonic::priority::Priority::Viewport);
+        let verifier = engine.executor(crate::priority::Priority::Viewport);
         let fresh = verifier
             .render_artifacts(
                 &Source::open(&a).unwrap(),
@@ -909,7 +910,7 @@ mod tests {
         let a_origin = photos.native(&a).unwrap().source().origin().clone();
         let native_source = photos.shared_source(&a, &a_origin).unwrap();
         let loaded = photos
-            .load_reduced(&a, 2, &cache, &engine, &mut |_, _| {
+            .load_reduced(&a, &cache, &engine, &mut |_| {
                 panic!("reduced preparation should share the native source")
             })
             .unwrap()
@@ -926,7 +927,7 @@ mod tests {
                 Purpose::Edit,
                 &|| false,
                 &mut Profile::default(),
-                &mut |_, _| panic!("shared source"),
+                &mut |_| panic!("shared source"),
                 &|_| {},
             )
             .unwrap()
@@ -942,15 +943,15 @@ mod tests {
         drop(replacement);
         assert_ne!(replacement_origin, a_origin);
         let verified = Cache::new();
-        verified.configure(foveonic::disk_cache::Settings::default());
+        verified.configure(crate::disk_cache::Settings::default());
         // Any use checks the original, which records its new identity.
         assert!(verified.selection(&a).is_none());
         assert_eq!(verified.source_origin(&a), Some(replacement_origin.clone()));
         let mut replacement_acquisitions = 0;
         assert!(photos
-            .load_native(&a, 3, &verified, &engine, Purpose::Edit, &mut |path, _| {
+            .load_native(&a, &verified, &engine, Purpose::Edit, &mut |path| {
                 replacement_acquisitions += 1;
-                verified.open(path, |_| {}).map(Some)
+                verified.open(path, OpenFor::Display, |_| {}).map(Some)
             })
             .unwrap());
         assert_eq!(replacement_acquisitions, 1);

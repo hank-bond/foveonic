@@ -15,10 +15,13 @@ fn mixing_controls_validate_and_keep_pure_layers() {
         }
         .validate()
         .unwrap();
-        assert_eq!(Controls::normalized_mix(mix).unwrap(), mix);
+        assert_eq!(
+            crate::render::MonochromeControls::normalized_mix(mix).unwrap(),
+            mix
+        );
     }
     for mix in [[0.; 3], [-1., 1., 1.], [f32::NAN, 0., 1.]] {
-        assert!(Controls::normalized_mix(mix).is_err());
+        assert!(crate::render::MonochromeControls::normalized_mix(mix).is_err());
         assert!(Controls {
             mix,
             ..Default::default()
@@ -27,7 +30,7 @@ fn mixing_controls_validate_and_keep_pure_layers() {
         .is_err());
     }
     assert_eq!(
-        Controls::normalized_mix([2., 1., 1.]).unwrap(),
+        crate::render::MonochromeControls::normalized_mix([2., 1., 1.]).unwrap(),
         [0.5, 0.25, 0.25]
     );
 }

@@ -33,10 +33,8 @@ impl Method {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(foveonic_derive::ControlInputs)]
-#[control_prefix("/photographic/sharpening")]
+#[control_prefix("/detail/sharpening/universal")]
 pub struct Sharpening {
-    #[control]
-    pub method: Method,
     #[control(0. ..=4.)]
     pub amount: f32,
     /// Gaussian sigma in native image pixels.
@@ -51,7 +49,6 @@ pub struct Sharpening {
 impl Default for Sharpening {
     fn default() -> Self {
         Self {
-            method: Method::Reference,
             amount: 0.,
             radius: 0.8,
             threshold: 0.01,
@@ -60,9 +57,6 @@ impl Default for Sharpening {
     }
 }
 impl Sharpening {
-    pub fn is_active(self) -> bool {
-        self.method == Method::Universal && self.amount != 0.
-    }
     pub(crate) fn validate(self) -> Result<()> {
         if !self.controls_in_range() {
             return Err("invalid universal sharpening controls".into());
@@ -83,7 +77,6 @@ pub struct Controls {
     pub color_editor: super::color_editor::Controls,
     /// Neutral-centered multiscale local contrast, independent of reconstruction.
     pub local_contrast: f32,
-    pub sharpening: Sharpening,
 }
 impl Controls {
     pub(crate) fn validate(self) -> Result<()> {
@@ -95,7 +88,7 @@ impl Controls {
         if !(-1. ..=1.).contains(&self.local_contrast) {
             return Err("local contrast must be in -1..1".into());
         }
-        self.sharpening.validate()
+        Ok(())
     }
 }
 

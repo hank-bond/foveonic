@@ -17,7 +17,7 @@ use std::sync::Arc;
 fn edits() -> Vec<(&'static str, RenderRequest)> {
     let plain = || {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.sharpen_amount = Some(0.75);
+        settings.recipe.detail.sharpening.camera_amount = Some(0.75);
         settings
     };
     let edit = |name, change: fn(&mut RenderRequest)| {
@@ -28,11 +28,8 @@ fn edits() -> Vec<(&'static str, RenderRequest)> {
     vec![
         ("plain", plain()),
         edit("noise", |s| {
-            s.recipe.reconstruction = Some(crate::noise::Controls {
-                chroma: 4,
-                luminance: 4,
-                ..Default::default()
-            })
+            s.recipe.noise.chroma = 4;
+            s.recipe.noise.color_luminance = 4;
         }),
         edit("local contrast", |s| {
             s.recipe.tone_enabled = true;
@@ -40,17 +37,19 @@ fn edits() -> Vec<(&'static str, RenderRequest)> {
             s.recipe.photographic.local_contrast = 0.4;
         }),
         edit("universal sharpening", |s| {
-            s.recipe.sharpening_enabled = true;
-            s.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-            s.recipe.photographic.sharpening.amount = 1.;
-            s.recipe.photographic.sharpening.radius = 2.;
+            s.recipe.detail.sharpening.enabled = true;
+            s.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+            s.recipe.detail.sharpening.universal.amount = 1.;
+            s.recipe.detail.sharpening.universal.radius = 2.;
         }),
         edit("colour editor", |s| {
             s.recipe.color_editor_enabled = true;
             s.recipe.photographic.color_editor.bands[0].lightness = 0.5;
             s.recipe.photographic.color_editor.bands[3].saturation = 0.4;
         }),
-        edit("shadows", |s| s.recipe.neutralize_shadows.strength = 0.8),
+        edit("shadows", |s| {
+            s.recipe.noise.neutralize_shadows.strength = 0.8
+        }),
         edit("adaptive tone", |s| {
             s.recipe.tone_enabled = true;
             s.recipe.photographic.tone_method = PhotographicMethod::Universal;
@@ -65,11 +64,11 @@ fn edits() -> Vec<(&'static str, RenderRequest)> {
         edit("dehaze", |s| s.recipe.dehaze.amount = 35.),
         edit("monochrome", |s| {
             s.recipe.rendering = Rendering::Monochrome;
-            s.recipe.monochrome.noise = 2;
-            s.recipe.monochrome.texture.fine = 1.5;
-            s.recipe.monochrome.texture.coarse = 0.5;
-            s.recipe.monochrome.texture.fine_size = 2.;
-            s.recipe.monochrome.texture.coarse_size = 2.;
+            s.recipe.noise.monochrome_luminance = 2;
+            s.recipe.detail.restoration.texture.fine = 1.5;
+            s.recipe.detail.restoration.texture.coarse = 0.5;
+            s.recipe.detail.restoration.texture.fine_size = 2.;
+            s.recipe.detail.restoration.texture.coarse_size = 2.;
         }),
         edit("authored crop", |s| {
             s.recipe.crop.bounds = [0.1, 0.15, 0.85, 0.9]

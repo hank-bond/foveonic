@@ -15,13 +15,13 @@ pub(super) fn outputs(settings: &RenderRequest) -> Vec<&'static str> {
         }
     }
     names.push("calibration.layers");
-    if settings.recipe.repair.is_some() {
+    if settings.parameters.processing_sections.corrections {
         names.push("repair.layers");
     }
     if settings.recipe.highlight_restoration {
         names.extend(["highlight.layers", "highlight.density"]);
     }
-    if settings.recipe.despeckle {
+    if settings.recipe.noise.speckles.enabled {
         names.push("despeckle.layers");
     }
     if settings.reference_rows_selected() {
@@ -35,13 +35,13 @@ pub(super) fn outputs(settings: &RenderRequest) -> Vec<&'static str> {
         if settings.reference_banding_selected() {
             names.push("mono.column");
         }
-        if settings.parameters.processing_sections.noise && settings.recipe.monochrome.noise > 0 {
+        if settings.noise_enabled() && settings.recipe.noise.monochrome_luminance > 0 {
             names.push("mono.filtered");
         }
-        if settings.recipe.despeckle {
+        if settings.recipe.noise.speckles.enabled {
             names.push("mono.despeckle");
         }
-        if settings.recipe.monochrome.has_texture_output() {
+        if settings.recipe.monochrome_controls().has_texture_output() {
             names.push("mono.texture");
         }
         names.extend(["detail.signal", "monochrome.rgb"]);
@@ -69,7 +69,7 @@ pub(super) fn outputs(settings: &RenderRequest) -> Vec<&'static str> {
     if settings.recipe.merrill_reconstruction().is_some() {
         names.extend(["reconstruction.rgb", "detail.signal"]);
     }
-    if !settings.recipe.neutralize_shadows.is_neutral() {
+    if !settings.recipe.noise.neutralize_shadows.is_neutral() {
         names.extend(["shadow-neutralize.input", "shadow-neutralize.rgb"]);
     }
     names.push("tone.rgb");
@@ -99,9 +99,12 @@ pub(super) fn comparison(settings: &RenderRequest, output: &str) -> Option<&'sta
         ("row-guard.layers", settings.directional_banding_selected()),
         ("multiscale.layers", settings.multiscale_noise_selected()),
         ("calibration.layers", true),
-        ("repair.layers", settings.recipe.repair.is_some()),
+        (
+            "repair.layers",
+            settings.parameters.processing_sections.corrections,
+        ),
         ("highlight.layers", settings.recipe.highlight_restoration),
-        ("despeckle.layers", settings.recipe.despeckle),
+        ("despeckle.layers", settings.recipe.noise.speckles.enabled),
         ("banding.layers", settings.reference_rows_selected()),
     ] {
         if enabled {
@@ -117,12 +120,11 @@ pub(super) fn comparison(settings: &RenderRequest, output: &str) -> Option<&'sta
         } else {
             "mono.mix"
         };
-        let filtered =
-            settings.parameters.processing_sections.noise && settings.recipe.monochrome.noise > 0;
+        let filtered = settings.noise_enabled() && settings.recipe.noise.monochrome_luminance > 0;
         let clean = if filtered { "mono.filtered" } else { column };
         return match output {
             "column.layers" if settings.directional_banding_selected() => Some(input),
-            "mono.texture" => Some(if settings.recipe.despeckle {
+            "mono.texture" => Some(if settings.recipe.noise.speckles.enabled {
                 "mono.despeckle"
             } else {
                 clean
@@ -130,7 +132,7 @@ pub(super) fn comparison(settings: &RenderRequest, output: &str) -> Option<&'sta
             "mono.directional" => Some("mono.mix"),
             "mono.column" if settings.reference_banding_selected() => Some("mono.mix"),
             "mono.filtered" if filtered => Some(column),
-            "mono.despeckle" if settings.recipe.despeckle => Some(clean),
+            "mono.despeckle" if settings.recipe.noise.speckles.enabled => Some(clean),
             "sharpen.rgb" if settings.recipe.sharpen_selected() => Some("monochrome.rgb"),
             _ => None,
         };
@@ -151,7 +153,7 @@ pub(super) fn comparison(settings: &RenderRequest, output: &str) -> Option<&'sta
         // to compare against.
         "reconstruction.rgb" => None,
         "sharpen.rgb" if settings.recipe.sharpen_selected() => {
-            Some(if !settings.recipe.neutralize_shadows.is_neutral() {
+            Some(if !settings.recipe.noise.neutralize_shadows.is_neutral() {
                 "shadow-neutralize.rgb"
             } else if settings.recipe.merrill_reconstruction().is_some() {
                 "reconstruction.rgb"

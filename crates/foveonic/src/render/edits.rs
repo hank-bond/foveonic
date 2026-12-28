@@ -43,16 +43,17 @@ pub fn editing_defaults(settings: &Recipe, metadata: &Metadata) -> crate::source
     let family = super::family_of(metadata)?;
     let mut reset = family.editing_defaults(&metadata.record, settings.rendering)?;
     let mut automatic = settings.clone();
-    automatic.sharpening_enabled = true;
-    automatic.sharpen_amount = None;
-    reset.sharpen_amount = automatic.effective_sharpen_amount(metadata).ok();
-    if super::controls::offers_control(family.id(), "/color_dq_gain") {
-        automatic.color_dq_gain = None;
-        reset.color_dq_gain = automatic.effective_color_dq_gain(metadata).ok();
-    }
+    automatic.detail.sharpening.enabled = true;
+    automatic.detail.sharpening.method = super::PhotographicMethod::Reference;
+    automatic.detail.sharpening.camera_amount = None;
+    reset.detail.sharpening.camera_amount = automatic.effective_sharpen_amount(metadata).ok();
     reset.highlight_threshold_ev = Some(0.);
     reset.highlight_amount.get_or_insert(1.);
-    reset.monochrome_smooth_crisp.get_or_insert(0.5);
+    reset
+        .detail
+        .restoration
+        .monochrome_smooth_crisp
+        .get_or_insert(0.5);
     reset.dehaze.shadow = None;
     Ok(reset)
 }
@@ -66,17 +67,39 @@ pub fn numeric_settings(
 ) -> Recipe {
     let mut numeric = settings.clone();
     if let Some(d) = defaults {
-        numeric.sharpen_amount = numeric.sharpen_amount.or(d.sharpen_amount);
-        numeric.color_dq_gain = numeric.color_dq_gain.or(d.color_dq_gain);
+        numeric.detail.sharpening.camera_amount = numeric
+            .detail
+            .sharpening
+            .camera_amount
+            .or(d.detail.sharpening.camera_amount);
         numeric.highlight_threshold_ev =
             numeric.highlight_threshold_ev.or(d.highlight_threshold_ev);
         numeric.highlight_amount = numeric.highlight_amount.or(d.highlight_amount);
-        numeric.monochrome_smooth_crisp = numeric
+        numeric.detail.restoration.monochrome_smooth_crisp = numeric
+            .detail
+            .restoration
             .monochrome_smooth_crisp
-            .or(d.monochrome_smooth_crisp);
+            .or(d.detail.restoration.monochrome_smooth_crisp);
     }
     if let Some(record) = record {
         numeric.exposure = settings.effective_exposure(record);
+        // These two amounts only need the capture summary, before calibration arrives.
+        let offered = |id| super::controls::offers(record.family, id);
+        let mono = &mut numeric.detail.restoration.monochrome_smooth_crisp;
+        if (settings.is_monochrome()
+            && mono.is_none()
+            && offered(super::Restoration::MONOCHROME_SMOOTH_CRISP.id))
+            || (numeric.highlight_amount.is_none() && offered("/highlight_amount"))
+        {
+            if let Ok(capture) =
+                super::family(record.family).editing_defaults(record, settings.rendering)
+            {
+                if settings.is_monochrome() {
+                    *mono = mono.or(capture.detail.restoration.monochrome_smooth_crisp);
+                }
+                numeric.highlight_amount = numeric.highlight_amount.or(capture.highlight_amount);
+            }
+        }
     }
     numeric
 }

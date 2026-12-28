@@ -140,7 +140,7 @@ fn box_contrast_regional_matches_full_at_the_right_edge() {
     ] {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.recipe.rendering = rendering;
-        settings.recipe.sharpening_enabled = sharpen;
+        settings.recipe.detail.sharpening.enabled = sharpen;
         let profile = check_regions(&engine, &mut session, settings, |width| width - 480);
         assert!(profile
             .nodes
@@ -161,7 +161,7 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
         for noise in [0, 2] {
             let mut settings = RenderRequest::new("Sunlight", "Standard");
             settings.recipe.rendering = Rendering::Monochrome;
-            settings.recipe.monochrome.noise = noise;
+            settings.recipe.noise.monochrome_luminance = noise;
             settings.recipe.monochrome.mix = [0.2, 0.3, 0.5];
             check_regions(&engine, &mut session, settings, |width| width / 2);
         }
@@ -189,7 +189,7 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     let engine = Engine::new().unwrap();
     let mut s = settings();
     s.recipe.color_mode = "unknown retained color mode".into();
-    s.recipe.reconstruction = Some(Default::default());
+    s.recipe.noise.enabled = true;
     let mut p = Profile::new(Mode::Gpu);
     let mixed = image(
         engine
@@ -242,7 +242,7 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     .iter()
     .any(|k| k.label() == t.stage)));
     assert_eq!(engine.readback_image(&mixed).unwrap(), before);
-    s.recipe.monochrome.noise = 0;
+    s.recipe.noise.monochrome_luminance = 0;
     let mut p = Profile::new(Mode::Gpu);
     let final_image = engine.render(&source, &s, &mut p).unwrap();
     neutral(&engine.readback_image(&final_image).unwrap());
@@ -264,7 +264,7 @@ fn mono_mix_noise_sharpen_and_mode_switches_match_fresh_and_retain_snapshots() {
     let mut session = NativePhoto::new(source());
     let mut s = settings();
     s.recipe.rendering = Rendering::Color;
-    s.recipe.reconstruction = Some(Default::default());
+    s.recipe.noise.enabled = true;
     let color = session_image(&engine, &mut session, &s);
     let color_bytes = engine.readback_image(&color).unwrap();
     let color_controls = s.clone();
@@ -275,13 +275,10 @@ fn mono_mix_noise_sharpen_and_mode_switches_match_fresh_and_retain_snapshots() {
         ([1. / 3.; 3], 2, 2, 0.),
     ] {
         s.recipe.rendering = Rendering::Monochrome;
-        s.recipe.monochrome = MonochromeControls {
-            mix,
-            noise,
-            banding,
-            ..Default::default()
-        };
-        s.recipe.sharpen_amount = Some(sharpen);
+        s.recipe.monochrome.mix = mix;
+        s.recipe.noise.monochrome_luminance = noise;
+        s.recipe.noise.banding.monochrome_amount = banding;
+        s.recipe.detail.sharpening.camera_amount = Some(sharpen);
         let cached = session_image(&engine, &mut session, &s);
         let cached_bytes = engine.readback_image(&cached).unwrap();
         neutral(&cached_bytes);
@@ -301,8 +298,9 @@ fn mono_mix_noise_sharpen_and_mode_switches_match_fresh_and_retain_snapshots() {
         let mut inactive = s.clone();
         inactive.recipe.color_mode = "unknown but inactive".into();
         inactive.recipe.saturation = 0.1;
-        inactive.recipe.reconstruction = None;
-        inactive.recipe.color_dq_gain = Some(1.9);
+        inactive.recipe.noise.chroma = 4;
+        inactive.recipe.noise.color_luminance = 0;
+        inactive.recipe.noise.banding.color_amount = 4;
         // The cache retains continuation boundaries, not every final image.
         // An inactive edit must cost no more than an identical-settings request.
         let before = engine.gpu_activity();
@@ -413,7 +411,7 @@ fn mono_tiff_and_dng_keep_neutral_samples_and_defer_only_presentation() {
     let engine = Engine::test_executor();
     let source = std::sync::Arc::new(source());
     let mut s = settings();
-    s.recipe.sharpen_amount = Some(0.75);
+    s.recipe.detail.sharpening.camera_amount = Some(0.75);
     let base = crate::dng::prepare_base(&engine, &source, &s, &mut Profile::default()).unwrap();
     let original = engine.readback_image(&base).unwrap();
     neutral(&original);
@@ -542,7 +540,7 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
     s.recipe.monochrome.mix = [0., 0., 1.];
     let mut session = NativePhoto::new(source.clone());
     let mut last = None;
-    s.recipe.monochrome.texture = Default::default();
+    s.recipe.detail.restoration.texture = Default::default();
     assert!(matches!(
         engine.render_artifacts(&source, &s, &["mono.texture"], &mut Profile::default()),
         Err(error) if error.to_string().contains("unavailable output mono.texture")
@@ -554,7 +552,7 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
         (0.5, 1.2, [0.5, 0., 0.5]),
     ] {
         s.recipe.photographic.color_editor.bands[0].lightness = sensitivity;
-        s.recipe.monochrome.texture.fine = fine;
+        s.recipe.detail.restoration.texture.fine = fine;
         s.recipe.monochrome.mix = mix;
         let cached = session_image(&engine, &mut session, &s);
         let cached_bytes = engine.readback_image(&cached).unwrap();
@@ -610,7 +608,7 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
         "DNG bakes sensitivity"
     );
     drop(plain);
-    s.recipe.monochrome.detail_enabled = false;
+    s.recipe.detail.restoration.enabled = false;
     let plain = engine
         .render_dng_base(&source, &s, &mut Profile::default())
         .unwrap();
@@ -618,4 +616,32 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
         neutral_sensitivity_bytes != engine.readback_image(&plain).unwrap(),
         "DNG retains technical detail"
     );
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn neutral_merrill_mono_detail_skips_texture_and_sharpening_dispatches() {
+    let source = source();
+    let engine = Engine::new().unwrap();
+    let mut request = settings();
+    for active in [false, true] {
+        request.recipe.detail.restoration.texture.fine = if active { 1.5 } else { 1. };
+        request.recipe.detail.sharpening.camera_amount = Some(if active { 1. } else { 0. });
+        let mut profile = Profile::new(Mode::Gpu);
+        engine.render(&source, &request, &mut profile).unwrap();
+        for kernel in [
+            shader::monochrome::texture::MONO_TEXTURE_EXTRACT,
+            shader::monochrome::texture::MONO_TEXTURE_BLUR,
+            shader::monochrome::texture::MONO_TEXTURE_APPLY,
+            shader::monochrome::mono::SIGNAL,
+            shader::finish::sharpen::MONOCHROME,
+        ] {
+            assert_eq!(
+                profile.gpu.iter().any(|t| t.stage == kernel.label()),
+                active,
+                "{}",
+                kernel.label()
+            );
+        }
+    }
 }

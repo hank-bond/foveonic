@@ -121,5 +121,5 @@ fn expand_inputs(item: DeriveInput) -> syn::Result<TokenStream> {
             pub(crate) fn controls_in_range(&self) -> bool { #(#checks)&&* }
         })
     };
-    Ok(quote! { impl #name { #(#inputs)* #validate } }.into())
+    Ok(quote! { impl #name { pub const CONTROL_PREFIX: &'static str = #prefix; #(#inputs)* #validate } }.into())
 }

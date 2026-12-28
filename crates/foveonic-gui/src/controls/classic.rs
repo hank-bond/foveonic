@@ -1,7 +1,6 @@
 //! Composes Classic controls using the camera's built-in reconstruction and corrections.
 
 use super::{common, sections};
-use crate::help;
 use crate::multi_edit_controls::field;
 use crate::preferences::EditingSection;
 use eframe::egui;
@@ -21,15 +20,14 @@ pub(super) fn show(
         common::rendering_controls(ui, settings, metadata, family.color_mode_active(settings));
     changed |= sections::show(
         ui,
+        settings,
         order,
         &[
             EditingSection::WhiteBalance,
-            EditingSection::Tone,
             EditingSection::Saturation,
             EditingSection::ColorEditor,
-            EditingSection::Noise,
-            EditingSection::Sharpening,
-            EditingSection::Corrections,
+            EditingSection::Dehaze,
+            EditingSection::HighlightRecovery,
         ],
         menus,
         |ui, section| match section {
@@ -39,51 +37,28 @@ pub(super) fn show(
                 metadata,
                 family.white_balance_active(settings),
             ),
-            EditingSection::Tone => common::tone(ui, settings, family),
             EditingSection::Saturation => super::saturation::show(ui, settings),
             EditingSection::ColorEditor => {
                 super::color_editor::show(ui, settings, &mut *range_preview)
             }
-            EditingSection::Noise => common::reconstruction(ui, settings),
-            EditingSection::Sharpening => common::sharpening(ui, settings),
-            EditingSection::Corrections => corrections(ui, settings, family),
+            EditingSection::Dehaze => super::dehaze::show(ui, settings),
+            EditingSection::HighlightRecovery => highlights(ui, settings, family),
             _ => false,
         },
     );
     changed
 }
 
-fn corrections(
-    ui: &mut egui::Ui,
-    settings: &Recipe,
-    family: &dyn foveonic::render::Family,
-) -> bool {
-    let mut changed = common::section_switch(
-        ui,
-        EditingSection::Corrections,
-        "Corrections",
-        field::CORRECTIONS_ENABLED,
-        settings.corrections_enabled,
-    );
-    ui.add_enabled_ui(settings.corrections_enabled, |ui| {
-        changed |= super::dehaze::show(ui, settings);
-        changed |= ui
-            .add_enabled_ui(family.highlights_active(settings), |ui| {
-                common::checkbox(
-                    ui,
-                    "Highlights",
-                    field::HIGHLIGHT_RESTORATION,
-                    settings.highlight_restoration,
-                )
-                .changed()
-            })
-            .inner;
-        let advanced = crate::widgets::disclosure(
+fn highlights(ui: &mut egui::Ui, settings: &Recipe, family: &dyn foveonic::render::Family) -> bool {
+    common::highlight_header(ui);
+    ui.add_enabled_ui(family.highlights_active(settings), |ui| {
+        common::checkbox(
             ui,
-            egui::CollapsingHeader::new("Advanced").id_salt("advanced-corrections"),
-            |ui| changed |= common::pixel_corrections(ui, settings),
-        );
-        help::control(advanced.header_response, "Advanced corrections");
-    });
-    changed
+            "Highlights",
+            field::HIGHLIGHT_RESTORATION,
+            Some(settings.highlight_restoration),
+        )
+        .changed()
+    })
+    .inner
 }

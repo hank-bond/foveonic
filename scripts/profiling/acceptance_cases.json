@@ -174,7 +174,7 @@
       "flag": "EDITOR",
       "terminal": "final-neutral",
       "minimum": 1,
-      "evidence": "Captures detail, RGB, layers and repair editor states after readiness checks."
+      "evidence": "Captures detail, RGB, layers and default noise settings after readiness checks."
     },
     {
       "id": "smoke-noise",
@@ -210,7 +210,7 @@
       "flag": "REPAIR",
       "terminal": "final-default",
       "minimum": 1,
-      "evidence": "Captures repair before/after and default states after readiness checks."
+      "evidence": "Captures speckle suppression before/after and default states after readiness checks."
     },
     {
       "id": "smoke-tiger",
@@ -695,11 +695,11 @@
         "Captures direct color edits, settings and exit with input/readiness checks.",
         "Captures grading modes, mask, editor and monochrome after readiness checks.",
         "Captures auto exposure modes, bracket and manual transition after readiness checks.",
-        "Captures detail, RGB, layers and repair editor states after readiness checks.",
+        "Captures detail, RGB, layers and default noise settings after readiness checks.",
         "Captures noise and color processing states, scopes and zoom after readiness checks.",
         "Captures a sequence of detail levels after readiness checks.",
         "Captures despeckle before/after and disabled/default states after readiness checks.",
-        "Captures repair before/after and default states after readiness checks.",
+        "Captures speckle suppression before/after and default states after readiness checks.",
         "Captures Tiger recovery and reconstruction layers after readiness checks. Requires a Tiger source.",
         "Actual egui slider input and structured checks cover declared fixtures and configured recipes, not all conditional states."
       ]

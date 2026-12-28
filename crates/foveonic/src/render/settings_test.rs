@@ -119,38 +119,42 @@ fn reference_tone_bypasses_base_response_and_preserves_the_universal_selection()
 fn directional_banding_defaults_round_trip_and_retain_inactive_values() {
     let old = serde_json::from_str::<Recipe>("{}").unwrap().into_request();
     assert_eq!(
-        old.recipe.merrill_banding,
-        MerrillBandingControls::default()
+        old.recipe.noise.banding,
+        crate::render::MerrillBandingControls::default()
     );
-    assert!(old.recipe.merrill_banding.enabled);
+    assert!(old.recipe.noise.banding.enabled);
     assert_eq!(
-        old.recipe.merrill_banding.method,
+        old.recipe.noise.banding.method,
         crate::render::MerrillBandingMethod::Reference
     );
     assert_eq!(
         old.recipe
-            .merrill_banding
+            .noise
+            .banding
             .rows
             .bands
             .map(|b| (b.size, b.strength)),
         [(27, 1.), (119, 0.)]
     );
     assert_eq!(
-        old.recipe.merrill_banding.rows,
-        old.recipe.merrill_banding.columns
+        old.recipe.noise.banding.rows,
+        old.recipe.noise.banding.columns
     );
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.merrill_banding.enabled = false;
-    settings.recipe.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
-    settings.recipe.merrill_banding.columns.bands[1].size = 65;
-    settings.recipe.merrill_banding.columns.bands[1].strength = 0.7;
+    settings.recipe.noise.banding.enabled = false;
+    settings.recipe.noise.banding.method = crate::render::MerrillBandingMethod::Directional;
+    settings.recipe.noise.banding.columns.bands[1].size = 65;
+    settings.recipe.noise.banding.columns.bands[1].strength = 0.7;
     let restored =
         crate::sidecar::decode(&crate::sidecar::encode(&settings.recipe).unwrap()).unwrap();
     assert_eq!(settings.recipe, restored);
     assert_eq!(
         old.changed_parameters(&RenderRequest {
             recipe: crate::render::Recipe {
-                merrill_banding: settings.recipe.merrill_banding,
+                noise: Noise {
+                    banding: settings.recipe.noise.banding,
+                    ..old.recipe.noise
+                },
                 ..old.recipe.clone()
             },
             ..Default::default()
@@ -158,12 +162,14 @@ fn directional_banding_defaults_round_trip_and_retain_inactive_values() {
         ["merrill-banding"]
     );
     assert_eq!(
-        serde_json::to_value(settings.recipe.merrill_banding).unwrap()["method"],
+        serde_json::to_value(settings.recipe.noise.banding).unwrap()["method"],
         "directional"
     );
-    assert!(serde_json::from_str::<Recipe>(r#"{"merrill_banding":{"method":"unknown"}}"#).is_err());
+    assert!(
+        serde_json::from_str::<Recipe>(r#"{"noise":{"banding":{"method":"unknown"}}}"#).is_err()
+    );
     assert_eq!(
-        serde_json::from_str::<Recipe>(r#"{"merrill_banding":{"unknown":1}}"#).unwrap(),
+        serde_json::from_str::<Recipe>(r#"{"noise":{"banding":{"unknown":1}}}"#).unwrap(),
         Recipe::default()
     );
 }
@@ -172,35 +178,33 @@ fn directional_banding_defaults_round_trip_and_retain_inactive_values() {
 fn directional_banding_rejects_bad_sizes_order_and_strength_even_when_disabled() {
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     for size in [0, 1, 2, 4, 120, 121] {
-        settings.recipe.merrill_banding = Default::default();
-        settings.recipe.merrill_banding.enabled = false;
-        settings.recipe.merrill_banding.rows.bands[0].size = size;
+        settings.recipe.noise.banding = Default::default();
+        settings.recipe.noise.banding.enabled = false;
+        settings.recipe.noise.banding.rows.bands[0].size = size;
         assert!(settings.validate_values().is_err(), "size {size}");
     }
     for strength in [-0.01, 3.01, f32::NAN, f32::INFINITY] {
-        settings.recipe.merrill_banding = Default::default();
-        settings.recipe.merrill_banding.enabled = false;
-        settings.recipe.merrill_banding.columns.bands[1].strength = strength;
+        settings.recipe.noise.banding = Default::default();
+        settings.recipe.noise.banding.enabled = false;
+        settings.recipe.noise.banding.columns.bands[1].strength = strength;
         assert!(settings.validate_values().is_err(), "strength {strength}");
     }
-    settings.recipe.merrill_banding = Default::default();
-    settings.recipe.merrill_banding.rows.bands[0].size = 119;
+    settings.recipe.noise.banding = Default::default();
+    settings.recipe.noise.banding.rows.bands[0].size = 119;
     assert!(settings.validate_values().is_err());
-    settings.recipe.merrill_banding.rows.bands[0].size = 3;
-    settings.recipe.merrill_banding.rows.bands[1].size = 5;
+    settings.recipe.noise.banding.rows.bands[0].size = 3;
+    settings.recipe.noise.banding.rows.bands[1].size = 5;
     assert!(settings.validate_values().is_ok());
-    assert_eq!(settings.recipe.merrill_banding.rows.size_range(0), 3..=3);
-    assert_eq!(settings.recipe.merrill_banding.rows.size_range(1), 5..=119);
-    settings.recipe.merrill_banding.columns.bands[0].strength = 3.;
+    assert_eq!(settings.recipe.noise.banding.rows.size_range(0), 3..=3);
+    assert_eq!(settings.recipe.noise.banding.rows.size_range(1), 5..=119);
+    settings.recipe.noise.banding.columns.bands[0].strength = 3.;
     assert!(settings.validate_values().is_ok());
 }
 
 #[test]
 fn merrill_noise_method_defaults_and_round_trips_without_changing_inactive_controls() {
     assert_eq!(
-        serde_json::from_str::<Recipe>("{}")
-            .unwrap()
-            .merrill_noise_method,
+        serde_json::from_str::<Recipe>("{}").unwrap().noise.method,
         MerrillNoiseMethod::Reference
     );
     for (method, stored) in [
@@ -212,28 +216,32 @@ fn merrill_noise_method_defaults_and_round_trips_without_changing_inactive_contr
         ),
     ] {
         let settings = Recipe {
-            merrill_noise_method: method,
+            noise: Noise {
+                method,
+                enabled: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let encoded = serde_json::to_value(&settings).unwrap();
-        assert_eq!(encoded["merrill_noise_method"], stored);
+        assert_eq!(encoded["noise"]["method"], stored);
         let restored: Recipe = serde_json::from_value(encoded).unwrap();
         assert_eq!(restored, settings);
-        assert!(restored.reconstruction.is_none());
+        assert!(!restored.noise.enabled);
     }
-    assert!(serde_json::from_str::<Recipe>(r#"{"merrill_noise_method":"unrecognized"}"#).is_err());
+    assert!(serde_json::from_str::<Recipe>(r#"{"noise":{"method":"unrecognized"}}"#).is_err());
 }
 
 #[test]
 fn merrill_noise_method_changes_have_a_distinct_interactive_identity() {
     let settings = RenderRequest::default();
     let mut edited = settings.clone();
-    edited.recipe.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
+    edited.recipe.noise.method = MerrillNoiseMethod::MultiscaleRows;
     assert_eq!(
         settings.changed_parameters(&edited),
         ["merrill-noise-method"]
     );
-    edited.recipe.merrill_noise_method = MerrillNoiseMethod::MultiscaleRowsAndColumns;
+    edited.recipe.noise.method = MerrillNoiseMethod::MultiscaleRowsAndColumns;
     assert_eq!(
         settings.changed_parameters(&edited),
         ["merrill-noise-method"]
@@ -245,25 +253,28 @@ fn monochrome_native_methods_follow_mono_noise_and_independent_banding_policy() 
     let mut settings = RenderRequest {
         recipe: crate::render::Recipe {
             rendering: Rendering::Monochrome,
-            merrill_noise_method: MerrillNoiseMethod::MultiscaleRows,
+            noise: Noise {
+                method: MerrillNoiseMethod::MultiscaleRows,
+                ..Default::default()
+            },
             ..crate::render::Recipe::default()
         },
         ..Default::default()
     };
-    assert!(settings.recipe.reconstruction.is_none());
+    assert!(settings.recipe.noise.enabled);
     assert!(settings.multiscale_noise_selected());
     assert!(settings.reference_banding_selected());
     assert_eq!(
         settings.reference_rows_selected(),
-        settings.recipe.row_correction
+        settings.recipe.noise.banding.row_correction
     );
-    settings.recipe.monochrome.noise = 0;
+    settings.recipe.noise.monochrome_luminance = 0;
     assert!(
         settings.multiscale_noise_selected(),
         "the reference amount must not disable the native method"
     );
-    settings.recipe.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
-    settings.recipe.monochrome.banding = 4;
+    settings.recipe.noise.banding.method = crate::render::MerrillBandingMethod::Directional;
+    settings.recipe.noise.banding.monochrome_amount = 4;
     assert!(settings.directional_banding_selected());
     assert!(!settings.reference_banding_selected());
     assert!(!settings.reference_rows_selected());
@@ -271,19 +282,19 @@ fn monochrome_native_methods_follow_mono_noise_and_independent_banding_policy() 
         settings.recipe.sensor_noise_controls().banding,
         crate::noise::Controls::default().banding
     );
-    settings.recipe.merrill_noise_method = MerrillNoiseMethod::Reference;
+    settings.recipe.noise.method = MerrillNoiseMethod::Reference;
     assert!(settings.directional_banding_selected());
     assert!(!settings.multiscale_noise_selected());
-    settings.recipe.merrill_banding.enabled = false;
+    settings.recipe.noise.banding.enabled = false;
     assert!(!settings.directional_banding_selected());
-    settings.recipe.merrill_banding.enabled = true;
-    settings.recipe.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
+    settings.recipe.noise.banding.enabled = true;
+    settings.recipe.noise.method = MerrillNoiseMethod::MultiscaleRows;
     settings.parameters.processing_sections.noise = false;
     assert!(!settings.multiscale_noise_selected());
     assert!(!settings.directional_banding_selected());
     assert!(!settings.reference_rows_selected());
     settings.parameters.processing_sections.noise = true;
-    settings.recipe.merrill_banding.method = crate::render::MerrillBandingMethod::Reference;
+    settings.recipe.noise.banding.method = crate::render::MerrillBandingMethod::Reference;
     assert_eq!(settings.recipe.sensor_noise_controls().banding, 4);
 }
 
@@ -399,18 +410,18 @@ fn classic_auto_sharpening_matches_recipe_default_without_merrill_descriptors() 
     metadata.redescribe();
     metadata.calibration.matrices.clear();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.sharpen_amount = None;
+    settings.recipe.detail.sharpening.camera_amount = None;
     assert_eq!(
         settings.recipe.effective_sharpen_amount(&metadata).unwrap(),
         1.
     );
-    settings.recipe.reconstruction = None;
+    settings.recipe.noise.enabled = false;
     assert_eq!(
         settings.recipe.effective_sharpen_amount(&metadata).unwrap(),
         1.
     );
     for amount in [0., 0.75, 2.] {
-        settings.recipe.sharpen_amount = Some(amount);
+        settings.recipe.detail.sharpening.camera_amount = Some(amount);
         assert_eq!(
             settings.recipe.effective_sharpen_amount(&metadata).unwrap(),
             amount
@@ -427,7 +438,7 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
     metadata.redescribe();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    assert_eq!(settings.recipe.sharpen_amount, None);
+    assert_eq!(settings.recipe.detail.sharpening.camera_amount, None);
     let camera_base = |settings: &RenderRequest, metadata: &Metadata| {
         crate::noise::couplings(
             metadata,
@@ -438,7 +449,7 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
         .sharpen_base
     };
     for choice in 0..=4 {
-        settings.recipe.reconstruction = Some(crate::noise::Controls {
+        settings.recipe.set_layer_controls(crate::noise::Controls {
             chroma: choice,
             luminance: 4 - choice,
             texture: crate::noise::TextureControls {
@@ -461,18 +472,18 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
             "export size does not change Auto"
         );
     }
-    settings.recipe.reconstruction = None;
+    settings.recipe.noise.enabled = false;
     // ISO 200 lies one third between the source knots, giving the base 1.75.
     assert_eq!(
         settings.recipe.effective_sharpen_amount(&metadata).unwrap(),
         1.75
     );
-    settings.recipe.sharpen_amount = Some(0.75);
+    settings.recipe.detail.sharpening.camera_amount = Some(0.75);
     assert_eq!(
         settings.recipe.effective_sharpen_amount(&metadata).unwrap(),
         0.75
     );
-    settings.recipe.sharpen_amount = None;
+    settings.recipe.detail.sharpening.camera_amount = None;
     let mut zero = metadata.clone();
     let table = zero
         .calibration
@@ -503,7 +514,7 @@ fn merrill_color_auto_sharpening_uses_the_camera_base_and_monochrome_a_fixed_one
 
 #[test]
 fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recipes() {
-    for amount in [None, Some(-1.), Some(0.), Some(0.75)] {
+    for amount in [None, Some(4.), Some(0.), Some(0.75)] {
         for destination in [
             None,
             Some(TiffColorSpace::Srgb),
@@ -511,7 +522,7 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
             Some(TiffColorSpace::ProPhotoRgb),
         ] {
             let mut settings = RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.sharpen_amount = amount;
+            settings.recipe.detail.sharpening.camera_amount = amount;
             let mut exported = settings.clone();
             exported.parameters.tiff_color_space = destination;
             let bytes = crate::sidecar::encode(&exported.recipe).unwrap();
@@ -522,48 +533,37 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
             );
         }
     }
-    let numeric =
-        br#"{"format":"foveonic-editing","version":1,"settings":{"sharpen_amount":0.75}}"#;
-    assert_eq!(
-        crate::sidecar::decode(numeric).unwrap().sharpen_amount,
-        Some(0.75)
-    );
-    let explicit_auto =
-        br#"{"format":"foveonic-editing","version":1,"settings":{"sharpen_amount":null}}"#;
-    assert_eq!(
-        crate::sidecar::decode(explicit_auto)
-            .unwrap()
-            .sharpen_amount,
-        None
-    );
-    for invalid in ["\"auto\"", "[]"] {
-        let json = format!(
-            r#"{{"format":"foveonic-editing","version":1,"settings":{{"sharpen_amount":{invalid}}}}}"#
-        );
-        assert!(crate::sidecar::decode(json.as_bytes()).is_err());
+    let decode = |sharpening: serde_json::Value| {
+        let file = serde_json::json!({
+            "format":"foveonic-editing", "version":2,
+            "recipe":{"detail":{"sharpening":sharpening}}
+        });
+        crate::sidecar::decode(&serde_json::to_vec(&file).unwrap())
+    };
+    for value in [Some(0.75), None, Some(0.)] {
+        let recipe = decode(serde_json::json!({"camera_amount":value})).unwrap();
+        assert_eq!(recipe.detail.sharpening.camera_amount, value);
     }
-    let unspecified = br#"{"format":"foveonic-editing","version":1,"settings":{}}"#;
+    for invalid in [serde_json::json!("auto"), serde_json::json!([])] {
+        assert!(decode(serde_json::json!({"camera_amount":invalid})).is_err());
+    }
     assert_eq!(
-        crate::sidecar::decode(unspecified).unwrap().sharpen_amount,
+        decode(serde_json::json!({}))
+            .unwrap()
+            .detail
+            .sharpening
+            .camera_amount,
         None
     );
-    let manual_off =
-        br#"{"format":"foveonic-editing","version":1,"settings":{"sharpen_amount":0}}"#;
-    assert_eq!(
-        crate::sidecar::decode(manual_off).unwrap().sharpen_amount,
-        Some(0.)
-    );
-    let bypass =
-        br#"{"format":"foveonic-editing","version":1,"settings":{"sharpening_enabled":false}}"#;
-    let bypass = crate::sidecar::decode(bypass).unwrap();
-    assert!(!bypass.sharpening_enabled);
+    let bypass = decode(serde_json::json!({"enabled":false})).unwrap();
+    assert!(!bypass.detail.sharpening.enabled);
     let saved: serde_json::Value =
         serde_json::from_slice(&crate::sidecar::encode(&bypass).unwrap()).unwrap();
-    assert_eq!(saved["settings"]["sharpening_enabled"], false);
-    assert!(saved["settings"].get("refinement_enabled").is_none());
+    assert_eq!(saved["recipe"]["detail"]["sharpening"]["enabled"], false);
+    assert!(saved.get("settings").is_none());
     let settings = RenderRequest::default();
     let mut edited = settings.clone();
-    edited.recipe.sharpen_amount = Some(0.);
+    edited.recipe.detail.sharpening.camera_amount = Some(0.);
     assert_eq!(settings.changed_parameters(&edited), ["sharpen"]);
     edited = settings.clone();
     edited.parameters.tiff_color_space = Some(TiffColorSpace::ProPhotoRgb);
@@ -643,41 +643,20 @@ fn preview_region_is_transient_and_invalidates_only_regional_work() {
 #[test]
 fn merrill_group_switches_keep_colordq_independent_of_detail() {
     let mut settings = super::RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     assert!(settings.recipe.color_dq_selected());
-    settings
-        .recipe
-        .reconstruction
-        .as_mut()
-        .unwrap()
-        .detail_enabled = false;
+    settings.recipe.detail.restoration.enabled = false;
     assert!(settings.recipe.color_dq_selected());
     assert!(settings.recipe.merrill_reconstruction().is_some());
-    settings
-        .recipe
-        .reconstruction
-        .as_mut()
-        .unwrap()
-        .noise_enabled = false;
+    settings.recipe.noise.enabled = false;
     assert!(!settings.recipe.color_dq_selected());
     assert!(settings.recipe.merrill_reconstruction().is_none());
-    settings
-        .recipe
-        .reconstruction
-        .as_mut()
-        .unwrap()
-        .detail_enabled = true;
+    settings.recipe.detail.restoration.enabled = true;
     assert!(!settings.recipe.color_dq_selected());
     assert!(settings.recipe.merrill_reconstruction().is_none());
-    settings
-        .recipe
-        .reconstruction
-        .as_mut()
-        .unwrap()
-        .texture
-        .fine = 0.8;
+    settings.recipe.detail.restoration.texture.fine = 0.8;
     assert!(settings.recipe.merrill_reconstruction().is_some());
-    settings.recipe.color_dq_gain = Some(0.7);
+    settings.recipe.noise.enabled = true;
     assert!(settings.recipe.color_dq_selected());
 }
 
@@ -688,16 +667,16 @@ fn section_bypasses_resolve_to_neutral_and_preserve_stored_edits() {
     settings.recipe.saturation = 1.3;
     settings.recipe.tone.contrast = 0.4;
     settings.recipe.tonal_ranges.shadows = 0.5;
-    settings.recipe.sharpen_amount = None;
+    settings.recipe.detail.sharpening.camera_amount = None;
     settings.recipe.tone_enabled = false;
-    settings.recipe.sharpening_enabled = false;
+    settings.recipe.detail.sharpening.enabled = false;
     let saved = settings.clone();
     let effective = settings.processing_settings(crate::source::ProcessingFamily::Classic);
     assert_eq!(effective.recipe.exposure, 0.);
     assert_eq!(effective.recipe.saturation, 1.3);
     assert_eq!(effective.recipe.tone, ToneControls::default());
     assert!(effective.recipe.tonal_ranges.is_neutral());
-    assert_eq!(effective.recipe.sharpen_amount, Some(0.));
+    assert_eq!(effective.recipe.detail.sharpening.camera_amount, Some(0.));
     assert_eq!(effective.recipe.color_mode, "Vivid");
     assert_eq!(settings, saved);
     assert!(!settings.recipe.sharpen_selected());
@@ -706,13 +685,13 @@ fn section_bypasses_resolve_to_neutral_and_preserve_stored_edits() {
         saved.recipe
     );
     settings.recipe.tone_enabled = true;
-    settings.recipe.sharpening_enabled = true;
+    settings.recipe.detail.sharpening.enabled = true;
     assert!(matches!(
         settings.processing_settings(crate::source::ProcessingFamily::Classic),
         std::borrow::Cow::Borrowed(_)
     ));
     assert_eq!(settings.recipe.exposure, saved.recipe.exposure);
-    assert_eq!(settings.recipe.sharpen_amount, None);
+    assert_eq!(settings.recipe.detail.sharpening.camera_amount, None);
 }
 
 #[test]
@@ -763,9 +742,9 @@ fn batch_section_exclusions_leave_authored_sidecars_and_values_unchanged() {
     settings.recipe.tonal_ranges.shadows = 0.4;
     settings.recipe.photographic.local_contrast = 0.6;
     settings.recipe.photographic.color_editor.bands[3].lightness = 0.8;
-    settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-    settings.recipe.photographic.sharpening.amount = 1.2;
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+    settings.recipe.detail.sharpening.universal.amount = 1.2;
+    settings.recipe.noise.enabled = true;
     let authored = serde_json::to_vec(&settings.recipe).unwrap();
     settings.parameters.processing_sections = ProcessingSections {
         tone: false,
@@ -777,19 +756,17 @@ fn batch_section_exclusions_leave_authored_sidecars_and_values_unchanged() {
         corrections: false,
     };
     let effective = settings.processing_settings(crate::source::ProcessingFamily::Classic);
-    assert!(!effective.recipe.tone_enabled && !effective.recipe.sharpening_enabled);
+    assert!(!effective.recipe.tone_enabled && !effective.recipe.detail.sharpening.enabled);
     assert_eq!(effective.recipe.exposure, 0.);
     assert!(effective.recipe.tonal_ranges.is_neutral());
     assert_eq!(effective.recipe.photographic.local_contrast, 0.);
-    assert_eq!(effective.recipe.photographic.sharpening.amount, 0.);
-    assert!(!effective.recipe.reconstruction.unwrap().noise_enabled);
-    assert!(!effective.recipe.reconstruction.unwrap().detail_enabled);
-    assert!(!effective.recipe.monochrome.detail_enabled);
-    assert!(effective.recipe.repair.is_none());
-    assert!(!effective.recipe.despeckle && !effective.recipe.highlight_restoration);
+    assert_eq!(effective.recipe.detail.sharpening.universal.amount, 0.);
+    assert!(!effective.recipe.noise.enabled);
+    assert!(!effective.recipe.detail.restoration.enabled);
+    assert!(!effective.recipe.noise.speckles.enabled && !effective.recipe.highlight_restoration);
     assert_eq!(serde_json::to_vec(&settings.recipe).unwrap(), authored);
     assert_eq!(settings.recipe.exposure, 0.5);
-    assert_eq!(settings.recipe.photographic.sharpening.amount, 1.2);
+    assert_eq!(settings.recipe.detail.sharpening.universal.amount, 1.2);
 }
 
 #[test]
@@ -836,27 +813,33 @@ fn merrill_speckles_follow_noise_scope_and_validate_controls() {
     assert!(
         s.processing_settings(ProcessingFamily::Merrill)
             .recipe
-            .despeckle
+            .noise
+            .speckles
+            .enabled
     );
     assert!(
         !s.processing_settings(ProcessingFamily::Classic)
             .recipe
-            .despeckle
+            .noise
+            .speckles
+            .enabled
     );
     s.parameters.processing_sections.noise = false;
     assert!(
         !s.processing_settings(ProcessingFamily::Merrill)
             .recipe
-            .despeckle
+            .noise
+            .speckles
+            .enabled
     );
-    assert!(s.recipe.despeckle);
+    assert!(s.recipe.noise.speckles.enabled);
     for threshold in [0., f32::NAN, 5.] {
-        s.recipe.merrill_speckles.threshold = threshold;
+        s.recipe.noise.speckles.threshold = threshold;
         assert!(s.validate_values().is_err());
     }
     s = original;
     for size in [0, 2, 4, 9] {
-        s.recipe.merrill_speckles.size = size;
+        s.recipe.noise.speckles.size = size;
         assert!(s.validate_values().is_err());
     }
 }
@@ -1041,15 +1024,10 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
 }
 
 #[test]
-fn corrections_bypass_is_saved_and_preserves_noise_and_authored_values() {
+fn batch_corrections_bypass_keeps_authored_values_and_noise() {
     use crate::source::ProcessingFamily;
-    let mut settings = RenderRequest {
-        recipe: crate::render::Recipe {
-            corrections_enabled: false,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let mut settings = RenderRequest::default();
+    settings.parameters.processing_sections.corrections = false;
     settings.recipe.dehaze.amount = 25.;
     settings.recipe.dehaze.shadow = None;
     let original = settings.clone();
@@ -1063,22 +1041,16 @@ fn corrections_bypass_is_saved_and_preserves_noise_and_authored_values() {
         assert!(!effective.parameters.processing_sections.corrections);
         assert_eq!(effective.recipe.dehaze.amount, 0.);
         assert!(!effective.recipe.highlight_restoration);
-        assert!(effective.recipe.repair.is_none());
         assert_eq!(
-            effective.recipe.despeckle,
-            family == ProcessingFamily::Merrill
+            effective.recipe.noise.speckles.enabled,
+            family != ProcessingFamily::Classic
         );
         assert_eq!(settings, original);
     }
     let restored =
         crate::sidecar::decode(&crate::sidecar::encode(&settings.recipe).unwrap()).unwrap();
     assert_eq!(restored, settings.recipe);
-    assert!(
-        serde_json::from_str::<Recipe>("{}")
-            .unwrap()
-            .corrections_enabled
-    );
-    settings.recipe.corrections_enabled = true;
+    settings.parameters.processing_sections.corrections = true;
     assert_eq!(
         settings
             .processing_settings(ProcessingFamily::Merrill)
@@ -1146,4 +1118,22 @@ fn a_dng_under_universal_saturation_keeps_no_saved_reference_amount() {
     settings.recipe.photographic.saturation_method = PhotographicMethod::Universal;
     assert_eq!(settings.recipe.reference_saturation(), 1.);
     assert_eq!(settings.dng_settings().recipe.reference_saturation(), 1.);
+}
+
+#[test]
+fn classic_despeckle_is_independent_of_filtering_and_follows_batch_corrections() {
+    use crate::source::ProcessingFamily;
+    for filtering in [false, true] {
+        for noise in [false, true] {
+            for corrections in [false, true] {
+                let mut request = RenderRequest::default();
+                request.recipe.noise.enabled = filtering;
+                request.parameters.processing_sections.noise = noise;
+                request.parameters.processing_sections.corrections = corrections;
+                let effective = request.processing_settings(ProcessingFamily::Classic);
+                assert_eq!(effective.recipe.noise.speckles.enabled, corrections);
+                assert_eq!(effective.noise_enabled(), filtering && noise);
+            }
+        }
+    }
 }

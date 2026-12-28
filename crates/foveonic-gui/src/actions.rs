@@ -162,16 +162,12 @@ impl App {
                 Edit::PasteSettings(text) => match clipboard_entries(&text) {
                     Ok(copied) => {
                         let paths = self.browser.processing_selection(self.selected.as_deref());
-                        let count = paths.len();
-                        let edited = self.multi_edit.apply(
-                            &paths,
-                            &copied,
-                            &|path| self.browser.record(path),
-                            &mut self.sidecars,
-                        );
+                        let edited = self.paste_entries(&paths, &copied);
                         changed |= edited.render_changed();
-                        for path in &paths {
-                            self.previews.invalidate_path(path);
+                        if self.sidecars.applying() {
+                            for path in &edited.changed_previews {
+                                self.previews.invalidate_path(path);
+                            }
                         }
                         if let Some(settings) = self.selected_settings().cloned() {
                             let family = self.selected_family();
@@ -184,9 +180,7 @@ impl App {
                                 family,
                             );
                         }
-                        self.activity
-                            .operation(format!("Applied settings to {count} photos"));
-                        self.report_kept(&edited.kept);
+                        self.report_paste();
                     }
                     Err(error) => {
                         self.fail(format!("Cannot paste settings: {error}"));
@@ -208,7 +202,7 @@ struct Clipboard {
 }
 
 /// The clipboard form's version. Another version is refused.
-const CLIPBOARD_VERSION: u32 = 1;
+const CLIPBOARD_VERSION: u32 = 2;
 
 fn clipboard_text(settings: &Recipe, family: ProcessingFamily) -> String {
     let clipboard = Clipboard {
@@ -235,20 +229,20 @@ mod tests {
         let mut source = Recipe::new("Shade", "Vivid");
         source.exposure = 0.7;
         source.tone_enabled = false;
-        source.merrill_noise_method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
+        source.noise.method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
 
         let text = clipboard_text(&source, ProcessingFamily::Quattro);
         let copied = clipboard_entries(&text).unwrap();
         assert_eq!(copied["/exposure"], 0.7);
         assert_eq!(copied["/tone_enabled"], false);
-        assert!(
-            !copied.contains_key("/merrill_noise_method"),
-            "not Quattro's"
-        );
+        assert!(!copied.contains_key("/noise/method"), "not Quattro's");
         assert!(!text.contains("working_scale"));
         assert!(clipboard_entries("ordinary clipboard text").is_err());
         assert!(clipboard_entries("{\"exposure\": 1}").is_err());
-        let newer = text.replace("\"foveonic_settings\": 1", "\"foveonic_settings\": 999");
-        assert!(clipboard_entries(&newer).is_err());
+        for version in [1, 999] {
+            let mut incompatible: serde_json::Value = serde_json::from_str(&text).unwrap();
+            incompatible["foveonic_settings"] = version.into();
+            assert!(clipboard_entries(&incompatible.to_string()).is_err());
+        }
     }
 }

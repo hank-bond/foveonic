@@ -851,6 +851,10 @@ pub mod storage {
     use std::io;
     use std::path::Path;
 
+    pub fn exists(path: &Path) -> io::Result<bool> {
+        Ok(page::stored(&path.to_string_lossy())?.is_some())
+    }
+
     pub fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
         let Some(bytes) = page::stored(&path.to_string_lossy())? else {
             return Ok(None);
@@ -862,6 +866,13 @@ pub mod storage {
             ));
         }
         Ok(Some(bytes))
+    }
+    // The page owns the chosen records and updates them without suspending.
+    pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if exists(path)? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        replace(path, bytes)
     }
     pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         page::store(&path.to_string_lossy(), bytes)

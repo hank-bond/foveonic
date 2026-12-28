@@ -36,6 +36,7 @@ fn photo(
         [
             ("CAMMODEL".into(), model.into()),
             ("EXPCOMP".into(), compensation.into()),
+            ("X3F_ADJUSTMENT_CHROMA_NOISE".into(), "0.75".into()),
         ]
         .into(),
     );
@@ -51,16 +52,6 @@ fn photo(
     )
 }
 
-fn sidecars() -> crate::sidecars::Session {
-    let mut sidecars = crate::sidecars::Session::new(
-        eframe::egui::Context::default(),
-        false,
-        Arc::new(foveonic::disk_cache::Cache::new()),
-    );
-    sidecars.set_memory_only(true);
-    sidecars
-}
-
 #[test]
 fn a_reset_gives_each_photo_its_own_camera_values() {
     let photos = [
@@ -72,12 +63,11 @@ fn a_reset_gives_each_photo_its_own_camera_values() {
         .clone()
         .map(|photo| camera_settings(&photo.3.as_deref().unwrap().record, None).unwrap());
     assert_ne!(
-        cameras[0].reconstruction, cameras[1].reconstruction,
+        cameras[0].noise, cameras[1].noise,
         "the photos need different camera values for this check to mean anything"
     );
     let records = records(&photos);
     let mut runtime = Runtime::rendered(photos);
-    let mut sidecars = sidecars();
 
     let baselines = reset_baselines(&runtime, None, &paths, Scope::All).unwrap();
     for (path, entries) in paths.iter().zip(baselines) {
@@ -85,26 +75,74 @@ fn a_reset_gives_each_photo_its_own_camera_values() {
             entries,
             within: Some(Scope::All),
         };
-        runtime.edit(
-            std::slice::from_ref(path),
-            &change,
-            &|path| records.get(path),
-            &mut sidecars,
-        );
+        runtime.edit_rendered(std::slice::from_ref(path), &change, &|path| {
+            records.get(path)
+        });
     }
 
     for (path, camera) in paths.iter().zip(&cameras) {
         let settings = runtime.settings(path).unwrap();
         assert_eq!(
-            (
-                settings.reconstruction,
-                settings.exposure,
-                settings.saturation
-            ),
-            (camera.reconstruction, camera.exposure, camera.saturation),
+            (settings.noise, settings.exposure, settings.saturation),
+            (camera.noise, camera.exposure, camera.saturation),
             "{} takes its own camera values",
             path.display()
         );
+    }
+}
+
+#[test]
+fn a_reset_keeps_and_reports_an_unavailable_family_default() {
+    use crate::editor::Section;
+    use crate::multi_edit_runtime::apply_within;
+    use foveonic::render::controls::Why;
+    use foveonic::source::Calibration;
+    let photos = [["Sunlight", "Shade"], ["Sunlight", "Flash"]]
+        .into_iter()
+        .enumerate()
+        .map(|(i, balances)| {
+            let metadata = crate::metadata::test_metadata(
+                [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+            )
+            .calibrated(Calibration::offering(&balances, &["Standard"]));
+            let mut settings = Recipe::new("Sunlight", "Standard");
+            settings.white_balance_bias.warmth = 0.4;
+            (
+                PathBuf::from(format!("{i}.x3f")),
+                settings.clone(),
+                settings,
+                Some(Arc::new(metadata)),
+            )
+        })
+        .collect::<Vec<Photo>>();
+    let paths: Vec<_> = photos.iter().map(|photo| photo.0.clone()).collect();
+    let runtime = Runtime::rendered(photos);
+    let mut defaults = RecipeDefaults::default();
+    defaults.0.insert(
+        ProcessingFamily::Merrill,
+        [("/white_balance".into(), "Shade".into())].into(),
+    );
+    for scope in [Scope::All, Scope::Tool(Section::WhiteBalance)] {
+        let baselines = reset_baselines(&runtime, Some(&defaults), &paths, scope).unwrap();
+        assert_eq!(baselines.len(), paths.len());
+        for (index, (path, entries)) in paths.iter().zip(baselines).enumerate() {
+            let (settings, skipped) = apply_within(
+                &entries,
+                Some(scope),
+                runtime.settings(path).unwrap(),
+                &runtime.metadata(path).unwrap().record,
+            );
+            assert_eq!(settings.white_balance_bias.warmth, 0.);
+            if index == 0 {
+                assert_eq!(settings.white_balance, "Shade");
+                assert!(skipped.is_empty());
+            } else {
+                assert_eq!(settings.white_balance, "Sunlight");
+                assert_eq!(skipped.len(), 1);
+                assert_eq!(skipped[0].id, "/white_balance");
+                assert_eq!(skipped[0].why, Why::CameraDoesNotOffer);
+            }
+        }
     }
 }
 
@@ -139,10 +177,9 @@ fn a_preset_gives_each_photo_what_its_family_holds_in_the_scope() {
     let paths = photos.clone().map(|photo| photo.0);
     let records = records(&photos);
     let mut runtime = Runtime::rendered(photos);
-    let mut sidecars = sidecars();
     let entries: Entries = [
-        ("/reconstruction/chroma".into(), serde_json::json!(4)),
-        ("/despeckle".into(), serde_json::json!(false)),
+        ("/noise/chroma".into(), serde_json::json!(4)),
+        ("/noise/speckles/enabled".into(), serde_json::json!(false)),
         ("/exposure".into(), serde_json::json!(-1)),
     ]
     .into();
@@ -150,15 +187,18 @@ fn a_preset_gives_each_photo_what_its_family_holds_in_the_scope() {
         entries,
         within: Some(Scope::Tool(Section::Noise)),
     };
-    runtime.edit(&paths, &change, &|path| records.get(path), &mut sidecars);
+    runtime.edit_rendered(&paths, &change, &|path| records.get(path));
     let [merrill, quattro] = [&paths[0], &paths[1]].map(|path| runtime.settings(path).unwrap());
-    assert_eq!(merrill.reconstruction.unwrap().chroma, 4);
-    assert_eq!(quattro.reconstruction.unwrap().chroma, 4);
+    assert_eq!(merrill.noise.chroma, 4);
+    assert_eq!(quattro.noise.chroma, 4);
     assert!(
-        !merrill.despeckle,
+        !merrill.noise.speckles.enabled,
         "Merrill's Noise section holds Despeckle"
     );
-    assert!(quattro.despeckle, "Quattro offers no Despeckle");
+    assert!(
+        quattro.noise.speckles.enabled,
+        "Quattro offers no Despeckle"
+    );
     assert_ne!(merrill.exposure, -1., "exposure is not a Noise control");
 }
 
@@ -235,8 +275,8 @@ fn a_reset_to_defaults_starts_from_the_rendering_they_choose() {
 #[test]
 fn resetting_edited_quattro_noise_restores_capture_values() {
     let mut edited = photo("q.x3f", "SIGMA sd Quattro H", "0");
-    let camera = edited.1.reconstruction.unwrap();
-    edited.1.reconstruction.as_mut().unwrap().chroma = 4;
+    let camera = edited.1.noise;
+    edited.1.noise.chroma = 4;
     let photos = [edited];
     let records = records(&photos);
     let paths = [photos[0].0.clone()];
@@ -245,22 +285,16 @@ fn resetting_edited_quattro_noise_restores_capture_values() {
         .unwrap()
         .pop()
         .unwrap();
-    runtime.edit(
+    runtime.edit_rendered(
         &paths,
         &Change::Apply {
             entries,
             within: Some(Scope::All),
         },
         &|p| records.get(p),
-        &mut sidecars(),
     );
     assert_eq!(
-        runtime
-            .settings(&paths[0])
-            .unwrap()
-            .reconstruction
-            .unwrap()
-            .chroma,
+        runtime.settings(&paths[0]).unwrap().noise.chroma,
         camera.chroma
     );
 }

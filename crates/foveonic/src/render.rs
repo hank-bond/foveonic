@@ -41,9 +41,11 @@ pub(crate) use recipes::merrill::{
 };
 
 pub(crate) use recipes::quattro::mark_monochrome_capture as mark_quattro_monochrome_capture;
+mod adjustments;
 mod reduced;
 mod scale;
 mod scheduler;
+pub use adjustments::{Detail, MonochromeControls, Noise, Restoration, Sharpening};
 mod settings;
 mod source_preparation;
 mod working_set;
@@ -162,10 +164,9 @@ pub(crate) use execute::Value;
 use recipes::RequestedOutputs;
 pub use settings::{
     AutoExposureCompensation, ColorEditorControls, ColorFieldApproach, ColorFieldControls,
-    DehazeControls, HighlightMode, MerrillNoiseMethod, MonochromeControls, PerceptualControls,
-    PhotographicControls, PhotographicMethod, ProcessingSections, Recipe, RenderParameters,
-    RenderRequest, Rendering, RepairThreshold, TiffColorSpace, TonalRanges, ToneControls,
-    UniversalSharpening, WhiteBalanceBias, AS_SHOT,
+    DehazeControls, HighlightMode, MerrillNoiseMethod, PerceptualControls, PhotographicControls,
+    PhotographicMethod, ProcessingSections, Recipe, RenderParameters, RenderRequest, Rendering,
+    TiffColorSpace, TonalRanges, ToneControls, UniversalSharpening, WhiteBalanceBias, AS_SHOT,
 };
 
 /// A completed working-photo render or a request to recover missing reduced-photo inputs.
@@ -1005,8 +1006,9 @@ pub(crate) fn estimated_white_balance(
 
 pub(crate) fn quattro_inspection_outputs(
     metadata: Option<&crate::source::Metadata>,
+    settings: &RenderRequest,
 ) -> Vec<crate::inspection::ImageOutput> {
-    recipes::quattro::outputs(metadata)
+    recipes::quattro::outputs(metadata, &settings.recipe)
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
 //! Exercises capture loading and edited exports from pinned example X3Fs through public APIs.
 
 use foveonic::{
-    importing::ConflictPolicy,
     output::{EncodingOptions, Format},
     render::read_summary,
     render::{Engine, RenderRequest},
@@ -104,23 +103,15 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
         .path()
         .join(format!("edited.{}", format.extension()));
     // Every format goes through the one export path the app and command line use.
-    let output = foveonic::export::Output {
-        path: destination.clone(),
-        format,
-        options: foveonic::export::OutputOptions {
-            encoding: EncodingOptions {
-                jxl_effort: 1,
-                ..Default::default()
-            },
-            conflict: ConflictPolicy::Rename,
-        },
-    };
-    let export = foveonic::export::Export::plan(
-        &settings.recipe,
-        &settings.parameters,
-        &source.metadata,
+    let export = foveonic::export::Export::from_opened(
         &local,
-        &output,
+        &source,
+        &settings,
+        &destination,
+        EncodingOptions {
+            jxl_effort: 1,
+            ..Default::default()
+        },
     )
     .unwrap();
     let source = std::sync::Arc::new(source);

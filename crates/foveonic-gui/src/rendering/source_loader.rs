@@ -142,7 +142,7 @@ pub(super) fn start(
                             serde_json::json!({"operation_id":operation_id,"source":crate::support::path(&request.path),"revision":request.request_id}),
                         );
                         let result = cache
-                            .open(&request.path, |stage| {
+                            .open(&request.path, foveonic::disk_cache::OpenFor::Display, |stage| {
                                 if request.priority == Priority::Viewport {
                                     reporter.loaded(stage);
                                 }
@@ -219,7 +219,8 @@ impl Handle {
             || !pending.source_requests.contains(path)
     }
 
-    pub fn open(
+    #[cfg(test)]
+    fn open(
         &mut self,
         path: &Path,
         request_id: u64,

@@ -1,9 +1,10 @@
 //! Describes every editing control: its id in the saved recipe, the camera families that offer it, the values it takes, a label and its command-line flags. Applies a map of control values to a photo.
 
-use super::recipes::quattro::{
-    EXPOSURE_RANGE as QUATTRO_EXPOSURE, SHARPENING_RANGE as QUATTRO_SHARPENING,
+use super::recipes::quattro::EXPOSURE_RANGE as QUATTRO_EXPOSURE;
+use super::{
+    MerrillBandingControls, MerrillSpeckleControls, Noise, Recipe, Restoration,
+    ShadowNeutralizeControls, Sharpening, UniversalSharpening, AS_SHOT,
 };
-use super::{Recipe, UniversalSharpening, AS_SHOT};
 use crate::noise::TextureControls;
 use crate::source::{CameraOffers, MetadataSummary, ProcessingFamily, Result};
 use serde_json::Value as Json;
@@ -56,7 +57,7 @@ impl<const N: usize> Offers<N> {
 pub enum Automatic {
     Metadata {
         selected: fn(&Recipe) -> bool,
-        amount: fn(&Recipe, &MetadataSummary, &Recipe) -> Option<f32>,
+        amount: fn(&Recipe, &MetadataSummary, Option<&Recipe>) -> Option<f32>,
     },
     Graph(&'static str),
 }
@@ -92,11 +93,6 @@ pub enum Value {
     Automatic(f32, f32),
     /// As Shot or one of the options the photo's camera offers.
     CameraOption(fn(&CameraOffers) -> &[String]),
-    /// An optional part of the recipe, as on or off. On fills it with the
-    /// family's defaults.
-    Present,
-    /// One of these values, as JSON.
-    OneOf(&'static [&'static str]),
     /// Any value the field takes, checked by the recipe's own value checks.
     Any,
 }
@@ -121,8 +117,6 @@ pub enum Form {
     /// The control's own values: `--flag VALUE`, or `--flag` and `--no-flag`
     /// for a switch.
     Value,
-    /// `--flag` and `--no-flag`, giving these values as JSON.
-    OnOff(&'static str, &'static str),
     /// A value form for help, and its parse into entries.
     Custom {
         form: &'static str,
@@ -184,14 +178,9 @@ impl Skipped {
 }
 
 const UNLIMITED: f32 = f32::INFINITY;
-// The IDs are also the saved paths in version 1 recipes and presets.
-pub const COLOR_SMOOTH_CRISP: &str = "/reconstruction/detail";
-pub const MONOCHROME_SMOOTH_CRISP: &str = "/monochrome_smoothness";
+pub const COLOR_SMOOTH_CRISP: &str = Restoration::COLOR_SMOOTH_CRISP.id;
+pub const MONOCHROME_SMOOTH_CRISP: &str = Restoration::MONOCHROME_SMOOTH_CRISP.id;
 
-/// The recipe's one optional part: noise controls, which a recipe may lack.
-/// Classic offers it as a switch. Merrill and Quattro offer only its fields,
-/// and writing one into a recipe without the part fills it first.
-const NOISE: &str = "/reconstruction";
 const CROP: &str = "/crop";
 const ROTATION: &str = "/rotation";
 const EXPOSURE: &str = "/exposure";
@@ -210,6 +199,14 @@ const BOUNDARY: Value = Value::Number(
 );
 const SATURATION: Value = Value::Number(-1., 2.);
 const UNIT: Value = Value::Number(-1., 1.);
+const HDR: Value = Value::Number(
+    -super::TonalRanges::MAX_AMOUNT,
+    super::TonalRanges::MAX_AMOUNT,
+);
+const CAMERA_SHARPENING: Value = Value::Automatic(
+    *Sharpening::CAMERA_RANGE.start(),
+    *Sharpening::CAMERA_RANGE.end(),
+);
 const NOISE_LEVEL: Value = Value::Whole(0, 4);
 
 /// The same values for each of `families`.
@@ -292,21 +289,16 @@ pub const CONTROLS: &[Control] = &[
     control("/monochrome/mix", "monochrome mix", &offered([Merrill, Quattro], Value::Any))
         .flags(&[flag("mono-mix", "Monochrome sensor-layer amounts, normalized to one. Selects monochrome")
             .form(Form::Custom { form: "R,G,B", parse: mono_mix }).also(MONOCHROME)]),
-    control("/monochrome/noise", "monochrome noise", &offered([Merrill, Quattro], NOISE_LEVEL))
+    control(Noise::MONOCHROME_LUMINANCE.id, "monochrome noise", &offered([Merrill, Quattro], NOISE_LEVEL))
         .flags(&[flag("mono-noise", "Monochrome noise preset, 0 skips. Selects monochrome").also(MONOCHROME)]),
-    control("/monochrome/banding", "monochrome banding", &offered([Merrill], NOISE_LEVEL))
+    control(MerrillBandingControls::MONOCHROME_AMOUNT.id, "monochrome banding", &offered([Merrill], NOISE_LEVEL))
         .flags(&[flag("mono-banding", "Merrill monochrome column correction. Selects monochrome").also(MONOCHROME)]),
     control(MONOCHROME_SMOOTH_CRISP, "monochrome Smooth/Crisp", &offered([Quattro], Value::Automatic(0., 1.)))
         .automatic(Automatic::Metadata {
-            selected: |s| s.monochrome_smooth_crisp.is_none(),
-            amount: |_, _, defaults| defaults.monochrome_smooth_crisp,
+            selected: |s| s.detail.restoration.monochrome_smooth_crisp.is_none(),
+            amount: |_, _, defaults| defaults?.detail.restoration.monochrome_smooth_crisp,
         })
         .flags(&[flag("mono-smoothness", "Quattro monochrome Smooth/Crisp. Selects monochrome").also(MONOCHROME)]),
-    control("/monochrome/detail_enabled", "monochrome detail", &offered([Merrill], Value::Switch)),
-    control("/monochrome/texture/fine", "monochrome fine detail", &offered([Merrill], DETAIL)),
-    control("/monochrome/texture/coarse", "monochrome coarse detail", &offered([Merrill], DETAIL)),
-    control("/monochrome/texture/fine_size", "monochrome fine size", &offered([Merrill], BOUNDARY)),
-    control("/monochrome/texture/coarse_size", "monochrome coarse size", &offered([Merrill], BOUNDARY)),
     control(EXPOSURE, "exposure", &[
         (Merrill, Value::Number(-UNLIMITED, UNLIMITED)),
         (Classic, Value::Number(-UNLIMITED, UNLIMITED)),
@@ -330,10 +322,10 @@ pub const CONTROLS: &[Control] = &[
     control("/tone/contrast", "contrast", &offered(ALL, Value::Number(-2., 2.))).flags(&[flag("contrast", "Contrast")]),
     control("/tone/shadows", "shadows", &offered(ALL, Value::Number(-2., 2.))).flags(&[flag("shadows", "Shadows")]),
     control("/tone/highlights", "highlights", &offered(ALL, Value::Number(-2., 2.))).flags(&[flag("highlights", "Highlights")]),
-    control("/tonal_ranges/blacks", "HDR blacks", &offered(ALL, UNIT)).flags(&[flag("blacks", "HDR blacks")]),
-    control("/tonal_ranges/shadows", "HDR shadows", &offered(ALL, UNIT)).flags(&[flag("hdr-shadows", "HDR shadows")]),
-    control("/tonal_ranges/highlights", "HDR highlights", &offered(ALL, UNIT)).flags(&[flag("hdr-highlights", "HDR highlights")]),
-    control("/tonal_ranges/whites", "HDR whites", &offered(ALL, UNIT)).flags(&[flag("whites", "HDR whites")]),
+    control("/tonal_ranges/blacks", "HDR blacks", &offered(ALL, HDR)).flags(&[flag("blacks", "HDR blacks")]),
+    control("/tonal_ranges/shadows", "HDR shadows", &offered(ALL, HDR)).flags(&[flag("hdr-shadows", "HDR shadows")]),
+    control("/tonal_ranges/highlights", "HDR highlights", &offered(ALL, HDR)).flags(&[flag("hdr-highlights", "HDR highlights")]),
+    control("/tonal_ranges/whites", "HDR whites", &offered(ALL, HDR)).flags(&[flag("whites", "HDR whites")]),
     control("/photographic/brightness", "brightness", &offered(ALL, UNIT))
         .flags(&[flag("brightness", "Universal tone brightness")]),
     control("/photographic/local_contrast", "local contrast", &offered(ALL, UNIT))
@@ -370,7 +362,7 @@ pub const CONTROLS: &[Control] = &[
             .form(Form::Custom { form: "R,O,Y,G,C,B,P,M", parse: color_sensitivity })]),
     control("/photographic/color_editor/master", "all colors", &offered(ALL, Value::Any)),
     control("/photographic/color_editor/advanced", "custom color ranges", &offered(ALL, Value::Any)),
-    control(UniversalSharpening::METHOD.id, "sharpening method", &offered(ALL, Value::Choice(METHODS)))
+    control(Sharpening::METHOD.id, "sharpening method", &offered(ALL, Value::Choice(METHODS)))
         .flags(&[flag("sharpen-method", "The camera's own sharpening or universal sharpening")]),
     UniversalSharpening::AMOUNT.on(ALL).named("universal sharpening")
         .flags(&[flag("universal-sharpen", "Universal sharpening amount")]),
@@ -380,14 +372,11 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("sharpen-threshold", "Universal sharpening threshold")]),
     UniversalSharpening::HALO_SUPPRESSION.on(ALL).named("halo suppression")
         .flags(&[flag("halo-suppression", "Universal sharpening halo suppression")]),
-    control(Recipe::SHARPEN_AMOUNT.id, "sharpening", &[
-        (Merrill, Value::Automatic(0., UNLIMITED)),
-        (Classic, Value::Automatic(0., UNLIMITED)),
-        (Quattro, Value::Automatic(QUATTRO_SHARPENING[0], QUATTRO_SHARPENING[1])),
-    ])
+    control(Sharpening::CAMERA_AMOUNT.id, "sharpening", &offered(ALL,
+        CAMERA_SHARPENING))
         .automatic(Automatic::Metadata {
-            selected: |s| s.sharpen_amount.is_none(),
-            amount: |_, _, defaults| defaults.sharpen_amount,
+            selected: |s| s.detail.sharpening.camera_amount.is_none(),
+            amount: |_, _, defaults| defaults?.detail.sharpening.camera_amount,
         })
         .flags(&[flag("sharpen", "The camera's sharpening amount")
         .form(Form::Custom { form: "auto|off|AMOUNT", parse: sharpen })]),
@@ -397,32 +386,23 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("saturation-section", "Apply the Saturation section")]),
     control("/color_editor_enabled", "Color Range section", &offered(ALL, Value::Switch))
         .flags(&[flag("color-range-section", "Apply the Color Range section")]),
-    control(Recipe::SHARPENING_ENABLED.id, "Sharpening section", &offered(ALL, Value::Switch))
+    control(Sharpening::ENABLED.id, "Sharpening section", &offered(ALL, Value::Switch))
         .flags(&[flag("sharpening-section", "Apply the Sharpening section")]),
-    control("/corrections_enabled", "Corrections section", &offered(ALL, Value::Switch))
-        .flags(&[flag("corrections-section", "Apply the Corrections section")]),
-    control("/repair", "bad-pixel repair", &[
-        (Merrill, Value::Any),
-        (Classic, Value::OneOf(&["null", "\"camera\""])),
-    ]).flags(&[
-        flag("repair", "Camera-record bad-pixel repair").form(Form::OnOff("\"camera\"", "null")),
-        flag("repair-badness", "Repair with a manual cutoff").form(Form::Custom { form: "0..15", parse: repair_badness }),
-    ]),
-    control("/despeckle", "despeckle", &offered([Merrill, Classic], Value::Switch))
+    control(MerrillSpeckleControls::ENABLED.id, "despeckle", &offered([Merrill, Classic], Value::Switch))
         .flags(&[flag("despeckle", "Correct remaining speckles")]),
-    control("/merrill_speckles/method", "speckle method", &offered([Merrill], Value::Any)),
-    control("/merrill_speckles/threshold", "speckle threshold", &offered([Merrill], Value::Any)),
-    control("/merrill_speckles/size", "speckle size", &offered([Merrill], Value::Any)),
-    control("/neutralize_shadows/strength", "shadow neutralization", &offered([Merrill], Value::Any)),
-    control("/neutralize_shadows/shadow_ev", "shadow neutralization level", &offered([Merrill], Value::Any)),
-    control("/neutralize_shadows/color_tolerance", "shadow neutralization tolerance", &offered([Merrill], Value::Any)),
-    control("/neutralize_shadows/hue_width", "shadow neutralization hue width", &offered([Merrill], Value::Any)),
+    control(MerrillSpeckleControls::METHOD.id, "speckle method", &offered([Merrill], Value::Any)),
+    control(MerrillSpeckleControls::THRESHOLD.id, "speckle threshold", &offered([Merrill], Value::Any)),
+    control(MerrillSpeckleControls::SIZE.id, "speckle size", &offered([Merrill], Value::Any)),
+    control(ShadowNeutralizeControls::STRENGTH.id, "shadow neutralization", &offered([Merrill], Value::Any)),
+    control(ShadowNeutralizeControls::SHADOW_EV.id, "shadow neutralization level", &offered([Merrill], Value::Any)),
+    control(ShadowNeutralizeControls::COLOR_TOLERANCE.id, "shadow neutralization tolerance", &offered([Merrill], Value::Any)),
+    control(ShadowNeutralizeControls::HUE_WIDTH.id, "shadow neutralization hue width", &offered([Merrill], Value::Any)),
     control("/highlight_restoration", "highlight restoration", &offered([Merrill, Classic], Value::Switch))
         .flags(&[flag("highlight-restoration", "Restore clipped highlight color")]),
     control("/highlight_threshold_ev", "highlight threshold", &offered([Merrill], Value::Automatic(-2., 2.)))
         .automatic(Automatic::Metadata {
             selected: |s| s.highlight_threshold_ev.is_none(),
-            amount: |_, _, defaults| defaults.highlight_threshold_ev,
+            amount: |_, _, defaults| defaults?.highlight_threshold_ev,
         })
         .flags(&[flag("highlight-threshold", "Merrill clip threshold in EV from the camera's")]),
     control("/highlight_mode", "highlight method", &offered([Merrill], Value::Choice(&[("classic", "classic"), ("color-field", "color_field")])))
@@ -434,60 +414,45 @@ pub const CONTROLS: &[Control] = &[
     control("/highlight_amount", "highlight recovery", &offered([Quattro], Value::Automatic(0., 1.)))
         .automatic(Automatic::Metadata {
             selected: |s| s.highlight_amount.is_none(),
-            amount: |_, _, defaults| defaults.highlight_amount,
+            amount: |_, _, defaults| defaults?.highlight_amount,
         })
         .flags(&[flag("highlight-amount", "Quattro highlight recovery")]),
-    control("/row_correction", "row correction", &offered([Merrill], Value::Switch))
+    control(MerrillBandingControls::ROW_CORRECTION.id, "row correction", &offered([Merrill], Value::Switch))
         .flags(&[flag("row-correction", "Reduce per-row sensor banding")]),
-    control("/color_dq_gain", "ColorDQ gain", &offered([Merrill], Value::Automatic(0., UNLIMITED)))
-        .automatic(Automatic::Metadata {
-            selected: |s| s.color_dq_gain.is_none(),
-            amount: |_, _, defaults| defaults.color_dq_gain,
-        })
-        .flags(&[flag("color-dq-gain", "Override the ColorDQ gain. 0 turns it off")]),
-    control(NOISE, "noise reduction", &offered([Classic], Value::Present))
-        .flags(&[flag("reconstruction", "Classic noise processing. Other cameras use --no-noise and --no-detail-restoration")
-            .form(Form::OnOff("true", "false"))]),
-    control("/reconstruction/noise_enabled", "noise reduction", &offered([Merrill, Quattro], Value::Switch))
+    control(Noise::ENABLED.id, "noise reduction", &offered(ALL, Value::Switch))
         .flags(&[flag("noise", "Noise cleanup")]),
-    control("/reconstruction/detail_enabled", "detail restoration", &offered([Merrill, Quattro], Value::Switch))
+    control(Restoration::ENABLED.id, "detail restoration", &offered([Merrill, Quattro], Value::Switch))
         .flags(&[flag("detail-restoration", "Detail restoration")]),
-    control("/reconstruction/chroma", "chroma noise", &offered([Merrill, Quattro], NOISE_LEVEL))
+    control(Noise::CHROMA.id, "chroma noise", &offered([Merrill, Quattro], NOISE_LEVEL))
         .flags(&[flag("chroma-noise", "Chroma noise cleanup")]),
-    control("/reconstruction/luminance", "luma noise", &offered([Merrill, Quattro], NOISE_LEVEL))
+    control(Noise::COLOR_LUMINANCE.id, "luma noise", &offered([Merrill, Quattro], NOISE_LEVEL))
         .flags(&[flag("luma-noise", "Luma noise cleanup")]),
-    control("/reconstruction/banding", "column noise", &offered([Merrill], NOISE_LEVEL))
+    control(MerrillBandingControls::COLOR_AMOUNT.id, "column noise", &offered([Merrill], NOISE_LEVEL))
         .flags(&[flag("banding-noise", "Column noise cleanup")]),
     control(COLOR_SMOOTH_CRISP, "Smooth/Crisp", &offered([Quattro], Value::Number(0., 1.)))
         .flags(&[flag("smooth-crisp", "Quattro Smooth/Crisp")]),
-    control("/reconstruction/texture/fine", "fine detail", &offered([Merrill], DETAIL))
+    control(TextureControls::FINE.id, "fine detail", &offered([Merrill], DETAIL))
         .flags(&[flag("fine-detail", "Fine texture restoration")]),
-    control("/reconstruction/texture/coarse", "coarse detail", &offered([Merrill], DETAIL))
+    control(TextureControls::COARSE.id, "coarse detail", &offered([Merrill], DETAIL))
         .flags(&[flag("coarse-detail", "Coarse texture restoration")]),
-    control("/reconstruction/texture/fine_size", "fine size", &offered([Merrill], BOUNDARY))
+    control(TextureControls::FINE_SIZE.id, "fine size", &offered([Merrill], BOUNDARY))
         .flags(&[flag("fine-size", "Fine boundary size")]),
-    control("/reconstruction/texture/coarse_size", "coarse size", &offered([Merrill], BOUNDARY))
+    control(TextureControls::COARSE_SIZE.id, "coarse size", &offered([Merrill], BOUNDARY))
         .flags(&[flag("coarse-size", "Coarse boundary size")]),
-    control("/merrill_noise_method", "noise method", &offered([Merrill], Value::Choice(&[
+    control(Noise::METHOD.id, "noise method", &offered([Merrill], Value::Choice(&[
         ("reference", "reference"),
         ("rows", "multiscale_rows"),
         ("rows-columns", "multiscale_rows_and_columns"),
     ]))).flags(&[flag("merrill-noise-method", "Merrill noise method")]),
-    control("/merrill_banding/enabled", "banding correction", &offered([Merrill], Value::Switch)),
-    control("/merrill_banding/method", "banding method", &offered([Merrill], Value::Choice(&[("reference", "reference"), ("directional", "directional")])))
+    control(MerrillBandingControls::ENABLED.id, "banding correction", &offered([Merrill], Value::Switch)),
+    control(MerrillBandingControls::METHOD.id, "banding method", &offered([Merrill], Value::Choice(&[("reference", "reference"), ("directional", "directional")])))
         .flags(&[flag("merrill-banding-method", "Merrill banding method. Turns banding correction on")
-            .also(&[("/merrill_banding/enabled", "true")])]),
-    control("/merrill_banding/rows", "row banding curve", &offered([Merrill], Value::Any)),
-    control("/merrill_banding/columns", "column banding curve", &offered([Merrill], Value::Any)),
+            .also(&[(MerrillBandingControls::ENABLED.id, "true")])]),
+    control(MerrillBandingControls::ROWS.id, "row banding curve", &offered([Merrill], Value::Any)),
+    control(MerrillBandingControls::COLUMNS.id, "column banding curve", &offered([Merrill], Value::Any)),
     control(CROP, "crop", &offered(ALL, Value::Any)),
     control(ROTATION, "rotation", &offered(ALL, Value::Any)),
 ];
-
-/// Merrill monochrome has its own noise filter outside color reconstruction.
-pub fn noise_amounts_enabled(recipe: &Recipe, family: ProcessingFamily) -> bool {
-    (family == Merrill && recipe.is_monochrome())
-        || recipe.reconstruction.is_none_or(|c| c.noise_enabled)
-}
 
 /// The control with this id.
 pub fn find(id: &str) -> Option<&'static Control> {
@@ -517,14 +482,10 @@ fn matching(
             .strip_prefix(outer)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
-    // An optional part offered as a whole offers none of its fields alone.
-    CONTROLS
-        .iter()
-        .filter(move |control| match control.value_for(family) {
-            Some(Value::Present) => within(control.id, pointer),
-            Some(_) => within(pointer, control.id) || within(control.id, pointer),
-            None => false,
-        })
+    CONTROLS.iter().filter(move |control| {
+        control.value_for(family).is_some()
+            && (within(pointer, control.id) || within(control.id, pointer))
+    })
 }
 
 /// The options a photo's camera offers for a camera-option control, in
@@ -559,10 +520,7 @@ impl Control {
             return None;
         };
         self.value_for(record.family)?;
-        Some((
-            selected(settings),
-            defaults.and_then(|d| amount(settings, record, d)),
-        ))
+        Some((selected(settings), amount(settings, record, defaults)))
     }
 
     /// The values `family` takes, when it offers this control.
@@ -580,6 +538,24 @@ pub fn number_range(family: ProcessingFamily, id: &str) -> Option<[f32; 2]> {
         Value::Number(low, high) | Value::Automatic(low, high) => Some([low, high]),
         _ => None,
     }
+}
+
+/// Slider bounds that depend on another choice in this photo's recipe.
+pub fn dependent_range(id: &str, settings: &Recipe) -> Option<[f64; 2]> {
+    if id == MerrillSpeckleControls::THRESHOLD.id {
+        let bounds = settings.noise.speckles.threshold_range();
+        return Some([f64::from(*bounds.start()), f64::from(*bounds.end())]);
+    }
+    let (axis, rest) = id.split_once("/bands/")?;
+    let controls = match axis {
+        id if id == MerrillBandingControls::ROWS.id => &settings.noise.banding.rows,
+        id if id == MerrillBandingControls::COLUMNS.id => &settings.noise.banding.columns,
+        _ => return None,
+    };
+    let index = rest.strip_suffix("/size")?.parse::<usize>().ok()?;
+    controls.bands.get(index)?;
+    let bounds = controls.size_range(index);
+    Some([f64::from(*bounds.start()), f64::from(*bounds.end())])
 }
 
 /// The recipe as JSON, through its text, so a value reads as the saved
@@ -728,19 +704,11 @@ pub fn assignments<'a>(
 
 impl Control {
     fn collect(&self, recipe: &Json, family: ProcessingFamily, result: &mut Entries) {
-        let Some(kind) = self.value_for(family) else {
-            return;
-        };
-        let Some(value) = recipe.pointer(self.id) else {
-            return;
-        };
-        let value = match kind {
-            // A checkbox already supplies the control value. A stored recipe
-            // represents the same choice by the presence of the group.
-            Value::Present if !value.is_boolean() => Json::Bool(!value.is_null()),
-            _ => value.clone(),
-        };
-        result.insert(self.id.into(), value);
+        if self.value_for(family).is_some() {
+            if let Some(value) = recipe.pointer(self.id) {
+                result.insert(self.id.into(), value.clone());
+            }
+        }
     }
 }
 
@@ -755,10 +723,8 @@ pub fn entries(settings: &Recipe, family: ProcessingFamily) -> Entries {
 }
 
 /// Give a photo whose settings are `settings` each entry its family offers,
-/// and return its new settings with the entries it did not take. A control
-/// inside an optional part the settings lack, such as a noise value with
-/// noise controls off, first fills that part with the family's defaults. A
-/// camera option the photo's camera does not offer keeps the photo's own.
+/// and return its new settings with the entries it did not take. Unsupported
+/// choices leave the photo's own value intact.
 pub fn apply(
     entries: &Entries,
     settings: &Recipe,
@@ -795,10 +761,9 @@ pub fn apply(
         return (applied, skipped);
     }
     let settings = &applied;
-    let family = super::family(record.family);
     let mut recipe = recipe(settings);
     for (id, value) in ordinary.clone() {
-        if let Err(why) = write(&mut recipe, id, value, record, family) {
+        if let Err(why) = write(&mut recipe, id, value, record) {
             skipped.push(Skipped {
                 id: id.clone(),
                 value: value.clone(),
@@ -832,7 +797,6 @@ fn write(
     id: &str,
     value: &Json,
     record: &MetadataSummary,
-    family: &dyn super::Family,
 ) -> std::result::Result<(), Why> {
     let control = find(id).ok_or(Why::Unknown)?;
     let kind = control.value_for(record.family).ok_or(Why::NotOffered)?;
@@ -845,28 +809,10 @@ fn write(
     } else {
         kind.check(value).map_err(Why::Invalid)?;
     }
-    if id.starts_with(&format!("{NOISE}/")) || (id == NOISE && value == &Json::Bool(true)) {
-        let part = recipe
-            .pointer_mut(NOISE)
-            .expect("recipes hold noise controls");
-        if part.is_null() {
-            let defaults = family
-                .recorded_noise_controls(record)
-                .map_err(|error| Why::Invalid(error.to_string()))?;
-            *part = serde_json::to_value(defaults).expect("noise controls serialize");
-        }
-        if id == NOISE {
-            return Ok(());
-        }
-    }
-    let written = match kind {
-        Value::Present => Json::Null,
-        _ => value.clone(),
-    };
     let slot = recipe
         .pointer_mut(id)
         .ok_or_else(|| invalid("a field the recipe holds"))?;
-    let before = std::mem::replace(slot, written);
+    let before = std::mem::replace(slot, value.clone());
     // A whole value is checked by reading the recipe back.
     if matches!(kind, Value::Any) {
         if let Err(error) = read(recipe.clone()) {
@@ -903,7 +849,7 @@ impl Value {
                 .filter(|whole| (u64::from(low)..=u64::from(high)).contains(whole))
                 .map(drop)
                 .ok_or_else(|| format!("must be a whole number in {low}..{high}")),
-            Self::Switch | Self::Present => value
+            Self::Switch => value
                 .is_boolean()
                 .then_some(())
                 .ok_or_else(|| "must be on or off".into()),
@@ -912,11 +858,6 @@ impl Value {
                 .any(|(_, saved)| value.as_str() == Some(saved))
                 .then_some(())
                 .ok_or_else(|| format!("must be {}", spellings(choices, ", "))),
-            Self::OneOf(values) => values
-                .iter()
-                .any(|literal| serde_json::from_str::<Json>(literal).ok().as_ref() == Some(value))
-                .then_some(())
-                .ok_or_else(|| format!("must be one of {}", values.join(", "))),
         }
     }
 }
@@ -933,7 +874,7 @@ pub(super) fn validate(settings: &Recipe, record: &MetadataSummary) -> Result<()
             continue;
         };
         match control.value_for(record.family) {
-            Some(Value::CameraOption(_) | Value::Present) => {}
+            Some(Value::CameraOption(_)) => {}
             Some(kind) => kind.check(value).map_err(|error| {
                 format!(
                     "{} {error} on {} cameras",
@@ -941,8 +882,6 @@ pub(super) fn validate(settings: &Recipe, record: &MetadataSummary) -> Result<()
                     family.name()
                 )
             })?,
-            // Whether an optional part is present is its family's own concern.
-            None if control.id == NOISE => {}
             None => {
                 if camera
                     .pointer(control.id)
@@ -1001,19 +940,16 @@ pub fn lookup(arg: &str) -> Option<Use> {
 }
 
 impl Control {
-    /// Switches and optional parts are named alone, with a `--no-` form.
+    /// Switches are named alone, with a `--no-` form.
     fn has_off_form(&self, flag: &Flag) -> bool {
         match flag.form {
-            Form::OnOff(..) => true,
             Form::Value => matches!(self.widest(), Value::Switch),
             Form::Custom { .. } => false,
         }
     }
 
     /// The values any family takes, so a flag is checked before any photo's
-    /// family is known. Where families take different kinds of value, as
-    /// Classic's repair takes fewer, the first family's kind stands for all.
-    /// Each photo then takes only its own family's.
+    /// family is known. Each photo then takes only its own family’s values.
     fn widest(&self) -> Value {
         let (_, first) = self.offers[0];
         self.offers[1..]
@@ -1043,10 +979,6 @@ impl Use {
             value.ok_or_else(|| format!("missing value for --{flag}").into())
         };
         let mut entries = match self.flag.form {
-            Form::OnOff(on, off) => vec![(
-                id,
-                serde_json::from_str(if self.negated { off } else { on })?,
-            )],
             Form::Custom { parse, .. } => {
                 parse(text()?).map_err(|error| format!("--{flag}: {error}"))?
             }
@@ -1095,9 +1027,7 @@ fn parse<'a>(
                 .ok_or_else(|| format!("--{flag} must be {}", spellings(choices, ", ")))?;
             Json::from(*saved)
         }
-        Value::Present | Value::OneOf(_) | Value::Any => {
-            return Err(format!("--{flag} needs an on-off or custom form").into())
-        }
+        Value::Any => return Err(format!("--{flag} needs an on-off or custom form").into()),
     })
 }
 
@@ -1137,7 +1067,7 @@ pub fn help() -> String {
         for flag in control.flags {
             let form = match (flag.form, control.widest()) {
                 (Form::Custom { form, .. }, _) => Some(form.into()),
-                (Form::OnOff(..), _) | (Form::Value, Value::Switch) => None,
+                (Form::Value, Value::Switch) => None,
                 (Form::Value, Value::CameraOption(_)) => Some("NAME".into()),
                 (Form::Value, Value::Number(low, high)) => Some(numbers(low, high)),
                 (Form::Value, Value::Whole(low, high)) => Some(format!("{low}..{high}")),
@@ -1212,18 +1142,13 @@ fn color_sensitivity(text: &str) -> Result<Given> {
 fn sharpen(text: &str) -> Result<Given> {
     let amount = match text {
         "auto" => None,
-        "off" => return Ok(vec![(Recipe::SHARPENING_ENABLED.id, Json::Bool(false))]),
+        "off" => return Ok(vec![(Sharpening::ENABLED.id, Json::Bool(false))]),
         _ => Some(finite(text)?),
     };
     Ok(vec![(
-        Recipe::SHARPEN_AMOUNT.id,
+        Sharpening::CAMERA_AMOUNT.id,
         serde_json::to_value(amount)?,
     )])
-}
-
-fn repair_badness(text: &str) -> Result<Given> {
-    let threshold = super::RepairThreshold::Manual(text.parse()?);
-    Ok(vec![("/repair", serde_json::to_value(threshold)?)])
 }
 
 fn highlight_mode(text: &str) -> Result<Given> {

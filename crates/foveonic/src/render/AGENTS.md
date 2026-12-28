@@ -16,6 +16,7 @@ The [public renderer](../render.rs) owns the engine and display/export entry poi
 
 ### Source files
 
+- **[adjustments.rs](./adjustments.rs)** Authored choices shared across camera pipelines, independent of the nodes that use them.
 - **[allocation.rs](./allocation.rs)** Estimates GPU allocations from resolved node declarations and a generic fallback.
 - **[artifacts.rs](./artifacts.rs)** Collects requested graph outputs as owned images or diagnostic tables.
 - **[banding_controls.rs](./banding_controls.rs)** Stores independent native-pixel widths and strengths for Merrill directional band cleanup.

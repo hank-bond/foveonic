@@ -72,7 +72,7 @@ fn four_jobs_preserve_exact_outputs_and_report_progress_only_after_shared_comple
     for photo in 1..=4 {
         let mut next = base.clone();
         next.recipe.exposure += photo as f32 * 0.125;
-        next.recipe.reconstruction.as_mut().unwrap().chroma = (photo % 3) as u32;
+        next.recipe.noise.chroma = (photo % 3) as u32;
         let mut ordinary = session(&engine, &source, &base);
         image(
             engine
@@ -204,7 +204,7 @@ fn cancelled_peer_retries_without_source_while_unchanged_peer_commits() {
     let source = fixture();
     let base = settings();
     let mut requested = base.clone();
-    requested.recipe.reconstruction.as_mut().unwrap().chroma = 1;
+    requested.recipe.noise.chroma = 1;
     let mut working = WorkingSet::new();
     for photo in 1..=2 {
         let mut warm = session(&engine, &source, &base);
@@ -393,7 +393,7 @@ fn native_regions_width_one_and_two_match_ordinary_pixels_and_geometry() {
         base.parameters.processing_quality = quality;
         let mut same_region = base.clone();
         same_region.recipe.exposure = 0.5;
-        same_region.recipe.reconstruction.as_mut().unwrap().chroma = 1;
+        same_region.recipe.noise.chroma = 1;
         let mut panned = same_region.clone();
         panned.parameters.preview_region = Some([900, 700, 1100, 900]);
         let requests = [same_region, panned];
@@ -473,7 +473,7 @@ fn native_cancelled_submission_retires_claim_and_preserves_peer_and_retry() {
     let source = fixture();
     let base = native_base();
     let mut requested = base.clone();
-    requested.recipe.reconstruction.as_mut().unwrap().chroma = 2;
+    requested.recipe.noise.chroma = 2;
     let expected = {
         let mut ordinary = warm_native(&engine, &source, &base);
         let output = native_image(&engine, &mut ordinary, &requested);
@@ -672,7 +672,7 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
         engine.memory_resources(&working, &frontend),
     );
     let mut requested = base.clone();
-    requested.recipe.reconstruction.as_mut().unwrap().chroma = 1;
+    requested.recipe.noise.chroma = 1;
     let mut jobs = [
         start(&engine, &mut working, 1, &requested),
         start(&engine, &mut working, 2, &requested),

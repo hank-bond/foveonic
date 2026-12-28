@@ -22,10 +22,9 @@ impl<'a> Route<'a> {
         Self {
             metadata,
             monochrome: settings.recipe.is_monochrome(),
-            repair: settings.recipe.repair.is_some(),
-            despeckle: settings.recipe.despeckle,
-            filtering: settings.parameters.processing_sections.noise
-                && settings.recipe.reconstruction.is_some(),
+            repair: settings.parameters.processing_sections.corrections,
+            despeckle: settings.recipe.noise.speckles.enabled,
+            filtering: settings.noise_enabled(),
             highlights: settings.recipe.highlight_restoration,
         }
     }
@@ -131,7 +130,7 @@ mod tests {
     fn malformed_selectors_fail_only_when_their_stage_is_reached() {
         let metadata = metadata(&[("ChromaBlur", &[1., 2.]), ("FIR_DisableStep", &[0., 0.])]);
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.enabled = true;
         let route = Route::new(&metadata, &settings);
         // Earlier sensor stages remain selectable despite invalid later controls.
         assert!(route.red_detail_strength().unwrap().is_none());
@@ -141,7 +140,7 @@ mod tests {
         assert!(route.logarithmic().is_err());
         assert!(route.recursive_chroma().is_err());
 
-        settings.recipe.reconstruction = None;
+        settings.recipe.noise.enabled = false;
         let route = Route::new(&metadata, &settings);
         assert!(!route.small_chroma().unwrap());
         assert!(!route.logarithmic().unwrap());

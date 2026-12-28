@@ -141,3 +141,27 @@ fn numeric_factories_enforce_precision_even_without_workspace_style() {
     assert_eq!(numeric_text(&output, "0.12"), 2);
     assert_eq!(value, 0.123456);
 }
+
+#[test]
+fn editing_widgets_depend_only_on_egui() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version=1", "--offline", "--no-deps"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let widgets = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "foveonic-widgets")
+        .unwrap();
+    for dependency in widgets["dependencies"].as_array().unwrap() {
+        assert_eq!(dependency["name"], "egui");
+    }
+}

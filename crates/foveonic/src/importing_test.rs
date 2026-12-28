@@ -97,95 +97,6 @@ fn history_retains_one_current_decision_and_recognizes_a_different_mount_path() 
     assert!(history.disposition(destination.path(), &identity).is_none());
 }
 
-#[test]
-fn output_failure_and_collision_leave_no_partial_output() {
-    let destination = tempfile::tempdir().unwrap();
-    let path = destination.path().join("image.dng");
-    assert!(write_output(&path, ConflictPolicy::Rename, |temporary| {
-        fs::write(temporary, b"partial")?;
-        Err("failed render".into())
-    })
-    .is_err());
-    assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 0);
-    write_output(&path, ConflictPolicy::Rename, |temporary| {
-        fs::write(temporary, b"complete")?;
-        Ok(())
-    })
-    .unwrap();
-    assert!(write_output(&path, ConflictPolicy::Rename, |temporary| {
-        fs::write(temporary, b"replacement")?;
-        Ok(())
-    })
-    .is_err());
-    assert_eq!(fs::read(path).unwrap(), b"complete");
-    assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
-}
-
-#[test]
-fn publication_reports_preserve_os_causes_and_the_first_failure_boundary() {
-    let directory = tempfile::tempdir().unwrap();
-    let destination = directory.path().join("photo.tiff");
-    fs::write(&destination, b"previous complete image").unwrap();
-    let error = write_output(&destination, ConflictPolicy::Overwrite, |temporary| {
-        fs::write(temporary, b"partial image")?;
-        Err(std::io::Error::from_raw_os_error(5).into())
-    })
-    .unwrap_err();
-    let report = &error
-        .downcast_ref::<crate::support::ReportedError>()
-        .unwrap()
-        .report;
-    assert_eq!(report.operation.phase.as_deref(), Some("encode-output"));
-    assert_eq!(
-        report.operation.destination.as_deref(),
-        destination.to_str()
-    );
-    assert!(report.causes.iter().any(|cause| cause.os_code == Some(5)));
-    assert!(!report.backtrace.is_empty());
-    let first = report.clone();
-    let outer = crate::support::reported_error("test.export", error, Default::default());
-    let outer = &outer
-        .downcast_ref::<crate::support::ReportedError>()
-        .unwrap()
-        .report;
-    assert!(std::sync::Arc::ptr_eq(&first, outer));
-    assert_eq!(fs::read(&destination).unwrap(), b"previous complete image");
-    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
-
-    let error = write_output(&destination, ConflictPolicy::Overwrite, |_| Ok(())).unwrap_err();
-    let report = &error
-        .downcast_ref::<crate::support::ReportedError>()
-        .unwrap()
-        .report;
-    assert_eq!(report.operation.phase.as_deref(), Some("sync-output"));
-    assert!(report
-        .causes
-        .iter()
-        .any(|cause| cause.io_kind.as_deref() == Some("NotFound")));
-    assert_eq!(fs::read(&destination).unwrap(), b"previous complete image");
-}
-
-#[test]
-fn overwrite_publishes_only_complete_outputs_and_preserves_the_previous_file_on_failure() {
-    let destination = tempfile::tempdir().unwrap();
-    let path = destination.path().join("image.dng");
-    fs::write(&path, b"previous render").unwrap();
-    assert!(write_output(&path, ConflictPolicy::Overwrite, |temporary| {
-        fs::write(temporary, b"incomplete render")?;
-        Err("render failed".into())
-    })
-    .is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"previous render");
-    write_output(&path, ConflictPolicy::Overwrite, |temporary| {
-        fs::write(temporary, b"finished render")?;
-        assert_eq!(fs::read(&path)?, b"previous render");
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"finished render");
-    assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
-}
-
 #[cfg(any(macos, linux))]
 #[test]
 fn copies_and_outputs_get_ordinary_permissions_and_replacements_keep_the_old_ones() {
@@ -206,65 +117,13 @@ fn copies_and_outputs_get_ordinary_permissions_and_replacements_keep_the_old_one
         fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
     }
     copy_original(&input, &original, &identity, ConflictPolicy::Overwrite).unwrap();
-    write_output(&output, ConflictPolicy::Overwrite, |temporary| {
+    crate::files::write_output(&output, ConflictPolicy::Overwrite, |temporary| {
         fs::write(temporary, b"finished render")?;
         Ok(())
     })
     .unwrap();
     assert_eq!(mode(&original), 0o640);
     assert_eq!(mode(&output), 0o640);
-}
-
-#[test]
-fn name_conflicts_include_rendered_outputs_and_edit_sidecars() {
-    let destination = tempfile::tempdir().unwrap();
-    let originals = destination.path().join("x3f");
-    fs::create_dir(&originals).unwrap();
-    fs::write(destination.path().join("image.tiff"), b"existing export").unwrap();
-    crate::sidecar::save(
-        &originals.join("image-1.x3f"),
-        &crate::render::Recipe::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        available_name(
-            Path::new("image.x3f"),
-            &originals,
-            destination.path(),
-            &["tiff"],
-            ConflictPolicy::Rename,
-            &Reserved::default(),
-        )
-        .unwrap(),
-        Path::new("image-2.x3f")
-    );
-    assert_eq!(
-        available_name(
-            Path::new("image.x3f"),
-            &originals,
-            destination.path(),
-            &["tiff"],
-            ConflictPolicy::Overwrite,
-            &Reserved::default()
-        )
-        .unwrap(),
-        Path::new("image.x3f")
-    );
-    let reserved = [destination.path().join("image.tiff")]
-        .into_iter()
-        .collect();
-    assert_eq!(
-        available_name(
-            Path::new("image.x3f"),
-            &originals,
-            destination.path(),
-            &["tiff"],
-            ConflictPolicy::Overwrite,
-            &reserved
-        )
-        .unwrap(),
-        Path::new("image-1.x3f")
-    );
 }
 
 #[test]

@@ -511,8 +511,7 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                 let mut settings = crate::render::RenderRequest::new("Auto", "Standard");
                 settings.parameters.working_scale = working_scale;
                 settings.recipe.rendering = rendering;
-                settings.recipe.merrill_noise_method = method;
-                settings.recipe.reconstruction = Some(crate::noise::Controls::default());
+                settings.recipe.noise.method = method;
                 let result = engine.render_native_photo(
                     &mut session,
                     &settings,

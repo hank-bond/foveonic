@@ -620,7 +620,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     let mut session = NativePhoto::new(first.clone());
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(8).unwrap();
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     let retained = compare(&engine, &mut session, &settings, "initial");
     let stored_calibration = |white_balance: &str| {
         engine
@@ -651,7 +651,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     settings.recipe.highlight_restoration = false;
     compare(&engine, &mut session, &settings, "highlights disabled");
     settings.recipe.highlight_restoration = true;
-    settings.recipe.reconstruction.as_mut().unwrap().chroma = 2;
+    settings.recipe.noise.chroma = 2;
     compare(&engine, &mut session, &settings, "noise");
     settings.recipe.tone.contrast = 0.25;
     settings.recipe.tone.shadows = 0.2;
@@ -692,7 +692,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     let repair = engine
         .prepared::<camera_repair::Prepared>(
             &first.metadata,
-            crate::render::recipes::merrill::repair::key(settings.recipe.repair.unwrap()),
+            Default::default(),
             Keep::Recent,
             || panic!("the render stored its repair"),
         )

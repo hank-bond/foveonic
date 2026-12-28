@@ -261,7 +261,7 @@ fn band_edits(weights: [f32; 8], channel: Channel, amount: f32) -> impl Iterator
         .enumerate()
         .filter(move |(_, weight)| *weight != 0. && amount != 0.)
         .map(move |(band, weight)| Edit::Number {
-            pointer: format!("/photographic/color_editor/bands/{band}/{name}"),
+            pointer: format!("/photographic/color_editor/bands/{band}/{name}").into(),
             change: NumberChange::Relative(f64::from(amount * weight)),
             range,
             mapping,

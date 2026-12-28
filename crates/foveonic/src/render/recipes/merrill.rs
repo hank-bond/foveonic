@@ -76,7 +76,9 @@ impl FamilyRecipe for Merrill {
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
         let targets = super::camera_targets(names);
-        if names.contains(&"mono.texture") && !settings.recipe.monochrome.has_texture_output() {
+        if names.contains(&"mono.texture")
+            && !settings.recipe.monochrome_controls().has_texture_output()
+        {
             return Err("unavailable output mono.texture".into());
         }
         if !settings.recipe.sharpen_selected() {

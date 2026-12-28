@@ -86,19 +86,41 @@ impl BandingAxisControls {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+    foveonic_derive::ControlInputs,
+)]
+#[control_prefix("/noise/banding")]
 #[serde(default)]
 pub struct MerrillBandingControls {
+    #[control]
+    pub color_amount: u32,
+    #[control]
+    pub monochrome_amount: u32,
+    #[control]
+    pub row_correction: bool,
+    #[control]
     pub enabled: bool,
+    #[control]
     pub method: MerrillBandingMethod,
-    /// Native sensor rows. Display orientation changes only their user-facing label.
+    /// Native sensor rows. Band labels follow capture orientation.
+    #[control]
     pub rows: BandingAxisControls,
+    #[control]
     pub columns: BandingAxisControls,
 }
 
 impl Default for MerrillBandingControls {
     fn default() -> Self {
         Self {
+            color_amount: 2,
+            monochrome_amount: 2,
+            row_correction: true,
             enabled: true,
             method: MerrillBandingMethod::Reference,
             rows: Default::default(),

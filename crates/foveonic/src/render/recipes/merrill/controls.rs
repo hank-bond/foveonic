@@ -64,7 +64,7 @@ impl Family for Merrill {
         settings: &mut Recipe,
         _record: &MetadataSummary,
     ) -> Result<()> {
-        settings.reconstruction = Some(self.default_noise_controls());
+        settings.set_layer_controls(self.default_noise_controls());
         Ok(())
     }
 
@@ -77,10 +77,6 @@ impl Family for Merrill {
     }
 
     fn highlights_active(&self, _settings: &Recipe) -> bool {
-        true
-    }
-
-    fn noise_holds_speckles(&self) -> bool {
         true
     }
 
@@ -101,13 +97,7 @@ impl Family for Merrill {
         super::inspection::comparison(settings, output)
     }
 
-    fn normalize(&self, settings: &mut Recipe) -> bool {
-        // Off is stored as controls with noise disabled. Missing controls,
-        // as 0.3.0 to 0.4.0 saved an off checkbox, mean the camera default.
-        let missing = settings.reconstruction.is_none();
-        settings
-            .reconstruction
-            .get_or_insert(self.default_noise_controls());
-        missing
+    fn normalize(&self, _settings: &mut Recipe) -> bool {
+        false
     }
 }

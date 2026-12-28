@@ -15,12 +15,12 @@ use crate::{
 };
 use std::sync::Arc;
 
-fn guide_controls(settings: &RenderRequest) -> crate::render::MonochromeControls {
-    let mut controls = settings.recipe.monochrome;
+fn guide_controls(settings: &RenderRequest) -> crate::nodes::monochrome::Controls {
+    let mut controls = settings.recipe.monochrome_controls();
     // The reference amount controls its selected banding method only. The
     // scalar denoiser still needs a stable guide when that method is inactive.
     if !settings.reference_banding_selected() {
-        controls.banding = crate::render::MonochromeControls::default().banding;
+        controls.banding = crate::nodes::monochrome::Controls::default().banding;
     }
     controls
 }
@@ -73,13 +73,12 @@ pub(super) fn build(
     } else {
         mix
     };
-    let (mono, neighbors) =
-        if settings.parameters.processing_sections.noise && prepared.params.filter_values[1] > 0. {
-            let filtered = node!(Stage::Histogram(None), &[column, directional]);
-            (filtered, filtered)
-        } else {
-            (column, directional)
-        };
+    let (mono, neighbors) = if settings.noise_enabled() && prepared.params.filter_values[1] > 0. {
+        let filtered = node!(Stage::Histogram(None), &[column, directional]);
+        (filtered, filtered)
+    } else {
+        (column, directional)
+    };
     let (mono, neighbors) = if let Some(region) = region {
         let source = metadata.record.extent.stored;
         let patch = region.sampling.is_some();
@@ -119,15 +118,15 @@ pub(super) fn build(
     } else {
         (mono, neighbors)
     };
-    let mut corrected = if settings.recipe.despeckle {
+    let mut corrected = if settings.recipe.noise.speckles.enabled {
         node!(Stage::Despeckle, &[mono, neighbors])
     } else {
         mono
     };
-    if settings.recipe.monochrome.detail_enabled {
+    if settings.recipe.detail.restoration.enabled {
         let node = recipe.graph.connect(
             texture::Prepared {
-                controls: settings.recipe.monochrome.texture,
+                controls: settings.recipe.detail.restoration.texture,
                 scale: settings.parameters.working_scale.factor(),
             },
             "",
@@ -141,7 +140,7 @@ pub(super) fn build(
     }
     let signal = node!(Stage::Signal, &[corrected]);
     let mut linear = node!(Stage::Expand, &[corrected]);
-    if settings.recipe.native_sharpening_enabled() {
+    if settings.recipe.camera_sharpening_enabled() {
         let amount = profile.measure("prepare sharpening amount", || {
             super::applied_sharpen_amount(settings, metadata)
         })?;

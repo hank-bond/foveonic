@@ -105,7 +105,7 @@ pub fn photo(
     allowed: bool,
 ) -> (Option<[f32; 3]>, Option<ColorPickRequest>) {
     let mut s = state(ui.ctx());
-    if !allowed || !settings.corrections_enabled {
+    if !allowed {
         s.pending = None;
         s.pressed = None;
         store(ui.ctx(), s);

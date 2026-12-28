@@ -4,7 +4,7 @@
   "base_args": [
     "--wb", "Sunlight", "--mode", "Standard",
     "--tone-method", "universal", "--base-response", "camera", "--exposure", "0",
-    "--tiff-color-space", "srgb", "--reconstruction",
+    "--tiff-color-space", "srgb", "--noise",
     "--highlight-mode", "color-field-local"
   ],
   "variants": [

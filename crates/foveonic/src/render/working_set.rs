@@ -262,7 +262,7 @@ impl WorkingSet {
         self.record_use(key, purpose);
         Ok(())
     }
-    pub fn insert_native(
+    pub(crate) fn insert_native(
         &mut self,
         photo: u64,
         mut session: NativePhoto,

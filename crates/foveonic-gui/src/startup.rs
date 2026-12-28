@@ -945,3 +945,18 @@ fn loading_panel(
             });
         });
 }
+
+pub(super) fn open_folder(
+    loader: &crate::folder_loader::Loader,
+    preferences: &preferences::Preferences,
+    earlier: &crate::migrations::Offer,
+    explicit: &mut Option<PathBuf>,
+) {
+    // Even an explicit photo may belong to a remembered Import folder.
+    if earlier.asking() {
+        return;
+    }
+    if let Some((path, mode)) = preferences.startup_request(explicit.take()) {
+        loader.request(path, mode);
+    }
+}

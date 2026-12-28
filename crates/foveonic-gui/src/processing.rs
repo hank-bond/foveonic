@@ -4,7 +4,7 @@ use crate::{preferences::FolderMode, widgets};
 use eframe::egui;
 use foveonic::output::Format;
 use foveonic::{
-    importing::ConflictPolicy,
+    files::ConflictPolicy,
     render::{ProcessingSections, TiffColorSpace},
 };
 use serde::{Deserialize, Serialize};
@@ -41,14 +41,6 @@ impl Settings {
             Format::Jpeg => &mut self.jpeg_sections,
             Format::Png => &mut self.png_sections,
             Format::Jxl => &mut self.jxl_sections,
-        }
-    }
-
-    pub fn formats(&self) -> Vec<Format> {
-        if self.copy_only {
-            Vec::new()
-        } else {
-            vec![self.format]
         }
     }
 }
@@ -330,7 +322,7 @@ mod tests {
         assert!(!open);
         assert_eq!(settings.format, Format::Tiff);
         assert_eq!(settings.tiff_color_space, Some(TiffColorSpace::ProPhotoRgb));
-        assert_eq!(settings.formats(), vec![Format::Tiff]);
+        assert!(!settings.copy_only);
         assert_eq!(settings.conflict, ConflictPolicy::Rename);
     }
 

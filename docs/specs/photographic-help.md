@@ -59,9 +59,9 @@ This example teaches the correction/color tradeoff, not a universal recommended 
 
 ## Bad pixels and Speckles examples
 
-These examples **must** distinguish automatic camera repair from editable Speckles. The original comparisons used Off/On variants with the companion correction enabled, Exposure 0 EV, Sunlight white balance, Standard color mode, Noise and Detail off, and sharpening off. Review these examples during the [control migration](../../plans/refactor.md#recipe-layout-trials). The historical combinations are not requirements for the new controls. Enlarge each 64×64-pixel crop to 400×400 and identify the enlargement in the note.
+These examples **must** distinguish automatic camera repair from editable Speckles. The original comparisons used Off/On variants with the companion correction enabled, Exposure 0 EV, Sunlight white balance, Standard color mode, Noise and Detail off, and sharpening off. Only Speckles has an editor switch and a current comparison. The earlier Bad pixels example documents why repair is automatic. Enlarge each 64×64-pixel crop to 400×400 and identify the enlargement in the note.
 
-- **Bad pixels:** use `glossy-leaves-and-buds.x3f`, centered on the 2×2 magenta defect at `(1582,2737)`, with inclusive crop `(1550,2705)–(1613,2768)`. Speckles alone leaves this patch; Bad pixels repairs it.
+- **Historical Bad pixels example.** The source was `glossy-leaves-and-buds.x3f`, centered on the 2×2 magenta defect at `(1582,2737)`, with inclusive crop `(1550,2705)–(1613,2768)`. Speckles alone leaves this patch; Bad pixels repairs it.
 - **Speckles:** use `turquoise-still-life.x3f`, centered on the isolated magenta dot at `(1278,1993)`, with inclusive crop `(1246,1961)–(1309,2024)`. Bad pixels alone leaves this dot; Speckles repairs it.
 
 These magnified examples explain defect correction, not general grain reduction. Do not imply that either correction replaces the other.

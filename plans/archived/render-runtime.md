@@ -127,7 +127,7 @@ The final delivery pass removes the render worker's direct image/scope/pick repa
 
 ## Source acquisition map
 
-Before the source-loading slice, the coordinator accepted per-photo render requests and published the current work plan. One render worker chose a job. It checked reusable presentation pixels, then compatible reduced or native processing sessions. A miss synchronously opened the decoded cache or read and decoded the original on that same worker, preventing it from choosing another render job. The slice preserves those reuse checks and moves requested acquisition to [source_loader.rs](../../crates/foveonic-gui/src/rendering/source_loader.rs). See [worker dispatch](../../crates/foveonic-gui/src/rendering/worker/mod.rs), [processing session lookup](../../crates/foveonic-gui/src/rendering/worker/processing.rs) and [cache open](../../crates/foveonic/src/disk_cache/mod.rs).
+Before the source-loading slice, the coordinator accepted per-photo render requests and published the current work plan. One render worker chose a job. It checked reusable presentation pixels, then compatible reduced or native processing sessions. A miss synchronously opened the decoded cache or read and decoded the original on that same worker, preventing it from choosing another render job. The slice preserves those reuse checks and moves requested acquisition to [source_loader.rs](../../crates/foveonic-gui/src/rendering/source_loader.rs). See [worker dispatch](../../crates/foveonic-gui/src/rendering/worker/mod.rs), [processing session lookup](../../crates/foveonic/src/acquisition.rs) and [cache open](../../crates/foveonic/src/disk_cache/mod.rs).
 
 | Data | Current owner and readiness |
 | --- | --- |

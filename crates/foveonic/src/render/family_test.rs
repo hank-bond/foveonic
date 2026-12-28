@@ -1,27 +1,27 @@
 //! Checks that each family's validation and saved-setting normalization agree.
 
 use super::*;
-use crate::render::{HighlightMode, MerrillNoiseMethod, RepairThreshold};
+use crate::render::{HighlightMode, MerrillNoiseMethod};
 
 #[test]
 fn directional_banding_is_merrill_only_and_merrill_keeps_its_inactive_choices() {
     for model in ["SIGMA SD14", "SIGMA dp2 Quattro"] {
         let family = camera(model);
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
+        settings.noise.banding.method = crate::render::MerrillBandingMethod::Directional;
         settings.exposure = 0.5;
         assert!(validate(family, &settings).is_err());
         let entries = crate::render::controls::entries(&settings, family.id());
-        assert!(!entries.contains_key("/merrill_banding/method"));
+        assert!(!entries.contains_key("/noise/banding/method"));
         assert_eq!(entries["/exposure"], serde_json::json!(0.5));
-        settings.merrill_banding = Default::default();
+        settings.noise.banding = Default::default();
         assert!(validate(family, &settings).is_ok());
     }
     let family = camera("SIGMA DP2 Merrill");
     for rendering in [Rendering::Color, Rendering::Monochrome] {
-        let mut settings = merrill_settings();
+        let mut settings = Recipe::new("Sunlight", "Standard");
         settings.rendering = rendering;
-        settings.merrill_banding.rows.bands[1].strength = 0.7;
+        settings.noise.banding.rows.bands[1].strength = 0.7;
         let before = settings.clone();
         assert!(validate(family, &settings).is_ok());
         assert!(!family.normalize(&mut settings));
@@ -75,14 +75,6 @@ fn merrill_monochrome_capture_starts_mono_with_a_normal_inactive_color_look() {
     assert_eq!(authored.color_mode, "Vivid");
 }
 
-/// A saved Merrill recipe always carries noise controls.
-fn merrill_settings() -> Recipe {
-    Recipe {
-        reconstruction: Some(Default::default()),
-        ..Recipe::new("Sunlight", "Standard")
-    }
-}
-
 /// Check `settings` the way a photo of `family`'s camera checks them, but
 /// for the camera options, which these made-up cameras do not offer.
 fn validate(family: &dyn Family, settings: &Recipe) -> Result<()> {
@@ -119,14 +111,17 @@ fn multiscale_methods_are_merrill_only() {
             MerrillNoiseMethod::MultiscaleRowsAndColumns,
         ] {
             let mut settings = Recipe {
-                merrill_noise_method: method,
+                noise: crate::render::Noise {
+                    method,
+                    ..Default::default()
+                },
                 exposure: 0.5,
                 ..Recipe::new("Sunlight", "Standard")
             };
             assert!(validate(family, &settings).is_err());
             let entries = crate::render::controls::entries(&settings, family.id());
-            assert!(!entries.contains_key("/merrill_noise_method"));
-            settings.merrill_noise_method = MerrillNoiseMethod::Reference;
+            assert!(!entries.contains_key("/noise/method"));
+            settings.noise.method = MerrillNoiseMethod::Reference;
             assert!(validate(family, &settings).is_ok());
         }
     }
@@ -134,13 +129,16 @@ fn multiscale_methods_are_merrill_only() {
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let mut settings = Recipe {
             rendering,
-            merrill_noise_method: MerrillNoiseMethod::MultiscaleRowsAndColumns,
-            ..merrill_settings()
+            noise: crate::render::Noise {
+                method: MerrillNoiseMethod::MultiscaleRowsAndColumns,
+                ..Default::default()
+            },
+            ..Recipe::new("Sunlight", "Standard")
         };
         assert!(validate(family, &settings).is_ok());
         assert!(!family.normalize(&mut settings));
         assert_eq!(
-            settings.merrill_noise_method,
+            settings.noise.method,
             MerrillNoiseMethod::MultiscaleRowsAndColumns
         );
     }
@@ -149,14 +147,14 @@ fn multiscale_methods_are_merrill_only() {
 #[test]
 fn merrill_texture_defaults_keep_manual_sharpening_independent() {
     let mut s = Recipe::new("Sunlight", "Standard");
-    s.reconstruction = Some(Default::default());
+    s.set_layer_controls(Default::default());
     assert!(validate(camera("SIGMA DP2 Merrill"), &s).is_ok());
     let metadata = Metadata::synthetic(
         crate::source::ProcessingFamily::Merrill,
         [4928, 3264],
         [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
     );
-    s.sharpen_amount = Some(0.75);
+    s.detail.sharpening.camera_amount = Some(0.75);
     assert_eq!(s.effective_sharpen_amount(&metadata).unwrap(), 0.75);
 }
 
@@ -178,17 +176,17 @@ fn classic_models_share_supported_controls_and_preserve_effect_selections() {
         assert_eq!(family.id(), ProcessingFamily::Classic);
         let mut settings = Recipe::new("Sunlight", "Standard");
         settings.rendering = Rendering::Monochrome;
-        settings.row_correction = false;
+        settings.noise.banding.row_correction = false;
         settings.highlight_restoration = false;
         settings.highlight_threshold_ev = Some(1.);
-        settings.color_dq_gain = Some(2.);
+        settings.noise.enabled = false;
         settings.exposure = 0.7;
         assert!(validate(family, &settings).is_err());
         assert!(family.normalize(&mut settings));
         assert!(validate(family, &settings).is_ok());
         assert!(!family.normalize(&mut settings));
         assert!(!settings.highlight_restoration);
-        assert!(settings.reconstruction.is_none());
+        assert!(!settings.noise.enabled);
         assert_eq!(settings.exposure, 0.7);
     }
 }
@@ -201,10 +199,10 @@ fn classic_resets_noise_adjustments_without_disabling_reconstruction() {
         chroma: 4,
         ..Default::default()
     };
-    settings.reconstruction = Some(noise);
+    settings.set_layer_controls(noise);
     assert!(validate(family, &settings).is_err());
     assert!(family.normalize(&mut settings));
-    assert_eq!(settings.reconstruction, Some(Default::default()));
+    assert_eq!(settings.noise, Default::default());
     assert!(validate(family, &settings).is_ok());
 }
 
@@ -218,17 +216,13 @@ fn classic_camera_defaults_reconstruct_in_color_and_monochrome() {
     let family = family_of(&metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         let fresh = crate::render::camera_settings(&metadata.record, Some(rendering)).unwrap();
-        assert_eq!(
-            fresh.reconstruction,
-            Some(Default::default()),
-            "{rendering:?}"
-        );
+        assert_eq!(fresh.noise, Default::default(), "{rendering:?}");
         assert!(validate(family, &fresh).is_ok(), "{rendering:?}");
     }
 }
 
 #[test]
-fn merrill_recipes_without_noise_controls_get_the_camera_default_and_keep_an_explicit_off() {
+fn merrill_recipes_get_the_camera_default_and_keep_an_explicit_off() {
     let metadata = Metadata::synthetic(
         crate::source::ProcessingFamily::Merrill,
         [4928, 3264],
@@ -239,22 +233,15 @@ fn merrill_recipes_without_noise_controls_get_the_camera_default_and_keep_an_exp
     family
         .apply_capture_defaults(&mut fresh, &metadata.record)
         .unwrap();
-    assert_eq!(fresh.reconstruction, Some(Default::default()));
+    assert_eq!(fresh.noise, Default::default());
     assert_eq!(
         family
             .editing_defaults(&metadata.record, Rendering::Color)
             .unwrap(),
         fresh
     );
-    let mut saved = crate::sidecar::decode(
-        br#"{"format":"foveonic-editing","version":1,"settings":{"reconstruction":null}}"#,
-    )
-    .unwrap();
-    assert!(family.normalize(&mut saved));
-    assert_eq!(saved.reconstruction, fresh.reconstruction);
-    assert!(validate(family, &saved).is_ok());
     let mut off = fresh.clone();
-    off.reconstruction.as_mut().unwrap().noise_enabled = false;
+    off.noise.enabled = false;
     let before = off.clone();
     assert!(!family.normalize(&mut off));
     assert_eq!(off, before);
@@ -263,14 +250,13 @@ fn merrill_recipes_without_noise_controls_get_the_camera_default_and_keep_an_exp
 #[test]
 fn merrill_retains_its_supported_adjustments() {
     let family = camera("SIGMA DP2 Merrill");
-    let mut settings = merrill_settings();
+    let mut settings = Recipe::new("Sunlight", "Standard");
     settings.rendering = Rendering::Monochrome;
-    settings.row_correction = false;
+    settings.noise.banding.row_correction = false;
     settings.highlight_threshold_ev = Some(1.);
-    settings.color_dq_gain = Some(2.);
     assert!(crate::render::controls::offers(
         family.id(),
-        "/reconstruction/chroma"
+        "/noise/chroma"
     ));
     assert!(!family.normalize(&mut settings));
     assert!(validate(family, &settings).is_ok());
@@ -281,17 +267,13 @@ fn every_unsupported_classic_adjustment_is_rejected_and_normalized() {
     let family = camera("SIGMA SD14");
     let base = Recipe::new("Sunlight", "Standard");
     let mut requests = vec![base.clone(); 7];
-    requests[0].row_correction = false;
+    requests[0].noise.banding.row_correction = false;
     requests[1].highlight_threshold_ev = Some(1.);
-    requests[2].color_dq_gain = Some(1.);
+    requests[2].noise.method = MerrillNoiseMethod::MultiscaleRows;
     requests[3].color_field.selectivity = 0.5;
     requests[4].highlight_mode = HighlightMode::ColorField;
-    requests[5].repair = Some(RepairThreshold::Manual(1));
-    let noise = crate::noise::Controls {
-        chroma: 4,
-        ..Default::default()
-    };
-    requests[6].reconstruction = Some(noise);
+    requests[5].detail.restoration.texture.fine = 1.5;
+    requests[6].noise.chroma = 4;
     for mut settings in requests {
         assert!(validate(family, &settings).is_err(), "{settings:?}");
         assert!(family.normalize(&mut settings));
@@ -323,8 +305,8 @@ fn classic_normalizes_saved_merrill_monochrome_adjustments() {
         settings.rendering = Rendering::Monochrome;
         match adjustment {
             0 => settings.monochrome.mix = [0., 0., 1.],
-            1 => settings.monochrome.noise = 4,
-            _ => settings.monochrome.banding = 0,
+            1 => settings.noise.monochrome_luminance = 4,
+            _ => settings.noise.banding.monochrome_amount = 0,
         }
         let saved = crate::sidecar::encode(&settings).unwrap();
         let mut restored = crate::sidecar::decode(&saved).unwrap();
@@ -332,6 +314,7 @@ fn classic_normalizes_saved_merrill_monochrome_adjustments() {
         assert!(family.normalize(&mut restored));
         let mut expected = settings;
         expected.monochrome = Default::default();
+        expected.noise = Default::default();
         assert_eq!(restored, expected);
         assert!(validate(family, &restored).is_ok());
         assert!(!family.normalize(&mut restored));
@@ -352,10 +335,10 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
     settings.tone.shadows = -0.5;
     settings.tone.highlights = 0.25;
     settings.saturation = 0.7;
-    settings.sharpen_amount = Some(1.);
+    settings.detail.sharpening.camera_amount = Some(1.);
     assert!(family.white_balance_active(settings));
     assert!(validate(family, settings).is_ok());
-    settings.reconstruction = Some(crate::noise::Controls {
+    settings.set_layer_controls(crate::noise::Controls {
         chroma: 2,
         luminance: 3,
         color_smooth_crisp: 0.5,
@@ -363,12 +346,12 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
     });
     assert!(validate(family, settings).is_ok());
     let supported = settings.clone();
-    settings.despeckle = false;
-    settings.reconstruction.as_mut().unwrap().banding = 4;
+    settings.noise.speckles.enabled = false;
+    settings.noise.banding.color_amount = 4;
     assert!(validate(family, settings).is_err());
     assert!(family.normalize(settings));
     assert_eq!(*settings, supported);
-    settings.despeckle = false;
+    settings.noise.speckles.enabled = false;
     assert!(validate(family, settings).is_err());
     *settings = supported;
     settings.exposure = -5.;
@@ -698,9 +681,9 @@ fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
     assert_eq!(selected.color_smooth_crisp, 0.6666667);
     let mut settings = Recipe::new("Shade", "Vivid");
     settings.exposure = 0.75;
-    settings.sharpen_amount = Some(-1.);
+    settings.detail.sharpening.camera_amount = Some(1.);
     settings.highlight_amount = Some(0.25);
-    settings.reconstruction = Some(crate::noise::Controls {
+    settings.set_layer_controls(crate::noise::Controls {
         chroma: 4,
         luminance: 0,
         color_smooth_crisp: 1.,
@@ -745,28 +728,28 @@ fn quattro_capture_initializer_maps_signed_photographic_controls() {
         (0.25, -0.75, 0.5)
     );
     assert_eq!(settings.saturation, 0.5);
-    assert_eq!(settings.sharpen_amount, None);
-    assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), -1.5);
+    assert_eq!(settings.detail.sharpening.camera_amount, None);
+    assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 0.5);
     settings.rendering = Rendering::Monochrome;
-    assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 0.75);
+    assert_eq!(settings.effective_sharpen_amount(&metadata).unwrap(), 2.75);
     settings.rendering = Rendering::Color;
-    assert_eq!(settings.monochrome.noise, 3);
+    assert_eq!(settings.noise.monochrome_luminance, 3);
     assert!(settings.validate_values().is_ok());
     assert!(validate(family, &settings).is_ok());
 }
 
 #[test]
-fn quattro_signed_sharpness_and_highlight_domains_are_checked() {
+fn quattro_sharpness_and_highlight_domains_are_checked() {
     let family = camera("SIGMA dp2 Quattro");
-    for amount in [-2., -0.5, 0., 2.] {
+    for amount in [0., 1.5, 2., 4.] {
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.sharpen_amount = Some(amount);
+        settings.detail.sharpening.camera_amount = Some(amount);
         assert!(settings.validate_values().is_ok());
         assert!(validate(family, &settings).is_ok());
     }
-    for amount in [-2.01, 2.01] {
+    for amount in [-0.01, 4.01] {
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.sharpen_amount = Some(amount);
+        settings.detail.sharpening.camera_amount = Some(amount);
         assert!(validate(family, &settings).is_err());
     }
     for amount in [0., 0.5, 1.] {
@@ -787,23 +770,29 @@ fn quattro_color_and_monochrome_smooth_crisp_remain_independent() {
     let metadata = quattro_capture_metadata(&[("SMOOTHNESS", "0.25"), ("MONO_SMOOTHNESS", "0.75")]);
     let family = crate::render::family_of(&metadata).unwrap();
     let mut settings = Recipe::new("Auto", "Standard");
-    settings.reconstruction = Some(crate::noise::Controls {
+    settings.set_layer_controls(crate::noise::Controls {
         chroma: 4,
         ..family.recorded_noise_controls(&metadata.record).unwrap()
     });
-    assert_eq!(settings.reconstruction.unwrap().color_smooth_crisp, 0.25);
-    assert_eq!(settings.monochrome_smooth_crisp, None);
+    assert_eq!(settings.detail.restoration.color_smooth_crisp, 0.25);
+    assert_eq!(settings.detail.restoration.monochrome_smooth_crisp, None);
     settings.rendering = Rendering::Monochrome;
-    settings.monochrome_smooth_crisp = Some(1.);
+    settings.detail.restoration.monochrome_smooth_crisp = Some(1.);
     assert!(!family.normalize(&mut settings));
     assert!(validate(family, &settings).is_ok());
-    assert_eq!(settings.reconstruction.unwrap().color_smooth_crisp, 0.25);
-    assert_eq!(settings.monochrome_smooth_crisp, Some(1.));
+    assert_eq!(settings.detail.restoration.color_smooth_crisp, 0.25);
+    assert_eq!(
+        settings.detail.restoration.monochrome_smooth_crisp,
+        Some(1.)
+    );
     settings.rendering = Rendering::Color;
     assert!(!family.normalize(&mut settings));
-    assert_eq!(settings.reconstruction.unwrap().chroma, 4);
-    assert_eq!(settings.reconstruction.unwrap().color_smooth_crisp, 0.25);
-    assert_eq!(settings.monochrome_smooth_crisp, Some(1.));
+    assert_eq!(settings.noise.chroma, 4);
+    assert_eq!(settings.detail.restoration.color_smooth_crisp, 0.25);
+    assert_eq!(
+        settings.detail.restoration.monochrome_smooth_crisp,
+        Some(1.)
+    );
 }
 
 #[test]
@@ -900,23 +889,26 @@ fn quattro_editing_defaults_resolve_saved_controls_for_each_rendering() {
     let mono = family
         .editing_defaults(&metadata.record, Rendering::Monochrome)
         .unwrap();
-    let noise = color.reconstruction.unwrap();
+    let noise = color.layer_controls();
     assert_eq!(
         (noise.chroma, noise.luminance, noise.color_smooth_crisp),
         (3, 1, 0.6666667)
     );
-    assert_eq!(mono.monochrome.noise, 4);
-    assert_eq!(mono.monochrome_smooth_crisp, Some(0.16666667));
-    assert_eq!(color.sharpen_amount, Some(-1.));
-    assert_eq!(mono.sharpen_amount, Some(0.8));
+    assert_eq!(mono.noise.monochrome_luminance, 4);
+    assert_eq!(
+        mono.detail.restoration.monochrome_smooth_crisp,
+        Some(0.16666667)
+    );
+    assert_eq!(color.detail.sharpening.camera_amount, Some(1.));
+    assert_eq!(mono.detail.sharpening.camera_amount, Some(2.8));
     assert_eq!(color.highlight_amount, Some(0.4));
     // The recipe owns recorded noise. Auto sharpness still follows the rendering.
     let mut fresh = Recipe::default();
     family
         .apply_capture_defaults(&mut fresh, &metadata.record)
         .unwrap();
-    assert_eq!(fresh.reconstruction, Some(noise));
-    assert_eq!(fresh.sharpen_amount, None);
+    assert_eq!(fresh.layer_controls(), noise);
+    assert_eq!(fresh.detail.sharpening.camera_amount, None);
 }
 
 #[test]
@@ -929,18 +921,18 @@ fn quattro_opening_keeps_only_supported_capture_noise_and_preserves_saved_edits(
     ]);
     let record = &metadata.record;
     let defaults = RecipeDefaults::default();
-    let legacy = Recipe::default();
+    let camera = crate::render::camera_settings(record, None).unwrap();
     let (edited, skipped) = controls::apply(
-        &[("/reconstruction/chroma".into(), serde_json::json!(4))].into(),
-        &legacy,
+        &[("/noise/chroma".into(), serde_json::json!(4))].into(),
+        &camera,
         record,
     );
     assert!(skipped.is_empty());
     crate::render::recipes::quattro::validate_photographic(&edited.clone().into_request()).unwrap();
-    for (saved, chroma) in [(None, 3), (Some(&legacy), 3), (Some(&edited), 4)] {
+    for (saved, chroma) in [(None, 3), (Some(&camera), 3), (Some(&edited), 4)] {
         let (opened, skipped) = defaults.open(saved, record).unwrap();
         assert!(skipped.is_empty());
-        let noise = opened.reconstruction.unwrap();
+        let noise = opened.layer_controls();
         assert_eq!((noise.chroma, noise.luminance), (chroma, 1));
         crate::render::recipes::quattro::validate_photographic(&opened.clone().into_request())
             .unwrap();
@@ -975,7 +967,14 @@ fn quattro_editing_waits_for_nothing_but_full_metadata_must_meet_its_geometry() 
 #[test]
 fn family_normalization_preserves_inactive_smooth_crisp_and_merrill_texture() {
     let mut settings = Recipe::new("Sunlight", "Standard");
-    settings.reconstruction = Some(serde_json::from_str(r#"{"detail":0.7,"chroma":3,"texture":{"fine":0.8,"coarse":0.2,"fine_size":0.75,"coarse_size":1.6}}"#).unwrap());
+    settings.noise.chroma = 3;
+    settings.detail.restoration.color_smooth_crisp = 0.7;
+    settings.detail.restoration.texture = crate::noise::TextureControls {
+        fine: 0.8,
+        coarse: 0.2,
+        fine_size: 0.75,
+        coarse_size: 1.6,
+    };
     let original = settings.clone();
     let merrill = camera("SIGMA DP2 Merrill");
     // Smooth/Crisp is Quattro's: a Merrill photo never takes it, so a recipe
@@ -983,18 +982,18 @@ fn family_normalization_preserves_inactive_smooth_crisp_and_merrill_texture() {
     let error = validate(merrill, &settings).unwrap_err().to_string();
     assert!(error.contains("not available on Merrill"), "{error}");
     assert!(!merrill.normalize(&mut settings));
-    assert_eq!(settings.reconstruction.unwrap().color_smooth_crisp, 0.7);
+    assert_eq!(settings.detail.restoration.color_smooth_crisp, 0.7);
     assert_eq!(
-        settings.reconstruction.unwrap().texture,
-        original.reconstruction.unwrap().texture
+        settings.detail.restoration.texture,
+        original.detail.restoration.texture
     );
-    assert_eq!(settings.reconstruction.unwrap().chroma, 3);
+    assert_eq!(settings.noise.chroma, 3);
     assert!(!merrill.normalize(&mut settings));
     let mut quattro = original;
     let family = camera("SIGMA dp0 Quattro");
     family.normalize(&mut quattro);
-    assert_eq!(quattro.reconstruction.unwrap().color_smooth_crisp, 0.7);
-    assert_eq!(quattro.reconstruction.unwrap().texture, Default::default());
+    assert_eq!(quattro.detail.restoration.color_smooth_crisp, 0.7);
+    assert_eq!(quattro.detail.restoration.texture, Default::default());
 }
 
 #[test]
@@ -1026,13 +1025,12 @@ fn each_family_takes_edits_only_to_fields_it_offers() {
     use crate::source::ProcessingFamily::{Classic, Merrill, Quattro};
     for (pointer, takers) in [
         ("/exposure", &[Classic, Merrill, Quattro][..]),
-        ("/merrill_banding", &[Merrill]),
+        ("/noise/banding", &[Merrill]),
         ("/color_field/approach", &[Merrill]),
         ("/highlight_mode", &[Merrill]),
         ("/highlight_threshold_ev", &[Merrill]),
-        ("/monochrome_smoothness", &[Quattro]),
-        ("/color_dq_gain", &[Merrill]),
-        ("/reconstruction/noise_enabled", &[Merrill, Quattro]),
+        ("/detail/restoration/monochrome_smooth_crisp", &[Quattro]),
+        ("/noise/enabled", &[Classic, Merrill, Quattro]),
     ] {
         for id in crate::source::ProcessingFamily::ALL {
             assert_eq!(
@@ -1063,10 +1061,8 @@ fn every_family_is_listed_and_selects_its_own_implementation() {
 #[test]
 fn a_family_rejects_what_only_quattro_offers() {
     use crate::source::ProcessingFamily::{Classic, Merrill};
-    let quattro_only = Recipe {
-        monochrome_smooth_crisp: Some(0.25),
-        ..Default::default()
-    };
+    let mut quattro_only = Recipe::default();
+    quattro_only.detail.restoration.monochrome_smooth_crisp = Some(0.25);
     for id in [Classic, Merrill] {
         assert!(validate(family(id), &quattro_only).is_err(), "{id:?}");
     }

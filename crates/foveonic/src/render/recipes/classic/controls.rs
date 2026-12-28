@@ -2,9 +2,7 @@
 
 use super::Classic;
 use crate::{
-    render::{
-        ColorFieldControls, Family, HighlightMode, Recipe, Rendering, RepairThreshold, Scale,
-    },
+    render::{ColorFieldControls, Family, HighlightMode, Recipe, Rendering, Scale},
     source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 
@@ -61,7 +59,7 @@ impl Family for Classic {
         settings: &mut Recipe,
         _record: &MetadataSummary,
     ) -> Result<()> {
-        settings.reconstruction = Some(self.default_noise_controls());
+        settings.set_layer_controls(self.default_noise_controls());
         Ok(())
     }
 
@@ -77,10 +75,6 @@ impl Family for Classic {
     /// Classic monochrome skips chromatic highlight reconstruction.
     fn highlights_active(&self, settings: &Recipe) -> bool {
         !settings.is_monochrome()
-    }
-
-    fn noise_holds_speckles(&self) -> bool {
-        false
     }
 
     fn inspection_outputs(
@@ -104,24 +98,25 @@ impl Family for Classic {
         let fitted = |settings: &Recipe| {
             (
                 settings.monochrome,
-                settings.reconstruction,
+                settings.noise,
+                settings.detail.restoration,
                 settings.highlight_mode,
                 settings.highlight_threshold_ev,
                 settings.color_field,
-                settings.row_correction,
-                settings.repair,
-                settings.color_dq_gain,
             )
         };
         let before = fitted(settings);
         settings.monochrome = Default::default();
-        settings.reconstruction = settings.reconstruction.map(|_| Default::default());
+        let despeckle = settings.noise.speckles.enabled;
+        settings.noise = crate::render::Noise {
+            enabled: settings.noise.enabled,
+            ..Default::default()
+        };
+        settings.noise.speckles.enabled = despeckle;
+        settings.detail.restoration = Default::default();
         settings.highlight_mode = HighlightMode::Classic;
         settings.highlight_threshold_ev = None;
         settings.color_field = ColorFieldControls::default();
-        settings.row_correction = true;
-        settings.repair = settings.repair.map(|_| RepairThreshold::Camera);
-        settings.color_dq_gain = None;
         before != fitted(settings)
     }
 }

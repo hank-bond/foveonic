@@ -10,12 +10,18 @@ use eframe::egui;
 use foveonic::render::Recipe;
 
 pub(super) fn show(ui: &mut egui::Ui, settings: &Recipe) -> bool {
+    common::section_header(
+        ui,
+        crate::preferences::EditingSection::Dehaze,
+        "Dehaze",
+        None,
+    );
     let mut changed = false;
     widgets::parameter_group(ui, |ui| {
         let column = common::LabelColumn::new(ui);
         let mut amount = settings.dehaze.amount;
         changed |= multi_edit_controls::field(ui, "/dehaze/amount", |ui| {
-            column.adjustment(ui, ("Dehaze", "Dehaze"), &mut amount, -100. ..=100., 0.)
+            column.adjustment(ui, ("Dehaze", "Strength"), &mut amount, -100. ..=100., 0.)
         });
         ui.horizontal(|ui| {
             column.label(ui, "Shadow tone");

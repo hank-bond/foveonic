@@ -9,6 +9,11 @@ from file_hash import digest
 
 # The app and the renderer read the originals this lists as shot in the camera's monochrome mode.
 MONOCHROME_CAPTURES = 'FOVEONIC_TEST_MONOCHROME_CAPTURES'
+SIDECAR_VERSION = 2
+
+
+def sidecar_path(source):
+    return source.parent / 'foveonic' / f'v{SIDECAR_VERSION}' / (source.name + '.json')
 
 
 def stage_inputs(cases, directory):
@@ -26,10 +31,9 @@ def stage_inputs(cases, directory):
                   'sha256': digest(source), 'length': source.stat().st_size,
                   'modified_ns': source.stat().st_mtime_ns, 'label': case.get('label', source.name)}
         if 'settings' in case:
-            # This is the maintained v1 sidecar format, validated by the actual app.
-            sidecar = directory / 'foveonic' / (staged.name + '.foveonic.json')
-            sidecar.parent.mkdir(exist_ok=True)
-            payload = json.dumps({'format':'foveonic-editing','version':1,'settings':case['settings']}, indent=2).encode()
+            sidecar = sidecar_path(staged)
+            sidecar.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps({'format':'foveonic-editing','version':SIDECAR_VERSION,'recipe':case['settings']}, indent=2).encode()
             if len(payload) > 64 * 1024:
                 raise ValueError('declared scenario recipe exceeds the application sidecar limit')
             sidecar.write_bytes(payload)

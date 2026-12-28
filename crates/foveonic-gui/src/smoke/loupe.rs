@@ -705,8 +705,7 @@ impl Driver {
                     .find(|(path, _)| path == self.target())
                     .unwrap()
                     .1;
-                app.sidecars
-                    .apply(self.target().to_owned(), settings.clone());
+                app.smoke_paste(&[self.target().to_owned()], settings);
                 app.preferences.value.multi_edit_limit = saved.limit;
                 select_targets(app, paths);
                 app.sync_multi_edit();

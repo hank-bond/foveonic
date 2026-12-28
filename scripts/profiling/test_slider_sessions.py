@@ -193,14 +193,14 @@ class SliderSessionTests(unittest.TestCase):
         key = lambda job: (job[0]['name'], job[1]['name'], job[2], job[1]['processing_quality'])
         identity = lambda rows: [key(job) for job in rows]
         baseline = group_jobs(original)
-        self.assertEqual((len(original), len(baseline)), (1440, 20))
+        self.assertEqual((len(original), len(baseline)), (1432, 20))
         hints = {'quattro': 8192, 'tiger': 8192}
         next(case for case in cases if case['name'] == 'dehaze')['worker_memory_mb_by_family'] = hints
         _, _, jobs = behavioral.select(fixtures, cases)
         groups = group_jobs(jobs, concurrent=True)
         self.assertEqual(len(groups), 28)
         self.assertCountEqual(identity(original), identity([job for group in groups for job in group]))
-        self.assertEqual(len(set(identity(jobs))), 1440)
+        self.assertEqual(len(set(identity(jobs))), 1432)
         for group in groups:
             guards = {resolve_worker_memory_mb(fixture, case=case) for fixture, case, _ in group}
             self.assertEqual(len(guards), 1)

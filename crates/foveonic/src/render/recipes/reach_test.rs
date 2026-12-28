@@ -337,30 +337,30 @@ fn every_operation_reads_only_within_its_support_regions() {
     let engine = Engine::test_executor();
     let plain = || {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.sharpen_amount = Some(0.75);
+        settings.recipe.detail.sharpening.camera_amount = Some(0.75);
         settings
     };
     let mut edited = plain();
-    edited.recipe.reconstruction = Some(Default::default());
+    edited.recipe.set_layer_controls(Default::default());
     edited.recipe.tone_enabled = true;
     edited.recipe.photographic.tone_method = PhotographicMethod::Universal;
     edited.recipe.photographic.base_response = BaseResponse::Natural;
     edited.recipe.photographic.local_contrast = 0.4;
     edited.recipe.color_editor_enabled = true;
     edited.recipe.photographic.color_editor.bands[0].lightness = 0.5;
-    edited.recipe.neutralize_shadows.strength = 0.8;
+    edited.recipe.noise.neutralize_shadows.strength = 0.8;
     edited.recipe.tonal_ranges.whites = -1.;
     edited.recipe.dehaze.amount = 35.;
     let mut universal = plain();
-    universal.recipe.sharpening_enabled = true;
-    universal.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-    universal.recipe.photographic.sharpening.amount = 1.;
+    universal.recipe.detail.sharpening.enabled = true;
+    universal.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+    universal.recipe.detail.sharpening.universal.amount = 1.;
     let mut multiscale = plain();
-    multiscale.recipe.reconstruction = Some(Default::default());
-    multiscale.recipe.merrill_noise_method = crate::render::MerrillNoiseMethod::MultiscaleRows;
+    multiscale.recipe.set_layer_controls(Default::default());
+    multiscale.recipe.noise.method = crate::render::MerrillNoiseMethod::MultiscaleRows;
     let mut monochrome = plain();
     monochrome.recipe.rendering = Rendering::Monochrome;
-    monochrome.recipe.monochrome.texture.fine = 1.5;
+    monochrome.recipe.detail.restoration.texture.fine = 1.5;
     let mut checked: Vec<(&'static str, crate::recipe::Key)> = Vec::new();
     let (mut passed, mut failed, mut skipped, mut unread, mut unbuilt) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());

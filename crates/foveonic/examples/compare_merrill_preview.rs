@@ -27,12 +27,12 @@ const JPEG_QUALITY: u8 = 100;
 
 fn settings(variant: &str) -> RenderRequest {
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
     if variant != "full" {
         settings.parameters.working_scale = Scale::new(2).unwrap();
     }
-    settings.recipe.despeckle = variant != "skip-speckle";
+    settings.recipe.noise.speckles.enabled = variant != "skip-speckle";
     settings
 }
 

@@ -37,7 +37,7 @@ Build with `cargo build --release -p foveonic --example profile_pipeline`. Use a
 
 ```sh
 target/release/examples/profile_pipeline INPUT.x3f .local/profile-method-a \
-  --warm 5 --wb Sunlight --mode Standard --reconstruction --profile wall \
+  --warm 5 --wb Sunlight --mode Standard --noise --profile wall \
   > .local/profile-method-a.jsonl
 python3 scripts/profiling/summarize.py --input-kind benchmark-json .local/profile-method-a.jsonl
 ```
@@ -99,7 +99,7 @@ For a separate instrumented region-first edit, add `--diagnostic wall` or `--dia
 
 For a separate Full-to-Full warm edit, use `--full-edit exposure --diagnostic-only wall` or `gpu`. The available edits are exposure and noise. The initial Full image runs with Off, followed by the instrumented Full edit in the same session. This does not cover every control invalidation.
 
-A Full-to-Full exposure sequence can be measured with`profile_smart_preview INPUT.x3f REPORT.json --full-edit exposure --benchmark-off --repeats 8 --diagnostic wall -- --reconstruction`. It primes a Full session, retains each previous image and texture through the next completed render, alternates +0.5 and original exposure, and excludes two warmup edits. The Off-mode runs report completed engine/view times. The optional Wall diagnostic runs separately in a newly primed session and records preparation spans; its durations are not Off-mode baselines. Source decoding and GPU initialization are outside both timings.
+A Full-to-Full exposure sequence can be measured with`profile_smart_preview INPUT.x3f REPORT.json --full-edit exposure --benchmark-off --repeats 8 --diagnostic wall -- --noise`. It primes a Full session, retains each previous image and texture through the next completed render, alternates +0.5 and original exposure, and excludes two warmup edits. The Off-mode runs report completed engine/view times. The optional Wall diagnostic runs separately in a newly primed session and records preparation spans; its durations are not Off-mode baselines. Source decoding and GPU initialization are outside both timings.
 
 The default command uses Sunlight/Standard with camera-default controls and a central 992×1002 native-pixel detail tile. It excludes source decoding and GPU initialization. Each route starts from its own completed Fast overview. Five measured pairs follow one warmup pair, with alternating route order. Completed processing and display-texture preparation use profiling Off and retain the overview/detail textures as the GUI does. Separate GPU diagnostic runs contain stage timings and transfer/activity counters. Compare the first detail, direct Full, and additional Full continuation independently. Add the two progressive durations to measure when the whole image becomes Full. These are engine-to-ready measurements, not input-to-screen latency. Stored camera adjustments and different viewport sizes can change native app costs.
 

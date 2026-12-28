@@ -162,7 +162,9 @@ fn an_opened_photo_entry_serves_after_an_identity_check_and_stops_when_the_origi
     let cache = Cache::at(fixture.root.join("cache"));
     cache.configure(Settings::default());
     crate::source::watch_decodes(std::slice::from_ref(&fixture.source));
-    let source = cache.open(&fixture.source, |_| {}).unwrap();
+    let source = cache
+        .open(&fixture.source, OpenFor::Display, |_| {})
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while cache.selection(&fixture.source).is_none() {
         assert!(Instant::now() < deadline, "opening wrote no entry");
@@ -283,7 +285,9 @@ fn background_writes_obey_budget_changes_disable_and_clear() {
         ..Settings::default()
     });
     assert!(
-        cache.open(&fixture.source, |_| {}).is_err(),
+        cache
+            .open(&fixture.source, OpenFor::Display, |_| {})
+            .is_err(),
         "disabled cache must attempt original decoding"
     );
     assert!(path.exists());
@@ -466,8 +470,10 @@ fn opening_a_replaced_photo_reports_its_new_identity() {
     let (cache, _foreground, _identity) = fixture.ready_cache();
     assert!(cache.selection(&fixture.source).is_some());
     fs::write(&fixture.source, b"a different original at the same path").unwrap();
-    // The synthetic original cannot decode, but its identity is read first.
-    assert!(cache.open(&fixture.source, |_| {}).is_err());
+    // Even a failed decode must report the replacement.
+    assert!(cache
+        .open(&fixture.source, OpenFor::Display, |_| {})
+        .is_err());
     assert_eq!(
         cache.source_origin(&fixture.source),
         Some(crate::source::SourceOrigin::File(

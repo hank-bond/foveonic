@@ -134,11 +134,9 @@ pub(super) fn build(
     let levels = graph.connect(black_params, "", |p| Ok([p.input.bind(input)]))?;
     let black = levels.id(&levels.ports.levels)?;
     finish!();
-    let defects = match engine
-        .noise_calibration
-        .as_ref()
-        .filter(|_| settings.parameters.processing_sections.noise && settings.recipe.despeckle)
-    {
+    let defects = match engine.noise_calibration.as_ref().filter(|_| {
+        settings.parameters.processing_sections.noise && settings.recipe.noise.speckles.enabled
+    }) {
         Some(profile) => (*engine.prepared(
             metadata,
             Key::default().slice(profile.signature().as_bytes()),
@@ -186,8 +184,7 @@ pub(super) fn build(
                 metadata,
                 &settings.recipe.white_balance,
                 calibration_gains,
-                settings.recipe.merrill_noise_method
-                    == MerrillNoiseMethod::MultiscaleRowsAndColumns,
+                settings.recipe.noise.method == MerrillNoiseMethod::MultiscaleRowsAndColumns,
                 model,
             )
         })?;
@@ -261,13 +258,10 @@ pub(super) fn build(
     let mut calibrated = correction.id(&correction.ports.output)?;
     finish!();
     let unrepaired = calibrated;
-    let repair_records = if let Some(threshold) = settings.recipe.repair {
+    let repair_records = if settings.parameters.processing_sections.corrections {
         execution.check()?;
-        let key = repair::key(threshold);
-        let prepared = engine.prepared(metadata, key, Keep::Recent, || {
-            profile.measure("prepare repair records", || {
-                repair::prepare(metadata, threshold)
-            })
+        let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+            profile.measure("prepare repair records", || repair::prepare(metadata))
         })?;
         let repair = graph.connect(prepared.clone(), "", |p| {
             Ok([p.layers.input().bind(calibrated), p.original.bind(input)])
@@ -389,7 +383,7 @@ pub(super) fn prepare_working(
     Option<Speckles>,
 )> {
     let mut couplings = None;
-    let speckles = if settings.recipe.despeckle {
+    let speckles = if settings.recipe.noise.speckles.enabled {
         let recipe = profile.measure("prepare noise couplings", || {
             crate::noise::couplings(
                 metadata,
@@ -400,7 +394,7 @@ pub(super) fn prepare_working(
         couplings = Some(recipe);
         let prepared = profile.measure("prepare despeckle", || {
             despeckle::prepare(metadata, calibration_gains, recipe.despeckle_scale)?
-                .with_controls(settings.recipe.merrill_speckles)
+                .with_controls(settings.recipe.noise.speckles)
         })?;
         Some(Speckles {
             prepared,
@@ -433,10 +427,10 @@ mod tests {
     fn inspection_fixture() -> (Engine, Source, RenderRequest) {
         let source = Source::open(crate::test_originals().join("sunlit-red-flower.x3f")).unwrap();
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
-        settings.recipe.merrill_banding.enabled = true;
-        settings.recipe.merrill_banding.method = MerrillBandingMethod::Directional;
-        settings.recipe.merrill_noise_method = MerrillNoiseMethod::MultiscaleRowsAndColumns;
+        settings.recipe.set_layer_controls(Default::default());
+        settings.recipe.noise.banding.enabled = true;
+        settings.recipe.noise.banding.method = MerrillBandingMethod::Directional;
+        settings.recipe.noise.method = MerrillNoiseMethod::MultiscaleRowsAndColumns;
         settings.recipe.highlight_mode = HighlightMode::ColorField;
         (Engine::test_executor(), source, settings)
     }
@@ -576,7 +570,7 @@ mod tests {
             .remove("WhiteBalanceGains")
             .unwrap();
         engine.set_noise_calibration(Some(Arc::new(calibration)));
-        settings.recipe.despeckle = true;
+        settings.recipe.noise.speckles.enabled = true;
         prepare_inspection(&engine, &source, &settings, &["sensor.calibrated-defects"]).unwrap();
         assert_rejected(
             prepare_inspection(&engine, &source, &settings, &["shield-noise.layers"]),
@@ -586,28 +580,24 @@ mod tests {
 
     #[test]
     #[ignore = "gpu originals"]
-    fn color_field_distinguishes_empty_repair_from_disabled_repair() {
-        let (engine, mut source, mut settings) = inspection_fixture();
+    fn color_field_records_an_empty_camera_repair() {
+        let (engine, mut source, settings) = inspection_fixture();
         let matrices = &mut Arc::make_mut(&mut source.metadata).calibration.matrices;
         matrices.remove("Jpeg_BadClusters");
         let main = matrices.get_mut("BadPixelsF20").unwrap();
         main.dimensions[1] = 0;
         main.values.clear();
-        for repair in [Some(crate::render::RepairThreshold::Camera), None] {
-            settings.recipe.repair = repair;
-            let graph =
-                prepare_inspection(&engine, &source, &settings, &["highlight.layers"]).unwrap();
-            let field = graph
-                .nodes
-                .iter()
-                .find_map(|node| match &node.operation {
-                    Operation::ColorField(field) => Some(field),
-                    _ => None,
-                })
-                .unwrap();
-            assert_eq!(field.params.options[2], u32::from(repair.is_some()));
-            assert!(field.repairs.is_empty());
-        }
+        let graph = prepare_inspection(&engine, &source, &settings, &["highlight.layers"]).unwrap();
+        let field = graph
+            .nodes
+            .iter()
+            .find_map(|node| match &node.operation {
+                Operation::ColorField(field) => Some(field),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(field.params.options[2], 1);
+        assert!(field.repairs.is_empty());
     }
 
     #[test]
@@ -646,8 +636,8 @@ mod tests {
             .matrices
             .remove("ColorNoiseModel")
             .unwrap();
-        settings.recipe.repair = None;
-        settings.recipe.merrill_banding.enabled = false;
+        settings.parameters.processing_sections.corrections = false;
+        settings.recipe.noise.banding.enabled = false;
         for scale in [Scale::NATIVE, Scale::new(4).unwrap()] {
             settings.parameters.working_scale = scale;
             let build = |name| prepare_inspection(&engine, &source, &settings, &[name]);
@@ -673,8 +663,8 @@ mod tests {
             (false, Reference, true, true),
             (false, Reference, false, false),
         ] {
-            settings.recipe.merrill_banding.enabled = rows;
-            settings.recipe.merrill_noise_method = method;
+            settings.recipe.noise.banding.enabled = rows;
+            settings.recipe.noise.method = method;
             settings.recipe.highlight_restoration = recovery;
             let graph =
                 prepare_inspection(&engine, &source, &settings, &["preview.layers"]).unwrap();
@@ -693,10 +683,10 @@ mod tests {
     #[test]
     fn row_correction_stays_selected_at_every_working_scale() {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.row_correction = true;
-        settings.recipe.merrill_banding.enabled = true;
-        settings.recipe.merrill_banding.method = MerrillBandingMethod::Reference;
-        settings.recipe.reconstruction = Some(Default::default());
+        settings.recipe.noise.banding.row_correction = true;
+        settings.recipe.noise.banding.enabled = true;
+        settings.recipe.noise.banding.method = MerrillBandingMethod::Reference;
+        settings.recipe.set_layer_controls(Default::default());
         for quality in [
             Scale::NATIVE,
             Scale::new(2).unwrap(),

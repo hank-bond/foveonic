@@ -87,6 +87,7 @@ struct Request {
 }
 pub struct Ready {
     pub path: PathBuf,
+    pub earlier: Vec<PathBuf>,
     pub result: std::io::Result<(Discovery, FolderMode)>,
 }
 #[derive(Default)]
@@ -101,11 +102,16 @@ pub struct Loader {
     state: Arc<(Mutex<State>, Condvar)>,
 }
 impl Loader {
-    pub fn new(context: egui::Context) -> Self {
-        Self::with_reader(context, discover)
+    pub fn new(context: egui::Context, sidecars_enabled: bool) -> Self {
+        Self::with_reader(
+            context,
+            sidecars_enabled && crate::host::UPGRADE_SIDECARS,
+            discover,
+        )
     }
     fn with_reader(
         context: egui::Context,
+        check_sidecars: bool,
         read: impl Fn(&Path) -> std::io::Result<Discovery> + Send + 'static,
     ) -> Self {
         let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
@@ -140,6 +146,15 @@ impl Loader {
                 let mode = request.mode.resolve(discovery.canonical.as_deref());
                 (discovery, mode)
             });
+            let earlier = match &result {
+                Ok((discovery, FolderMode::Browse)) if check_sidecars => discovery
+                    .files
+                    .iter()
+                    .filter(|path| foveonic::sidecar::has_earlier(path))
+                    .cloned()
+                    .collect(),
+                _ => Vec::new(),
+            };
             if let Err(error) = &result {
                 foveonic::support::report_error(
                     "folder.scan",
@@ -179,6 +194,7 @@ impl Loader {
             if request.generation == state.current {
                 state.ready = Some(Ready {
                     path: request.path,
+                    earlier,
                     result,
                 });
                 context.request_repaint();
@@ -273,7 +289,7 @@ mod tests {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let release_rx = Mutex::new(release_rx);
-        let loader = Loader::with_reader(egui::Context::default(), move |path| {
+        let loader = Loader::with_reader(egui::Context::default(), false, move |path| {
             if path == Path::new("old") {
                 started_tx.send(()).unwrap();
                 release_rx.lock().unwrap().recv().unwrap();
@@ -294,7 +310,7 @@ mod tests {
     }
     #[test]
     fn failed_request_returns_error_without_publishing_a_snapshot() {
-        let loader = Loader::with_reader(egui::Context::default(), |_| {
+        let loader = Loader::with_reader(egui::Context::default(), false, |_| {
             Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))
         });
         loader.request("missing".into(), Mode::Fixed(FolderMode::Import));
@@ -353,13 +369,15 @@ mod tests {
                 Arc::new(foveonic::disk_cache::Cache::new()),
             );
             edits.set_memory_only(from == Import);
+            let mut editor = crate::multi_edit_runtime::TestEditor {
+                photos: Default::default(),
+                session: edits,
+            };
             for exposure in [0.4, 1.7] {
-                edits.apply_unloaded(
-                    photo.clone(),
-                    [("/exposure".into(), serde_json::json!(exposure))].into(),
-                );
+                editor.paste_exposure(&photo, exposure);
             }
-            let loader = Loader::new(context);
+            let mut edits = editor.session;
+            let loader = Loader::new(context, true);
             let target = if from == to { old.path() } else { next.path() };
             loader.request(target.to_owned(), Mode::Fixed(to));
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -413,6 +431,7 @@ mod tests {
             .insert(old_file.clone(), crate::browser::Mark::Pick);
         browser.refresh_filter();
         let fail = Ready {
+            earlier: Vec::new(),
             path: root.path().join("missing"),
             result: Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
         };
@@ -423,6 +442,7 @@ mod tests {
         assert_eq!(browser.mark(&old_file), crate::browser::Mark::Pick);
         assert_eq!(browser.review_counts(), (1, 0));
         let success = Ready {
+            earlier: Vec::new(),
             path: new_file.clone(),
             result: Ok((discover(&new_file).unwrap(), FolderMode::Browse)),
         };

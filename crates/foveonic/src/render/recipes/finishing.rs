@@ -34,6 +34,8 @@ pub(super) fn build(
         return Ok(recipe);
     };
     if settings.recipe.photographic != Default::default()
+        || settings.recipe.detail.sharpening.method != Method::Reference
+        || settings.recipe.detail.sharpening.universal != Default::default()
         || !settings.recipe.tonal_ranges.is_neutral()
         || names.iter().any(|n| n.starts_with("finish."))
     {

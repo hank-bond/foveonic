@@ -365,16 +365,15 @@ impl Review {
             destination,
             photos,
             operation: if browser.import_mode {
-                batch::Operation::Import { decisions }
+                batch::Operation::Import {
+                    decisions,
+                    sources: browser.files.clone(),
+                }
             } else {
                 batch::Operation::Browse
             },
-            output: batch::Output {
-                formats: if browser.import_mode {
-                    settings.formats()
-                } else {
-                    vec![settings.format]
-                },
+            output: foveonic::export::BatchOutput {
+                format: (!browser.import_mode || !settings.copy_only).then_some(settings.format),
                 parameters: foveonic::render::RenderParameters {
                     adaptive_tone_tuning: limits,
                     tiff_color_space: settings.tiff_color_space,

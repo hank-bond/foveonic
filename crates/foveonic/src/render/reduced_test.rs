@@ -62,29 +62,29 @@ fn full_option_cases(
     s.recipe.tonal_ranges.shadows = 0.3;
     s.recipe.tonal_ranges.highlights = -0.4;
     s.recipe.photographic.local_contrast = 0.2;
-    s.recipe.photographic.sharpening.method = super::super::PhotographicMethod::Universal;
-    s.recipe.photographic.sharpening.amount = 0.6;
+    s.recipe.detail.sharpening.method = super::super::PhotographicMethod::Universal;
+    s.recipe.detail.sharpening.universal.amount = 0.6;
     cases.push(("spatial-finishing", s));
     let mut s = base.clone();
-    s.recipe.reconstruction.get_or_insert_with(Default::default);
-    s.recipe.merrill_banding.enabled = true;
-    s.recipe.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
+    s.recipe.noise.enabled = true;
+    s.recipe.noise.banding.enabled = true;
+    s.recipe.noise.banding.method = super::super::MerrillBandingMethod::Directional;
     assert!(s.directional_banding_selected());
     cases.push(("directional", s));
     let mut s = base.clone();
-    s.recipe.reconstruction.get_or_insert_with(Default::default);
-    s.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRowsAndColumns;
+    s.recipe.noise.enabled = true;
+    s.recipe.noise.method = super::super::MerrillNoiseMethod::MultiscaleRowsAndColumns;
     assert!(s.multiscale_noise_selected());
     cases.push(("multiscale", s.clone()));
     s.recipe.rendering = super::super::Rendering::Monochrome;
     cases.push(("mono-multiscale", s));
     let mut s = base.clone();
-    s.recipe.reconstruction.get_or_insert_with(Default::default);
-    s.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
+    s.recipe.noise.enabled = true;
+    s.recipe.noise.method = super::super::MerrillNoiseMethod::MultiscaleRows;
     cases.push(("multiscale-rows", s));
     let mut s = base.clone();
     s.recipe.rendering = super::super::Rendering::Monochrome;
-    s.recipe.monochrome.texture.fine = 0.5;
+    s.recipe.detail.restoration.texture.fine = 0.5;
     cases.push(("monochrome", s));
     let mut s = cases[1].1.clone();
     s.recipe.dehaze = cases[2].1.recipe.dehaze;
@@ -94,21 +94,18 @@ fn full_option_cases(
         cases[5].1.recipe.photographic.color_editor.advanced;
     s.recipe.tonal_ranges = cases[6].1.recipe.tonal_ranges;
     s.recipe.photographic.local_contrast = 0.2;
-    s.recipe.photographic.sharpening = cases[6].1.recipe.photographic.sharpening;
+    s.recipe.detail.sharpening = cases[6].1.recipe.detail.sharpening;
     cases.push(("combined", s.clone()));
     s.recipe.rendering = super::super::Rendering::Monochrome;
-    s.recipe.monochrome.texture.fine = 0.5;
+    s.recipe.detail.restoration.texture.fine = 0.5;
     cases.push(("mono-combined", s));
     let mut strong = cases[1].1.clone();
     strong.recipe.photographic.base_response = super::super::BaseResponse::Strong;
     assert!(strong.adaptive_tone_active());
     cases.push(("adaptive-strong", strong));
-    let mut reconstruction = base.clone();
-    reconstruction
-        .recipe
-        .reconstruction
-        .get_or_insert_with(Default::default);
-    cases.push(("reconstruction", reconstruction));
+    let mut bypass = base.clone();
+    bypass.recipe.noise.enabled = false;
+    cases.push(("noise-off", bypass));
     let mut all = cases
         .iter()
         .find(|(name, _)| *name == "combined")
@@ -116,12 +113,10 @@ fn full_option_cases(
         .1
         .clone();
     all.recipe.photographic.base_response = super::super::BaseResponse::Strong;
-    all.recipe
-        .reconstruction
-        .get_or_insert_with(Default::default);
-    all.recipe.merrill_banding.enabled = true;
-    all.recipe.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
-    all.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
+    all.recipe.noise.enabled = true;
+    all.recipe.noise.banding.enabled = true;
+    all.recipe.noise.banding.method = super::super::MerrillBandingMethod::Directional;
+    all.recipe.noise.method = super::super::MerrillNoiseMethod::MultiscaleRows;
     assert!(
         all.adaptive_tone_active()
             && all.directional_banding_selected()
@@ -129,7 +124,8 @@ fn full_option_cases(
     );
     cases.push(("full-combined", all));
     let mut compact = base.clone();
-    compact.recipe.merrill_speckles = super::super::MerrillSpeckleControls {
+    compact.recipe.noise.speckles = super::super::MerrillSpeckleControls {
+        enabled: true,
         method: super::super::MerrillSpeckleMethod::Compact,
         threshold: 0.2,
         size: 7,
@@ -137,12 +133,8 @@ fn full_option_cases(
     cases.push(("compact-speckles", compact));
     let mut mono_directional = base.clone();
     mono_directional.recipe.rendering = super::super::Rendering::Monochrome;
-    mono_directional
-        .recipe
-        .reconstruction
-        .get_or_insert_with(Default::default);
-    mono_directional.recipe.merrill_banding.method =
-        super::super::MerrillBandingMethod::Directional;
+    mono_directional.recipe.noise.enabled = true;
+    mono_directional.recipe.noise.banding.method = super::super::MerrillBandingMethod::Directional;
     cases.push(("mono-directional", mono_directional));
     for (name, approach) in [
         (
@@ -159,11 +151,8 @@ fn full_option_cases(
         s.recipe.color_field.approach = approach;
         cases.push((name, s.clone()));
         let mut multiscale = s.clone();
-        multiscale
-            .recipe
-            .reconstruction
-            .get_or_insert_with(Default::default);
-        multiscale.recipe.merrill_noise_method = super::super::MerrillNoiseMethod::MultiscaleRows;
+        multiscale.recipe.noise.enabled = true;
+        multiscale.recipe.noise.method = super::super::MerrillNoiseMethod::MultiscaleRows;
         cases.push((
             match approach {
                 super::super::ColorFieldApproach::LocalGradient => "multiscale-highlight-local",
@@ -171,8 +160,8 @@ fn full_option_cases(
             },
             multiscale.clone(),
         ));
-        multiscale.recipe.merrill_banding.enabled = true;
-        multiscale.recipe.merrill_banding.method = super::super::MerrillBandingMethod::Directional;
+        multiscale.recipe.noise.banding.enabled = true;
+        multiscale.recipe.noise.banding.method = super::super::MerrillBandingMethod::Directional;
         cases.push((
             match approach {
                 super::super::ColorFieldApproach::LocalGradient => "directional-highlight-local",
@@ -180,7 +169,7 @@ fn full_option_cases(
             },
             multiscale,
         ));
-        s.recipe.merrill_speckles.method = super::super::MerrillSpeckleMethod::Compact;
+        s.recipe.noise.speckles.method = super::super::MerrillSpeckleMethod::Compact;
         cases.push((
             match approach {
                 super::super::ColorFieldApproach::LocalGradient => "highlight-local-compact",
@@ -248,11 +237,9 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                 if edit == 3
                     && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
-                    if let Some(controls) = &mut settings.recipe.reconstruction {
-                        controls.chroma = 4;
-                        controls.luminance = 4;
-                        controls.texture.fine = 0.5;
-                    }
+                    settings.recipe.noise.chroma = 4;
+                    settings.recipe.noise.color_luminance = 4;
+                    settings.recipe.detail.restoration.texture.fine = 0.5;
                 }
                 if edit == 4
                     && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
@@ -312,12 +299,11 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
             }
             if session.metadata().record.family == crate::source::ProcessingFamily::Merrill {
                 if settings.directional_banding_selected()
-                    && settings.recipe.merrill_noise_method
+                    && settings.recipe.noise.method
                         == super::super::MerrillNoiseMethod::MultiscaleRows
                 {
                     let mut changed = settings.clone();
-                    changed.recipe.merrill_noise_method =
-                        super::super::MerrillNoiseMethod::Reference;
+                    changed.recipe.noise.method = super::super::MerrillNoiseMethod::Reference;
                     assert!(
                         matches!(
                             engine
@@ -600,11 +586,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
     settings.recipe.white_balance = family.default_white_balance(&original.metadata).unwrap();
     settings.recipe.color_mode = family.default_color_mode(&original.metadata);
     settings.parameters.working_scale = Scale::new(8).unwrap();
-    settings
-        .recipe
-        .reconstruction
-        .get_or_insert_with(Default::default)
-        .banding = 4;
+    settings.recipe.noise.banding.color_amount = 4;
     let ReducedPreparation::Prepared(mut session) = engine
         .prepare_reduced_photo(original, &settings, || false, &mut Profile::default())
         .unwrap()

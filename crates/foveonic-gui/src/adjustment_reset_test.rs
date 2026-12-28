@@ -4,7 +4,7 @@ use super::*;
 use foveonic::render::{RecipeDefaults, Rendering};
 use foveonic::source::ProcessingFamily;
 
-fn point(p: &mut Panel, pos: egui::Pos2, down: Option<bool>) {
+pub(super) fn point(p: &mut Panel, pos: egui::Pos2, down: Option<bool>) {
     p.time += 0.02;
     let mut events = vec![egui::Event::PointerMoved(pos)];
     if let Some(pressed) = down {
@@ -18,7 +18,7 @@ fn point(p: &mut Panel, pos: egui::Pos2, down: Option<bool>) {
     p.frame(events);
 }
 
-fn double_click(p: &mut Panel, pos: egui::Pos2, camera: bool) {
+pub(super) fn double_click(p: &mut Panel, pos: egui::Pos2, camera: bool) {
     p.time += 1.;
     let modifiers = egui::Modifiers {
         alt: camera,
@@ -39,7 +39,7 @@ fn double_click(p: &mut Panel, pos: egui::Pos2, camera: bool) {
     }
 }
 
-fn load(p: &mut Panel) {
+pub(super) fn load(p: &mut Panel) {
     for (path, metadata) in &p.records {
         let photo = p.runtime.photos.get_mut(path).unwrap();
         photo.metadata = Some(metadata.clone());
@@ -55,7 +55,7 @@ fn sharpening_reset_restores_manual_or_auto_independently_of_focus_and_metadata_
         for ready in [false, true] {
             let mut original = photos();
             for s in &mut original {
-                s.sharpen_amount = Some(2.);
+                s.detail.sharpening.camera_amount = Some(2.);
                 s.rendering = Rendering::Monochrome;
             }
             let mut panel =
@@ -65,7 +65,10 @@ fn sharpening_reset_restores_manual_or_auto_independently_of_focus_and_metadata_
             defaults.0.insert(
                 ProcessingFamily::Merrill,
                 [
-                    (Recipe::SHARPEN_AMOUNT.id.into(), serde_json::json!(0.)),
+                    (
+                        foveonic::render::Sharpening::CAMERA_AMOUNT.id.into(),
+                        serde_json::json!(0.),
+                    ),
                     ("/exposure".into(), serde_json::json!(1.5)),
                     ("/rendering".into(), serde_json::json!("color")),
                 ]
@@ -83,15 +86,15 @@ fn sharpening_reset_restores_manual_or_auto_independently_of_focus_and_metadata_
             }
             let at = panel.sharpening_tracks()[0];
             double_click(&mut panel, at, false);
-            original[0].sharpen_amount = Some(0.);
-            original[1].sharpen_amount = None;
+            original[0].detail.sharpening.camera_amount = Some(0.);
+            original[1].detail.sharpening.camera_amount = None;
             for (i, s) in original.iter().enumerate() {
                 assert_eq!(panel.settings(i), *s);
             }
             load(&mut panel);
             let at = panel.sharpening_tracks()[0];
             double_click(&mut panel, at, true);
-            original[0].sharpen_amount = None;
+            original[0].detail.sharpening.camera_amount = None;
             for (i, s) in original.iter().enumerate() {
                 assert_eq!(panel.settings(i), *s);
             }
@@ -114,14 +117,18 @@ fn exposure_restores_the_authored_choice_and_preserves_unrelated_overrides() {
         .into(),
     );
     p.sidecars.set_defaults(&defaults);
-    let at = egui::pos2(PANEL_SIZE.x - 150., p.texts("Exposure")[0].y);
-    for camera in [false, true] {
-        double_click(&mut p, at, camera);
-        for (i, s) in original.iter().enumerate() {
-            let mut expected = s.clone();
-            expected.exposure_auto = !camera;
-            expected.exposure = if camera { 0. } else { 0.75 };
-            assert_eq!(p.settings(i), expected);
+    for at in [
+        egui::pos2(PANEL_SIZE.x - 150., p.texts("Exposure")[0].y),
+        exposure_value(&p),
+    ] {
+        for camera in [false, true] {
+            double_click(&mut p, at, camera);
+            for (i, s) in original.iter().enumerate() {
+                let mut expected = s.clone();
+                expected.exposure_auto = !camera;
+                expected.exposure = if camera { 0. } else { 0.75 };
+                assert_eq!(p.settings(i), expected);
+            }
         }
     }
 }
@@ -138,7 +145,7 @@ fn vertex(p: &Panel, m: Mix) -> egui::Pos2 {
     (a.to_vec2() * m[0] + b.to_vec2() * m[1] + c.to_vec2() * m[2]).to_pos2()
 }
 
-fn capture(panel: &mut Panel, i: usize, values: &[(&str, &str)]) {
+pub(super) fn capture(panel: &mut Panel, i: usize, values: &[(&str, &str)]) {
     let key = path(i);
     let mut metadata = (*panel.records[&key]).clone();
     let mut properties = metadata.record.properties.clone();
@@ -198,7 +205,7 @@ pub(super) fn paint_tiles(ui: &egui::Ui, runtime: &Runtime) {
         let rect = egui::Rect::from_min_size(egui::pos2(i as f32 * TILE.x, 0.), TILE);
         let caption =
             egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 22.), rect.max);
-        crate::comparison_view::paint_tile_frame(ui, rect, caption, &path(i), true, runtime);
+        crate::comparison_view::paint_tile_frame(ui, rect, caption, &path(i), true, runtime, None);
     }
 }
 
@@ -349,15 +356,15 @@ fn noise_rows_require_a_participant_in_that_rendering() {
 #[test]
 fn unsupported_photo_does_not_block_its_neighbors_noise_reset() {
     let mut recipes = photos();
-    recipes[0].reconstruction.as_mut().unwrap().chroma = 4;
-    recipes[1].reconstruction = None;
+    recipes[0].noise.chroma = 4;
+    recipes[1].noise.enabled = false;
     let classic = recipes[1].clone();
     let mut p = Panel::with_models(recipes, ["SIGMA DP2 Merrill", "SIGMA SD14"]);
     load(&mut p);
     assert!(!p.texts("1/2").is_empty());
     let at = egui::pos2(PANEL_SIZE.x - 150., p.texts("Chroma")[0].y);
     double_click(&mut p, at, false);
-    assert_eq!(p.settings(0).reconstruction.unwrap().chroma, 2);
+    assert_eq!(p.settings(0).noise.chroma, 2);
     assert_eq!(p.settings(1), classic);
     assert!(p.saved(1).is_none());
 }
@@ -491,15 +498,15 @@ fn reset_uses_each_photos_own_band_size_limits() {
     for coarse in [[11, 119], [119, 11]] {
         let mut original = photos();
         for (i, s) in original.iter_mut().enumerate() {
-            s.merrill_banding.method = foveonic::render::MerrillBandingMethod::Directional;
-            s.merrill_banding.rows.bands[0].size = 3;
-            s.merrill_banding.rows.bands[1].size = coarse[i];
+            s.noise.banding.method = foveonic::render::MerrillBandingMethod::Directional;
+            s.noise.banding.rows.bands[0].size = 3;
+            s.noise.banding.rows.bands[1].size = coarse[i];
         }
         let mut p = Panel::new(original);
         load(&mut p);
         let paths = p.runtime.editing_paths.clone();
         let e = multi_edit_controls::Edit::Reset {
-            pointer: "/merrill_banding/rows/bands/0/size".into(),
+            pointer: "/noise/banding/rows/bands/0/size".into(),
             camera: false,
         };
         p.runtime.edit(
@@ -509,7 +516,7 @@ fn reset_uses_each_photos_own_band_size_limits() {
             &mut p.sidecars,
         );
         assert_eq!(
-            [0, 1].map(|i| p.settings(i).merrill_banding.rows.bands[0].size),
+            [0, 1].map(|i| p.settings(i).noise.banding.rows.bands[0].size),
             coarse.map(|v| 27.min(v - 2))
         );
     }
@@ -518,21 +525,16 @@ fn reset_uses_each_photos_own_band_size_limits() {
 #[test]
 fn noise_resets_use_the_capture_and_only_the_active_rendering() {
     for focus in 0..2 {
-        for (labels, mono) in [
-            (["Chroma", "Chroma noise"], false),
-            (["Luma", "Luma noise"], false),
-            (["Mono noise"; 2], true),
-        ] {
+        for (label, mono) in [("Chroma", false), ("Luma", false), ("Mono noise", true)] {
             for mixed in [false, true] {
                 let mut original = photos();
                 for (i, s) in original.iter_mut().enumerate() {
                     if mono != (mixed && i != focus) {
                         s.rendering = Rendering::Monochrome;
                     }
-                    let controls = s.reconstruction.as_mut().unwrap();
-                    controls.chroma = 4;
-                    controls.luminance = 4;
-                    s.monochrome.noise = 4;
+                    s.noise.chroma = 4;
+                    s.noise.color_luminance = 4;
+                    s.noise.monochrome_luminance = 4;
                 }
                 let mut p =
                     Panel::with_models(original.clone(), ["SIGMA DP2 Merrill", "SIGMA sd Quattro"]);
@@ -547,20 +549,20 @@ fn noise_resets_use_the_capture_and_only_the_active_rendering() {
                     ],
                 );
                 load(&mut p);
-                let at = egui::pos2(PANEL_SIZE.x - 150., p.texts(labels[focus])[0].y);
+                let at = egui::pos2(PANEL_SIZE.x - 150., p.texts(label)[0].y);
                 double_click(&mut p, at, false);
                 for (i, s) in original.iter_mut().enumerate() {
                     if !mixed || i == focus {
                         let value = [2, 3][i];
-                        match labels[0] {
-                            "Chroma" => s.reconstruction.as_mut().unwrap().chroma = value,
-                            "Luma" => s.reconstruction.as_mut().unwrap().luminance = value,
-                            _ => s.monochrome.noise = value,
+                        match label {
+                            "Chroma" => s.noise.chroma = value,
+                            "Luma" => s.noise.color_luminance = value,
+                            _ => s.noise.monochrome_luminance = value,
                         }
                     }
                     assert!(
                         p.settings(i) == *s,
-                        "{labels:?} focus={focus} mixed={mixed} photo={i}"
+                        "{label:?} focus={focus} mixed={mixed} photo={i}"
                     );
                 }
             }
@@ -569,17 +571,17 @@ fn noise_resets_use_the_capture_and_only_the_active_rendering() {
 }
 
 #[test]
-fn pending_auto_can_restore_an_authored_amount_outside_the_normal_track() {
+fn pending_auto_can_restore_a_manual_amount_at_the_upper_limit() {
     for pending in [true, false] {
         let mut original = photos();
         for s in &mut original {
-            s.sharpen_amount = if pending { None } else { Some(1.) };
+            s.detail.sharpening.camera_amount = if pending { None } else { Some(1.) };
         }
         let mut p = Panel::new(original);
         let mut defaults = RecipeDefaults::default();
         defaults.0.insert(
             ProcessingFamily::Merrill,
-            [(SHARPEN_AMOUNT.into(), serde_json::json!(3.))].into(),
+            [(SHARPEN_AMOUNT.into(), serde_json::json!(4.))].into(),
         );
         p.sidecars.set_defaults(&defaults);
         if pending {
@@ -591,6 +593,10 @@ fn pending_auto_can_restore_an_authored_amount_outside_the_normal_track() {
         p.frame(vec![]);
         let at = p.sharpening_tracks()[0];
         double_click(&mut p, at, false);
-        assert_eq!(p.settings(0).sharpen_amount, Some(3.), "pending={pending}");
+        assert_eq!(
+            p.settings(0).detail.sharpening.camera_amount,
+            Some(4.),
+            "pending={pending}"
+        );
     }
 }

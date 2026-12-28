@@ -4,9 +4,12 @@ import json
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import unittest
 
-RECORDS = pathlib.Path(__file__).resolve().parents[1] / "crates/foveonic/src/platform/browser/records.js"
+CRATES = pathlib.Path(__file__).resolve().parents[1] / "crates"
+RECORDS = CRATES / "foveonic/src/platform/browser/records.js"
+APP = CRATES / "foveonic-gui/web/app.js"
 
 # Runs records.js with page storage and a writable folder stood in by maps,
 # and prints what each read returned and what reached each store.
@@ -43,34 +46,37 @@ const folder = new Directory();
 const out = {};
 
 const photo = (name, size, lastModified) => ({ name, size, lastModified });
-records.chooseFolder("/chosen/card", folder, new Map([["/chosen/card/foveonic/a.x3f.foveonic.json", "card recipe"]]),
+records.chooseFolder("/chosen/card", folder, new Map([["/chosen/card/foveonic/v2/a.x3f.json", "card recipe"]]),
                      new Map([["/chosen/card/a.x3f", photo("a.x3f", 1, 1)]]));
-storage.setItem("foveonic:/chosen/card/foveonic/a.x3f.foveonic.json", "stale page copy");
-out.writableRead = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", storage);
-await records.writeRecord("/chosen/card/foveonic/a.x3f.foveonic.json", "edited", storage);
+storage.setItem("foveonic:/chosen/card/foveonic/v2/a.x3f.json", "stale page copy");
+out.writableRead = records.readRecord("/chosen/card/foveonic/v2/a.x3f.json", storage);
+await records.writeRecord("/chosen/card/foveonic/v2/a.x3f.json", "edited", storage);
 records.writeRecord("/chosen/card/foveonic/ratings.json", "first", storage);
 records.writeRecord("/chosen/card/foveonic/ratings.json", "second", storage);
 await records.writesFinished("/chosen/card");
 // Unordered writes would still be closing.
 await new Promise((done) => setTimeout(done, 50));
-out.writableFile = folder.entries.get("foveonic").entries.get("a.x3f.foveonic.json");
+out.writableFile = folder.entries.get("foveonic").entries.get("v2").entries.get("a.x3f.json");
 out.writableRatings = folder.entries.get("foveonic").entries.get("ratings.json");
-out.writableReread = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", storage);
-out.writablePageCopy = storage.getItem("foveonic:/chosen/card/foveonic/a.x3f.foveonic.json");
+out.writableReread = records.readRecord("/chosen/card/foveonic/v2/a.x3f.json", storage);
+out.writablePageCopy = storage.getItem("foveonic:/chosen/card/foveonic/v2/a.x3f.json");
 
 // Photos picked one by one share a folder, and cameras reuse names, so kept
 // edits follow each photo's name, size and modification time.
 const first = photo("b.x3f", 100, 1);
 const second = photo("b.x3f", 200, 2);
-const recipe = "/chosen/files/foveonic/b.x3f.foveonic.json";
+const earlier = "/chosen/files/foveonic/b.x3f.foveonic.json";
+const recipe = "/chosen/files/foveonic/v2/b.x3f.json";
+storage.setItem("foveonic:recipe:b.x3f:100:1", "earlier edit");
 const ratings = "/chosen/files/foveonic/ratings.json";
 const rated = (stars) => JSON.stringify({ format: "foveonic-ratings", version: 1, ratings: stars === null ? {} : { "b.x3f": stars } });
-records.chooseFolder("/chosen/files", null, new Map([[`/chosen/files/${records.pickedPath("b.x3f.foveonic.json")}`, "picked recipe"]]),
+records.chooseFolder("/chosen/files", null, new Map([[`/chosen/files/${records.pickedPath("b.x3f.json")}`, "picked recipe"]]),
                      new Map([["/chosen/files/b.x3f", first]]));
 out.pickedRead = records.readRecord(recipe, storage);
 records.writeRecord(recipe, "first edit", storage);
 records.writeRecord(ratings, rated(4), storage);
 out.pickedReread = records.readRecord(recipe, storage);
+out.earlier = records.readRecord(earlier, storage);
 out.pickedRatings = records.readRecord(ratings, storage);
 records.chooseFolder("/chosen/files", null, new Map([[recipe, "second photo's recipe"]]), new Map([["/chosen/files/b.x3f", second]]));
 out.otherPhotoRecipe = records.readRecord(recipe, storage);
@@ -101,17 +107,17 @@ records.chooseFolder("/chosen/pair", null, new Map([[pairRatings, malformed]]), 
 out.malformedRatings = records.readRecord(pairRatings, storage);
 
 records.chooseFolder("/chosen/card", null, new Map(), new Map());
-out.choosingAgainForgets = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", new Storage());
+out.choosingAgainForgets = records.readRecord("/chosen/card/foveonic/v2/a.x3f.json", new Storage());
 
 const lost = new Directory();
 lost.failing = true;
 const errors = [];
 console.error = (message) => errors.push(message);
 records.chooseFolder("/chosen/lost", lost, new Map(), new Map([["/chosen/lost/c.x3f", photo("c.x3f", 3, 3)]]));
-await records.writeRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", "first edit", storage);
-records.writeRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", "second edit", storage);
-out.failedWriteKept = storage.getItem("foveonic:recipe:c.x3f:3:3");
-out.failedWriteRead = records.readRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", storage);
+await records.writeRecord("/chosen/lost/foveonic/v2/c.x3f.json", "first edit", storage);
+records.writeRecord("/chosen/lost/foveonic/v2/c.x3f.json", "second edit", storage);
+out.failedWriteKept = storage.getItem("foveonic:recipe.v2:c.x3f:3:3");
+out.failedWriteRead = records.readRecord("/chosen/lost/foveonic/v2/c.x3f.json", storage);
 out.failedWriteReported = errors.length;
 const lostRatings = new Directory();
 lostRatings.failing = true;
@@ -128,7 +134,54 @@ records.writeRecord("/foveonic/settings.json", "settings", storage);
 out.settings = storage.getItem("foveonic:/foveonic/settings.json");
 records.forgetRecord("/foveonic/settings.json", storage);
 out.forgottenSettings = records.readRecord("/foveonic/settings.json", storage);
-out.pickedNames = ["b.X3F.foveonic.json", "ratings.json", "b.X3F", "notes.json"].map(records.pickedPath);
+out.pickedNames = ["b.X3F.foveonic.json", "b.X3F.json", "ratings.json", "b.X3F", "notes.json"].map(records.pickedPath);
+console.log(JSON.stringify(out));
+"""
+
+
+# Exercise the real folder picker handoff with the interface and browser APIs stood in.
+OPEN_FOLDER = """
+globalThis.window = {};
+globalThis.document = { getElementById: () => ({ addEventListener() {} }) };
+globalThis.requestAnimationFrame = () => {};
+await import(process.argv[1]);
+const { readRecord, writeRecord } = await import(process.argv[2]);
+const storage = { getItem: () => null };
+const folder = "/chosen/card/foveonic";
+const path = folder + "/v2/a.x3f.json";
+const old = folder + "/a.x3f.foveonic.json";
+const file = (name, text, fail = false) => ({
+  name, kind: "file", async getFile() {
+    if (fail) throw new Error("cannot get the file");
+    return { name, text };
+  }
+});
+const directory = (name, ...entries) => ({ name, kind: "directory", values: () => entries });
+const out = {};
+for (const failure of ["text", "getFile", "listing", "partial", "none"]) {
+  const v2 = directory("v2", file("a.x3f.json", async () => {
+    if (failure === "text") throw new Error("cannot read the file");
+    return "current";
+  }, failure === "getFile"));
+  if (failure === "listing") v2.values = async function* () { throw new Error("cannot list the folder"); };
+  const earlier = file("a.x3f.foveonic.json", async () => "earlier");
+  const sidecars = directory("foveonic", earlier, v2);
+  if (failure === "partial") sidecars.values = async function* () { yield earlier; throw new Error("listing stopped"); };
+  const card = directory("card", file("a.x3f"), sidecars);
+  card.queryPermission = async () => "granted";
+  card.getDirectoryHandle = async () => card;
+  const writes = [];
+  card.getFileHandle = async () => ({
+    createWritable: async () => ({ write: (text) => writes.push(text), close() {} })
+  });
+  await window.foveonicOpenDirectory(card);
+  const result = { earlier: readRecord(old, storage) };
+  try { result.read = readRecord(path, storage) ?? result.earlier; }
+  catch (error) { result.read = "refused"; }
+  try { await writeRecord(path, "edit", storage); }
+  catch (error) { result.write = "refused"; }
+  out[failure] = { ...result, writes };
+}
 console.log(JSON.stringify(out));
 """
 
@@ -141,6 +194,29 @@ class RecordsTests(unittest.TestCase):
                              capture_output=True, text=True, check=True)
         cls.out = json.loads(run.stdout)
 
+    def test_unreadable_current_edits_neither_reveal_earlier_ones_nor_get_overwritten(self):
+        with tempfile.TemporaryDirectory() as staging:
+            page = pathlib.Path(staging)
+            shutil.copy(APP, page)
+            (page / "pkg").mkdir()
+            (page / "pkg/foveonic-gui.js").write_text("""
+                import { records as pageRecords } from %s;
+                export const records = () => pageRecords;
+                export default async function init() {}
+                export function folder_chosen() {}
+                export function register_file() {}
+                export function version() {}
+                export const controls = null, memory_limit_bytes = null, observe_controls = null;
+            """ % json.dumps(RECORDS.as_uri()))
+            run = subprocess.run(["node", "--input-type=module", "-e", OPEN_FOLDER,
+                                  (page / "app.js").as_uri(), RECORDS.as_uri()],
+                                 capture_output=True, text=True, check=True)
+        out = json.loads(run.stdout)
+        for failure in ["text", "getFile", "listing", "partial"]:
+            with self.subTest(failure=failure):
+                self.assertEqual(out[failure], {"earlier": "earlier", "read": "refused", "write": "refused", "writes": []})
+        self.assertEqual(out["none"], {"earlier": "earlier", "read": "current", "writes": ["edit"]})
+
     def test_a_writable_folder_is_the_only_copy(self):
         self.assertEqual(self.out["writableRead"], "card recipe")
         self.assertEqual(self.out["writableFile"], "edited")
@@ -152,6 +228,7 @@ class RecordsTests(unittest.TestCase):
 
     def test_a_read_only_pick_is_read_until_page_storage_keeps_an_edit(self):
         self.assertEqual(self.out["pickedRead"], "picked recipe")
+        self.assertEqual(self.out["earlier"], "earlier edit")
         self.assertEqual(self.out["pickedReread"], "first edit")
         self.assertEqual(json.loads(self.out["pickedRatings"])["ratings"], {"b.x3f": 4})
 
@@ -192,7 +269,7 @@ class RecordsTests(unittest.TestCase):
 
     def test_picked_records_go_where_the_engine_looks(self):
         self.assertEqual(self.out["pickedNames"],
-                         ["foveonic/b.X3F.foveonic.json", "foveonic/ratings.json", "b.X3F", "notes.json"])
+                         ["foveonic/b.X3F.foveonic.json", "foveonic/v2/b.X3F.json", "foveonic/ratings.json", "b.X3F", "notes.json"])
 
 
 if __name__ == "__main__":

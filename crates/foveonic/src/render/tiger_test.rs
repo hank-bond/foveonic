@@ -149,7 +149,7 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
         drop(fast_bytes);
         let mut edited = settings.clone();
         edited.recipe.exposure = 0.3;
-        edited.recipe.reconstruction = Some(crate::noise::Controls {
+        edited.recipe.set_layer_controls(crate::noise::Controls {
             chroma: 1,
             luminance: 4,
             color_smooth_crisp: 0.25,

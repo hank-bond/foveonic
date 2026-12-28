@@ -75,20 +75,24 @@ CARD = f"""(async () => {{
 # picked one by one read a picked recipe and keep edits in page storage. The
 # first check edits a photo in a writable folder and reads the recipe file it
 # wrote; the second opens a folder and a pick holding that recipe.
-RECIPE_NAME = f"{CARD_PHOTO_NAME}.foveonic.json"
-PICKED_RECIPE = f"{CARD_PHOTO}.foveonic.json"
-WARMTH = "window.foveonicControls()?.controls.find(c => c.label === 'Warmth' && c.visible && c.enabled)"
+RECIPE_NAME = f"{CARD_PHOTO_NAME}.json"
+PICKED_RECIPE = f"{CARD_PHOTO}.json"
+# Each check edits one photo, so both ends of the observed range must agree.
+WARMTH = ("window.foveonicControls()?.controls.find(c => c.label === 'Warmth' && c.visible && c.enabled"
+          " && !c.mixed && c.values && c.values[0] === c.values[1])")
+WARMTH_AMOUNT = f"({WARMTH})?.values[0]"
 # Drags the warmth slider, which shows without scrolling the panel, from its middle to this fraction of its width.
 def drag_warmth(fraction: float) -> dict:
     return {"drag": f"(c => [(c.slider[0] + c.slider[2]) / 2, (c.slider[1] + c.slider[3]) / 2, "
                     f"c.slider[0] + {fraction} * (c.slider[2] - c.slider[0]), (c.slider[1] + c.slider[3]) / 2])({WARMTH})"}
-def warmth_is(value: float) -> dict:
-    return {"until": f"(c => c && Math.abs(c.value - {value}) < 1e-6)({WARMTH})"}
+def warmth_is(value: float | str) -> dict:
+    return {"until": f"Math.abs({WARMTH_AMOUNT} - {value}) < 1e-6"}
 # Makes a folder in the page's private storage holding the card photo and,
 # when given, its recipe, then opens it. Such a folder is writable.
 def records_folder(name: str, recipe: str | None) -> str:
     write_recipe = "" if recipe is None else f"""
-  const recipes = await folder.getDirectoryHandle("foveonic", {{ create: true }});
+  const edits = await folder.getDirectoryHandle("foveonic", {{ create: true }});
+  const recipes = await edits.getDirectoryHandle("v2", {{ create: true }});
   const recipe = await (await recipes.getFileHandle("{RECIPE_NAME}", {{ create: true }})).createWritable();
   await recipe.write({json.dumps(recipe)});
   await recipe.close();"""
@@ -105,7 +109,8 @@ def records_folder(name: str, recipe: str | None) -> str:
 def written_recipe(folder: str) -> str:
     return f"""(async () => {{
   const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("{folder}");
-  const recipes = await folder.getDirectoryHandle("foveonic").catch(() => null);
+  const edits = await folder.getDirectoryHandle("foveonic").catch(() => null);
+  const recipes = await edits?.getDirectoryHandle("v2").catch(() => null);
   const file = await recipes?.getFileHandle("{RECIPE_NAME}").catch(() => null);
   return file ? await (await file.getFile()).text() : null;
 }})()"""
@@ -113,7 +118,7 @@ def written_recipe(folder: str) -> str:
 
 # Page storage keeps a picked photo's recipe under its name, size and modification time.
 def page_recipe(prefix: str = "foveonic:") -> str:
-    return (f"Object.keys(localStorage).filter(key => key.startsWith('{prefix}recipe:{CARD_PHOTO}:'))"
+    return (f"Object.keys(localStorage).filter(key => key.startsWith('{prefix}recipe.v2:{CARD_PHOTO}:'))"
             ".map(key => localStorage.getItem(key))[0] ?? null")
 
 
@@ -126,7 +131,7 @@ def writable_steps() -> list[dict]:
         drag_warmth(0.75),
         {"until": written_recipe("Writable"), "label": "recipe file"},
         {"evaluate": written_recipe("Writable"), "label": "written recipe"},
-        {"evaluate": f"{WARMTH}.value", "label": "edited warmth"},
+        {"evaluate": WARMTH_AMOUNT, "label": "edited warmth"},
     ]
 
 
@@ -196,7 +201,7 @@ def site_steps() -> list[dict]:
         {"files": True},
         shown(CARD_PHOTO),
         {"until": WARMTH},
-        {"evaluate": f"sessionStorage.setItem('warmth', {WARMTH}.value)", "label": "warmth before"},
+        {"evaluate": f"sessionStorage.setItem('warmth', {WARMTH_AMOUNT})", "label": "warmth before"},
         drag_warmth(0.25),
         {"until": f"{page_recipe(first)} !== null"},
         {"open": SITE_PATHS[1]},
@@ -208,7 +213,7 @@ def site_steps() -> list[dict]:
 }})()""", "label": "separate storage"},
         {"files": True},
         shown(CARD_PHOTO),
-        {"until": f"(c => c && Math.abs(c.value - {WARMTH_BEFORE}) < 1e-6)({WARMTH})"},
+        warmth_is(WARMTH_BEFORE),
     ]
 
 

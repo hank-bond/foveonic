@@ -6,7 +6,11 @@ use crate::{
     multi_edit_runtime::{Change, Runtime},
     App,
 };
-use foveonic::render::{camera_settings_with, controls::Entries};
+use foveonic::render::{
+    camera_settings_with,
+    controls::{Entries, Skipped},
+    Recipe,
+};
 use std::path::PathBuf;
 
 impl App {
@@ -49,7 +53,7 @@ impl App {
                     &choice,
                 )])),
                 Action::Reset(scope, camera) => {
-                    if matches!(scope, Scope::All | Scope::Tool(super::Section::Corrections)) {
+                    if matches!(scope, Scope::All | Scope::Tool(super::Section::Dehaze)) {
                         super::dehaze::exit(ctx);
                     }
                     changed |= self.reset_editing(scope, camera);
@@ -118,15 +122,7 @@ impl App {
                 return false;
             }
         };
-        let mut changed = false;
-        for (path, entries) in paths.iter().zip(baselines) {
-            let change = Change::Apply {
-                entries,
-                within: Some(scope),
-            };
-            changed |= self.edit_paths(std::slice::from_ref(path), &change);
-        }
-        changed
+        self.reset_paths(&paths, baselines, scope)
     }
 }
 
@@ -135,7 +131,7 @@ impl App {
 pub(crate) fn set_default(
     defaults: &mut Entries,
     scope: Scope,
-    settings: &foveonic::render::Recipe,
+    settings: &Recipe,
     family: foveonic::source::ProcessingFamily,
 ) {
     defaults.retain(|id, _| !scope.holds(id, family));
@@ -146,18 +142,17 @@ pub(crate) fn set_default(
 /// resetting the entire editor may switch between color and monochrome.
 pub(crate) fn reset_recipe(
     record: &foveonic::source::MetadataSummary,
-    current: &foveonic::render::Recipe,
+    current: &Recipe,
     whole: bool,
     defaults: Option<&foveonic::render::RecipeDefaults>,
-) -> foveonic::source::Result<foveonic::render::Recipe> {
+) -> foveonic::source::Result<(Recipe, Vec<Skipped>)> {
     let mut entries = defaults.map_or_else(Entries::new, |defaults| {
         defaults.entries(record.family).clone()
     });
     if !whole {
         entries.insert("/rendering".into(), serde_json::json!(current.rendering));
     }
-    let (recipe, _) = camera_settings_with(&entries, record)?;
-    Ok(recipe)
+    camera_settings_with(&entries, record)
 }
 
 /// Each photo's reset baseline as entries: its own camera values, under the
@@ -180,8 +175,16 @@ fn reset_baselines(
             baselines.push(Entries::new());
             continue;
         }
-        let baseline = reset_recipe(record, settings, scope == Scope::All, defaults)?;
-        baselines.push(scope.entries(&baseline, record.family));
+        let (baseline, skipped) = reset_recipe(record, settings, scope == Scope::All, defaults)?;
+        let mut entries = scope.entries(&baseline, record.family);
+        // Submit the requested choice to the live photo so it keeps its own
+        // value and reports the refusal instead of adopting the camera default.
+        for skip in skipped {
+            if scope.holds(&skip.id, record.family) {
+                entries.insert(skip.id, skip.value);
+            }
+        }
+        baselines.push(entries);
     }
     Ok(baselines)
 }

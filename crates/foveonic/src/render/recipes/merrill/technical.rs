@@ -145,7 +145,7 @@ pub(super) fn build(
             crate::noise::banding_parameters(
                 metadata,
                 params,
-                settings.recipe.merrill_banding,
+                settings.recipe.noise.banding,
                 grid.map(|grid| grid.grid),
             )
         })?;
@@ -306,23 +306,19 @@ pub(super) fn build(
     }
     finish!();
     if settings.recipe.color_dq_selected() {
-        let gain = if let Some(gain) = settings.recipe.color_dq_gain {
-            gain
-        } else {
-            let recipe = match couplings {
-                Some(recipe) => recipe,
-                None => profile.measure("prepare noise couplings", || {
-                    crate::noise::couplings(
-                        source.metadata(),
-                        &settings.recipe.white_balance,
-                        settings.recipe.sensor_noise_controls(),
-                    )
-                })?,
-            };
-            crate::noise::processing_gain(source.metadata())?
-                .1
-                .min(recipe.color_dq_limit)
+        let recipe = match couplings {
+            Some(recipe) => recipe,
+            None => profile.measure("prepare noise couplings", || {
+                crate::noise::couplings(
+                    source.metadata(),
+                    &settings.recipe.white_balance,
+                    settings.recipe.sensor_noise_controls(),
+                )
+            })?,
         };
+        let gain = crate::noise::processing_gain(source.metadata())?
+            .1
+            .min(recipe.color_dq_limit);
         let prepared = profile.measure("prepare ColorDQ", || {
             color_dq::prepare(space, source.metadata().fixed("ColorDQCamRGB")?, gain)
         })?;
@@ -375,7 +371,12 @@ pub(super) fn build(
     } else {
         settings.parameters.working_scale.factor()
     };
-    if let Some(prepared) = settings.recipe.neutralize_shadows.prepare(space, scale) {
+    if let Some(prepared) = settings
+        .recipe
+        .noise
+        .neutralize_shadows
+        .prepare(space, scale)
+    {
         linear = alias(&mut graph, linear, "shadow-neutralize.input")?;
         finish!();
         let guide = graph.connect(prepared.guide(), "", |p| Ok([p.input.bind(linear)]))?;
@@ -388,7 +389,7 @@ pub(super) fn build(
     }
     // Final sharpening uses the actual reconstructed RGB, independently of
     // denoising and texture restoration. Inspection can request it without sharpening.
-    let sharpen = settings.recipe.native_sharpening_enabled();
+    let sharpen = settings.recipe.camera_sharpening_enabled();
     if sharpen || names.contains(&"detail.signal") {
         let scale = settings.parameters.working_scale.factor();
         let sharp = sharpen::SharpSignal { space, scale };

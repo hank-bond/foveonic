@@ -232,8 +232,8 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
         settings.recipe.tonal_ranges.shadows = 0.3;
         settings.recipe.tonal_ranges.highlights = -0.25;
         settings.recipe.photographic.local_contrast = 0.3;
-        settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-        settings.recipe.photographic.sharpening.amount = 0.6;
+        settings.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+        settings.recipe.detail.sharpening.universal.amount = 0.6;
         if rendering == Rendering::Monochrome {
             settings.recipe.photographic.color_editor =
                 crate::render::ColorEditorControls::from_lightness([
@@ -264,7 +264,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
         );
         drop(fresh);
         drop(first);
-        settings.recipe.photographic.sharpening.amount = 0.8;
+        settings.recipe.detail.sharpening.universal.amount = 0.8;
         let image = session_image(&engine, &mut session, &settings, &mut Profile::default());
         let cached = engine.readback_image(&image).unwrap();
         drop(image);
@@ -298,7 +298,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
         settings.recipe.tonal_ranges = ordinary.recipe.tonal_ranges;
         settings.recipe.photographic.color_editor = Default::default();
         settings.recipe.photographic.local_contrast = 0.;
-        settings.recipe.photographic.sharpening = ordinary.recipe.photographic.sharpening;
+        settings.recipe.detail.sharpening = ordinary.recipe.detail.sharpening;
         let dng = engine
             .render_dng_base(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -556,8 +556,8 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     settings.recipe.photographic.color_editor.master.saturation = -0.2;
     settings.recipe.photographic.brightness = 0.25;
     settings.recipe.photographic.local_contrast = 0.4;
-    settings.recipe.photographic.sharpening.method = PhotographicMethod::Universal;
-    settings.recipe.photographic.sharpening.amount = 0.8;
+    settings.recipe.detail.sharpening.method = PhotographicMethod::Universal;
+    settings.recipe.detail.sharpening.universal.amount = 0.8;
     settings.recipe.tone.contrast = 0.4;
     settings.recipe.photographic.saturation_method = PhotographicMethod::Universal;
     settings.recipe.photographic.perceptual.saturation = 0.3;
@@ -687,7 +687,7 @@ fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
     advanced.recipe.photographic.color_editor.advanced.ranges[0]
         .adjustment
         .lightness = 0.4;
-    advanced.recipe.sharpening_enabled = false;
+    advanced.recipe.detail.sharpening.enabled = false;
     for mut settings in [basic, advanced] {
         let full = engine
             .render(&source, &settings, &mut Profile::default())
@@ -972,6 +972,40 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
 
 #[test]
 #[ignore = "gpu originals"]
+fn final_retains_the_base_for_an_inactive_universal_sharpening_edit() {
+    use super::super::{RecipeInput, RequestedOutputs};
+    use crate::render::{camera_settings_with, Sharpening, UniversalSharpening};
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    for edit in [
+        None,
+        Some((Sharpening::METHOD.id, serde_json::json!("universal"))),
+        Some((UniversalSharpening::RADIUS.id, serde_json::json!(2.))),
+    ] {
+        let edited = edit.is_some();
+        let entries = edit
+            .into_iter()
+            .map(|(id, value)| (id.to_owned(), value))
+            .collect();
+        let (recipe, skipped) = camera_settings_with(&entries, &source.metadata.record).unwrap();
+        assert!(skipped.is_empty());
+        let (prepared, _) = engine
+            .prepare_recipe(
+                RecipeInput::Original(&source),
+                &recipe.into_request(),
+                RequestedOutputs::Photographic(&["final"]),
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let outputs = &prepared.built.graph.outputs;
+        assert_eq!(outputs.iter().any(|o| o.name == "finish.base"), edited);
+        assert!(!outputs.iter().any(|o| o.name == "linear.sharpen"));
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn curve_parameters_follow_edits_independently_of_the_working_grid() {
     use super::super::{build_photographic, RecipeInput};
     let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
@@ -1032,9 +1066,9 @@ fn spatial_parameters_distinguish_sampling_from_patch_dimensions() {
         settings.parameters.working_scale = Scale::new(divisor).unwrap();
         settings.recipe.photographic.tone_method = Method::Universal;
         settings.recipe.photographic.local_contrast = 0.35;
-        settings.recipe.photographic.sharpening.method = Method::Universal;
-        settings.recipe.photographic.sharpening.amount = 0.55;
-        settings.recipe.photographic.sharpening.radius = 2.;
+        settings.recipe.detail.sharpening.method = Method::Universal;
+        settings.recipe.detail.sharpening.universal.amount = 0.55;
+        settings.recipe.detail.sharpening.universal.radius = 2.;
         settings.recipe.photographic.saturation_method = Method::Universal;
         settings.recipe.photographic.perceptual.saturation = 0.15;
         settings.recipe.photographic.color_editor.master.lightness = 0.2;

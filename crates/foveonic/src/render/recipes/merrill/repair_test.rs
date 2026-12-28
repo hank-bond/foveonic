@@ -164,15 +164,7 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
     )
     .unwrap();
     let settings = RenderRequest::new("Sunlight", "Standard");
-    assert_eq!(
-        settings
-            .recipe
-            .repair
-            .unwrap()
-            .resolve(&source.metadata)
-            .unwrap(),
-        2
-    );
+    assert_eq!(super::camera_cutoff(&source.metadata).unwrap(), 2);
     let artifacts = engine
         .render_artifacts(
             &source,
@@ -208,8 +200,8 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
         assert_eq!(&samples[1][p..p + 3], &samples[2][p..p + 3]);
     }
     let mut off = settings.clone();
-    off.recipe.repair = None;
-    off.recipe.despeckle = false;
+    off.parameters.processing_sections.corrections = false;
+    off.recipe.noise.speckles.enabled = false;
     let again = engine
         .render_artifacts(
             &source,

@@ -62,13 +62,6 @@ impl Controls {
         }
         Ok(())
     }
-    pub fn normalized_mix(mix: [f32; 3]) -> crate::source::Result<[f32; 3]> {
-        let sum = mix.iter().map(|v| f64::from(*v)).sum::<f64>();
-        if mix.iter().any(|v| !v.is_finite() || *v < 0.) || sum <= 0. {
-            return Err("mono mix needs nonnegative finite amounts and a positive total".into());
-        }
-        Ok(mix.map(|v| (f64::from(v) / sum) as f32))
-    }
 }
 
 #[cfg(test)]

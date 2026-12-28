@@ -492,10 +492,7 @@ impl RasterView {
                 );
                 return (
                     anchor
-                        + egui::vec2(
-                            self.native_offset[0] * scale,
-                            self.native_offset[1] * scale,
-                        ),
+                        + egui::vec2(self.native_offset[0] * scale, self.native_offset[1] * scale),
                     egui::vec2(
                         self.native_extent[0] as f32 * scale,
                         self.native_extent[1] as f32 * scale,
@@ -631,11 +628,7 @@ fn paint_layer(
     ));
 }
 
-fn loupe_view(
-    lens: egui::Rect,
-    focus_native: [f32; 2],
-    points_per_native_pixel: f32,
-) -> LayerView {
+fn loupe_view(lens: egui::Rect, focus_native: [f32; 2], points_per_native_pixel: f32) -> LayerView {
     // Anchor at the nearest integer native pixel below focus so integer-zoom
     // snapping aligns overview and detail layers to one physical grid without
     // large-origin float cancellation near the far edges of the photograph.
@@ -2039,10 +2032,8 @@ mod tests {
                     );
                     // The shader's sampled UV must agree with the original image and navigator overlay.
                     for point in [visible.min, visible.center(), visible.max] {
-                        let physical = egui::pos2(
-                            point.x * pixels_per_point,
-                            point.y * pixels_per_point,
-                        );
+                        let physical =
+                            egui::pos2(point.x * pixels_per_point, point.y * pixels_per_point);
                         let canvas_uv = (physical - vp_min) / vp_size;
                         let shader_uv = (canvas_uv - egui::vec2(params.rect[0], params.rect[1]))
                             / egui::vec2(params.rect[2], params.rect[3]);
@@ -3682,19 +3673,42 @@ mod loupe_tests {
         for pixels_per_point in [1.1_f32, 1.2, 1.25, 4. / 3., 1.7] {
             for (window, coverage, pan, zoom) in [
                 // Odd cropped extent at 100%, centered and panned.
-                ([501_u32, 301, 3502, 2302], [1100_u32, 700, 2500, 1700], egui::Vec2::ZERO, 1.),
-                ([501, 301, 3502, 2302], [1100, 700, 2500, 1700], egui::vec2(13.3, -27.7), 1.),
+                (
+                    [501_u32, 301, 3502, 2302],
+                    [1100_u32, 700, 2500, 1700],
+                    egui::Vec2::ZERO,
+                    1.,
+                ),
+                (
+                    [501, 301, 3502, 2302],
+                    [1100, 700, 2500, 1700],
+                    egui::vec2(13.3, -27.7),
+                    1.,
+                ),
                 // Letterboxed positive anchor at 100% (image smaller than canvas).
                 ([0, 0, 501, 333], [100, 50, 400, 250], egui::Vec2::ZERO, 1.),
                 // 200% and 400% integer zooms.
-                ([0, 0, 4704, 3136], [2000, 1200, 2800, 1800], egui::vec2(-11.4, 7.6), 2.),
-                ([0, 0, 4704, 3136], [2100, 1300, 2600, 1700], egui::vec2(5.2, -9.8), 4.),
+                (
+                    [0, 0, 4704, 3136],
+                    [2000, 1200, 2800, 1800],
+                    egui::vec2(-11.4, 7.6),
+                    2.,
+                ),
+                (
+                    [0, 0, 4704, 3136],
+                    [2100, 1300, 2600, 1700],
+                    egui::vec2(5.2, -9.8),
+                    4.,
+                ),
                 // 6400% at the far bottom-right edge with a narrow 16x16 patch to catch
                 // float cancellation between main and detail.
                 (
                     [0, 0, 4704, 3136],
                     [4688, 3120, 4704, 3136],
-                    egui::vec2(-2340. * 64. / pixels_per_point, -1556. * 64. / pixels_per_point),
+                    egui::vec2(
+                        -2340. * 64. / pixels_per_point,
+                        -1556. * 64. / pixels_per_point,
+                    ),
                     64.,
                 ),
             ] {

@@ -39,15 +39,26 @@ fn maintained_slider_recipes_use_the_application_sidecar_contract() {
     ))
     .unwrap();
     for case in cases.as_array().unwrap() {
+        let pointer = case["pointer"].as_str().unwrap();
+        let section = serde_json::from_value(case["section"].clone()).unwrap();
         for recipe in case["recipes"].as_array().unwrap() {
             let bytes = serde_json::to_vec(&serde_json::json!({
-                "format":"foveonic-editing", "version":1, "settings":recipe
+                "format":"foveonic-editing", "version":2, "recipe":recipe
             }))
             .unwrap();
+            let recipe = foveonic::sidecar::decode(&bytes)
+                .unwrap_or_else(|error| panic!("invalid slider fixture {}: {error}", case["name"]));
+            let recipe = serde_json::to_value(recipe).unwrap();
             assert!(
-                foveonic::sidecar::decode(&bytes).is_ok(),
-                "invalid slider fixture: {}",
-                case["name"]
+                foveonic::source::ProcessingFamily::ALL
+                    .into_iter()
+                    .any(|family| {
+                        let entries =
+                            foveonic::render::controls::assignments(&recipe, family, [pointer]);
+                        crate::editor::Scope::of_preset(&entries, family)
+                            == Some(crate::editor::Scope::Tool(section))
+                    }),
+                "slider {pointer} outside {section:?}"
             );
         }
     }
@@ -168,7 +179,7 @@ impl Drag {
             .fold(f64::INFINITY, f64::min)
             .clamp(control.range[0], control.range[1]);
         let low_x = left
-            + crate::multi_edit_controls::HANDLE_RADIUS
+            + foveonic_widgets::HANDLE_RADIUS
             + ((low - control.range[0]) / span) as f32 * track_width;
         let start = egui::pos2(low_x, (top + bottom) * 0.5);
         let end = start + egui::vec2(direction.sign() * (right - left) * fraction, 0.);
@@ -409,8 +420,7 @@ fn values(app: &App, paths: &[PathBuf], pointer: &str) -> Vec<Option<f64>> {
 /// control range it spans.
 fn track(control: &automation::Control) -> (f32, f64) {
     let width =
-        (control.slider[2] - control.slider[0] - 2. * crate::multi_edit_controls::HANDLE_RADIUS)
-            .max(1.);
+        (control.slider[2] - control.slider[0] - 2. * foveonic_widgets::HANDLE_RADIUS).max(1.);
     (width, control.range[1] - control.range[0])
 }
 
@@ -470,7 +480,7 @@ mod tests {
                 value: "Multi".into(),
                 rect: [125., 2., 160., 18.],
             }],
-            value: 0.,
+            values: Some([0., 0.2]),
             range: [0., 1.],
             step: None,
             mixed: true,

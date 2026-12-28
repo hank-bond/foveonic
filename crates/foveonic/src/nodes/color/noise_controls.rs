@@ -1,4 +1,4 @@
-//! Defines independent Merrill cleanup and texture controls, retaining saved Quattro Smooth/Crisp values.
+//! Defines the layer processing inputs for Merrill and Quattro.
 
 use crate::source::Result;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,6 @@ pub struct Controls {
     pub luminance: u32,
     pub banding: u32,
     /// Quattro Smooth/Crisp (0..1). Merrill uses `texture` instead.
-    #[serde(rename = "detail")]
     pub color_smooth_crisp: f32,
     pub texture: TextureControls,
 }
@@ -23,12 +22,18 @@ pub struct Controls {
 /// Log-luminance band amounts and sizes. One restores neutral detail.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(foveonic_derive::ControlInputs)]
+#[control_prefix("/detail/restoration/texture")]
 pub struct TextureControls {
+    #[control]
     pub fine: f32,
+    #[control]
     pub coarse: f32,
     /// Dilation of the Fine/Coarse boundary in native sensor pixels.
+    #[control]
     pub fine_size: f32,
     /// Additional dilation separating Coarse from broad shading.
+    #[control]
     pub coarse_size: f32,
 }
 impl TextureControls {

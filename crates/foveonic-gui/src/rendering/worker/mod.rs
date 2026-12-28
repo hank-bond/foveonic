@@ -5,7 +5,6 @@ pub(crate) use super::source_loader::LoadHold;
 pub(crate) use diagnostics::DeliveryHold;
 mod host;
 pub(crate) mod presentation;
-mod processing;
 
 use super::{
     matching::{presentation_changed, same_pixel_settings, same_request_context},
@@ -18,6 +17,7 @@ use foveonic::platform::{
     thread,
 };
 use foveonic::{
+    export::Completion,
     image::ImageTexture,
     inspection::{Artifact, Content},
     profile::Profile,
@@ -380,11 +380,10 @@ pub struct ExportRequest {
     pub(super) cancelled: Arc<std::sync::atomic::AtomicBool>,
     answer: Mutex<Option<Answer>>,
 }
-pub type ExportResult = foveonic::source::Result<foveonic::export::Encoded>;
-type Answer = Box<dyn FnOnce(ExportResult) + Send>;
+type Answer = Box<dyn FnOnce(Completion) + Send>;
 impl ExportRequest {
     /// Answer the request. Later answers are dropped.
-    pub(super) fn answer(&self, result: ExportResult) {
+    pub(super) fn answer(&self, result: Completion) {
         let answer = self.answer.lock().unwrap().take();
         if let Some(answer) = answer {
             answer(result);
@@ -395,7 +394,9 @@ impl ExportRequest {
 /// queued, is answered, so its batch never waits for it forever.
 impl Drop for ExportRequest {
     fn drop(&mut self) {
-        self.answer(Err("the render thread has stopped".into()));
+        if let Some(answer) = self.answer.lock().unwrap().take() {
+            answer(self.export.failed("the render thread has stopped".into()));
+        }
     }
 }
 /// Submits exports to the render thread from another thread.
@@ -411,7 +412,7 @@ impl Exports {
         source: Arc<foveonic::source::Source>,
         calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
-        answer: impl FnOnce(ExportResult) + Send + 'static,
+        answer: impl FnOnce(Completion) + Send + 'static,
     ) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let request = Arc::new(ExportRequest {
@@ -422,14 +423,11 @@ impl Exports {
             cancelled,
             answer: Mutex::new(Some(Box::new(answer))),
         });
-        match self.0.upgrade() {
-            Some(pending) => {
-                let mut state = pending.0.lock().unwrap();
-                state.exports.push(request);
-                state.exports_changed = true;
-                pending.1.notify_all();
-            }
-            None => request.answer(Err("the render thread has stopped".into())),
+        if let Some(pending) = self.0.upgrade() {
+            let mut state = pending.0.lock().unwrap();
+            state.exports.push(request);
+            state.exports_changed = true;
+            pending.1.notify_all();
         }
     }
     /// A handle with no render thread, whose exports all fail.
@@ -1245,6 +1243,54 @@ pub(crate) mod tests {
             comparison: false,
         }
     }
+    #[test]
+    #[ignore = "originals"]
+    fn repeated_amount_edits_continue_but_switching_sharpening_cancels() {
+        use crate::rendering::coordinator::RenderCoordinator;
+        use foveonic::render::{Interruption, PhotographicMethod};
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
+        let metadata = foveonic::render::read_metadata(&path).unwrap();
+        let mut working = whole_image(&path, 1);
+        working.settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
+        let before = super::resolve_settings(&working, &metadata, None).unwrap();
+        working.settings.recipe.detail.sharpening.camera_amount = Some(1.);
+        let current = super::resolve_settings(&working, &metadata, None).unwrap();
+        let editing = before.changed_parameters(&current);
+        let mut coordinator = RenderCoordinator::default();
+        coordinator.desire(
+            working.clone().into(),
+            None,
+            web_time::Instant::now(),
+            false,
+        );
+        let task = coordinator.plan().tasks[0].clone();
+        for (index, expected) in [
+            Interruption::Continue,
+            Interruption::Cancel,
+            Interruption::Cancel,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut next = working.clone();
+            next.id = RequestId(index as u64 + 2);
+            let sharpening = &mut next.settings.recipe.detail.sharpening;
+            match index {
+                0 => sharpening.camera_amount = Some(1.5),
+                1 => sharpening.enabled = false,
+                _ => sharpening.method = PhotographicMethod::Universal,
+            }
+            coordinator.desire(next.into(), None, web_time::Instant::now(), false);
+            let pending = super::Pending {
+                plan: coordinator.plan(),
+                ..Default::default()
+            };
+            assert!(
+                super::interruption(&pending, &task, &current, &metadata, &editing) == expected,
+                "case {index}"
+            );
+        }
+    }
     /// Work on another executor, as noise training is, leaves spare storage
     /// on the device the render thread shares. The render thread is idle
     /// then, so only that work's request makes it trim.
@@ -1289,12 +1335,12 @@ pub(crate) mod tests {
                 recipe: foveonic::render::Recipe::new("Sunlight", "Standard"),
             }],
             operation: crate::batch::Operation::Browse,
-            output: crate::batch::Output {
+            output: foveonic::export::BatchOutput {
                 parameters: Default::default(),
-                formats: vec![foveonic::output::Format::Jpeg],
+                format: Some(foveonic::output::Format::Jpeg),
                 options: foveonic::export::OutputOptions {
                     encoding: Default::default(),
-                    conflict: foveonic::importing::ConflictPolicy::Rename,
+                    conflict: foveonic::files::ConflictPolicy::Rename,
                 },
             },
         }));
@@ -1315,21 +1361,14 @@ pub(crate) mod tests {
             eframe::egui::Context::default(),
         );
         let directory = tempfile::tempdir().unwrap();
-        let output = foveonic::export::Output {
-            path: directory.path().join("photo.jpg"),
-            format: foveonic::output::Format::Jpeg,
-            options: foveonic::export::OutputOptions {
-                encoding: Default::default(),
-                conflict: foveonic::importing::ConflictPolicy::Rename,
-            },
-        };
+        let output = directory.path().join("photo.jpg");
         let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
-        let export = foveonic::export::Export::plan(
-            &foveonic::render::Recipe::new("Sunlight", "Standard"),
-            &Default::default(),
-            &source.metadata,
+        let export = foveonic::export::Export::from_opened(
             &path,
+            &source,
+            &foveonic::render::RenderRequest::new("Sunlight", "Standard"),
             &output,
+            Default::default(),
         )
         .unwrap();
         let viewport = worker
@@ -1350,9 +1389,15 @@ pub(crate) mod tests {
         let result = answer
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("the cancelled export was not answered");
-        assert_eq!(result.err().unwrap().to_string(), "export cancelled");
+        assert_eq!(
+            result
+                .publish(&mut Default::default())
+                .unwrap_err()
+                .to_string(),
+            "export cancelled"
+        );
         drop(viewport);
-        assert!(!output.path.exists());
+        assert!(!output.exists());
     }
     /// An export still queued when the render thread stops is answered with
     /// an error, so a batch waiting for it ends rather than waiting forever.
@@ -1365,18 +1410,14 @@ pub(crate) mod tests {
             eframe::egui::Context::default(),
         );
         let directory = tempfile::tempdir().unwrap();
-        let output = foveonic::export::Output {
-            path: directory.path().join("photo.jpg"),
-            format: foveonic::output::Format::Jpeg,
-            options: Default::default(),
-        };
+        let output = directory.path().join("photo.jpg");
         let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
-        let export = foveonic::export::Export::plan(
-            &foveonic::render::Recipe::new("Sunlight", "Standard"),
-            &Default::default(),
-            &source.metadata,
+        let export = foveonic::export::Export::from_opened(
             &path,
+            &source,
+            &foveonic::render::RenderRequest::new("Sunlight", "Standard"),
             &output,
+            Default::default(),
         )
         .unwrap();
         // The photo view's work holds the export in the queue.
@@ -1399,9 +1440,67 @@ pub(crate) mod tests {
         let result = answer
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("the queued export was not answered");
-        assert!(result.is_err());
-        assert!(!output.path.exists());
+        assert!(result.publish(&mut Default::default()).is_err());
+        assert!(!output.exists());
     }
+    #[test]
+    #[ignore = "gpu originals"]
+    fn export_uses_the_opened_original_after_same_path_replacement() {
+        let fixtures = foveonic::test_originals();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("photo.x3f");
+        let replacement = fixtures.join("merrill-hazy-coast.x3f");
+        std::fs::copy(fixtures.join("blue-parking-sign.x3f"), &path).unwrap();
+
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let batch = crate::batch::Worker::new(
+            worker.exports(),
+            worker.cache.clone(),
+            eframe::egui::Context::default(),
+        );
+        let jpeg = |input: &std::path::Path| {
+            let out = tempfile::tempdir().unwrap();
+            let progress = export_jpeg(&batch, input, out.path());
+            assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+            let name = input.file_name().unwrap();
+            std::fs::read(out.path().join(name).with_extension("jpg")).unwrap()
+        };
+        let expected = jpeg(&replacement);
+        worker.submit(whole_image(&path, 1));
+        receive(&worker).result.unwrap_rendered();
+        let old = jpeg(&path);
+        assert!(old != expected);
+
+        // Replace the file without a browser rescan while the first photo is still visible.
+        let incoming = directory.path().join("incoming.x3f");
+        std::fs::copy(&replacement, &incoming).unwrap();
+        std::fs::rename(incoming, &path).unwrap();
+        let actual = jpeg(&path);
+        assert!(actual != old, "export reused the previous photo's pixels");
+        assert!(
+            actual == expected,
+            "export differs from the freshly opened replacement"
+        );
+
+        let mut rotate = whole_image(&path, 2);
+        rotate.settings.recipe.rotation.turns = 1;
+        let mut edit = rotate.clone();
+        edit.id = RequestId(3);
+        edit.settings.recipe.exposure = 0.5;
+        let origin = foveonic::source::SourceOrigin::File(
+            foveonic::source::FileIdentity::read(&path).unwrap(),
+        );
+        for request in [rotate, edit] {
+            worker.submit(request);
+            let reply = receive(&worker);
+            assert!(handling(&reply).accepted);
+            assert_eq!(reply.result.unwrap_rendered().origin, origin);
+        }
+    }
+
     /// An export after editing a photo makes room on a device too full for
     /// it beside what the edit keeps, as the photo view's renders do, rather
     /// than failing for GPU memory (issue 7). Exporting first thing worked.
@@ -1474,7 +1573,6 @@ pub(crate) mod tests {
         );
         let mut view = whole_image(&path, 1);
         view.settings.parameters.processing_quality = ProcessingQuality::Speed;
-        view.settings.recipe.reconstruction = Some(Default::default());
         worker.submit(view);
         let preview = receive(&worker).result.unwrap_rendered();
         // Leave the preview displayed. The full-quality graph fits once
@@ -1856,8 +1954,7 @@ pub(crate) mod tests {
             eframe::egui::Context::default(),
         );
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.reconstruction = Some(Default::default());
-        settings.recipe.sharpen_amount = Some(0.75);
+        settings.recipe.detail.sharpening.camera_amount = Some(0.75);
         settings.recipe.saturation = 1.2;
         for (index, (output, input)) in [
             ("repair.layers", "calibration.layers"),
@@ -1977,49 +2074,20 @@ pub(crate) mod tests {
         let selected_control = std::env::var("FOVEONIC_SLIDER_CONTROL").ok();
         fn edit(settings: &mut foveonic::render::RenderRequest, control: &str, revision: u64) {
             match control {
-                "detail" => {
-                    settings
-                        .recipe
-                        .reconstruction
-                        .as_mut()
-                        .unwrap()
-                        .texture
-                        .fine = revision as f32 / 20.
-                }
+                "detail" => settings.recipe.detail.restoration.texture.fine = revision as f32 / 20.,
                 "exposure" => settings.recipe.exposure = revision as f32 / 40.,
-                "chroma" => {
-                    settings.recipe.reconstruction.as_mut().unwrap().chroma = (revision % 5) as u32
-                }
-                "luma" => {
-                    settings.recipe.reconstruction.as_mut().unwrap().luminance =
-                        (revision % 5) as u32
-                }
+                "chroma" => settings.recipe.noise.chroma = (revision % 5) as u32,
+                "luma" => settings.recipe.noise.color_luminance = (revision % 5) as u32,
                 "coarse" => {
-                    settings
-                        .recipe
-                        .reconstruction
-                        .as_mut()
-                        .unwrap()
-                        .texture
-                        .coarse = (revision % 40) as f32 / 20.
+                    settings.recipe.detail.restoration.texture.coarse = (revision % 40) as f32 / 20.
                 }
                 "fine-size" => {
-                    settings
-                        .recipe
-                        .reconstruction
-                        .as_mut()
-                        .unwrap()
-                        .texture
-                        .fine_size = 0.5 + (revision % 40) as f32 / 40.
+                    settings.recipe.detail.restoration.texture.fine_size =
+                        0.5 + (revision % 40) as f32 / 40.
                 }
                 "coarse-size" => {
-                    settings
-                        .recipe
-                        .reconstruction
-                        .as_mut()
-                        .unwrap()
-                        .texture
-                        .coarse_size = 0.5 + (revision % 40) as f32 / 40.
+                    settings.recipe.detail.restoration.texture.coarse_size =
+                        0.5 + (revision % 40) as f32 / 40.
                 }
                 _ => unreachable!(),
             }
@@ -2050,8 +2118,7 @@ pub(crate) mod tests {
                 eframe::egui::Context::default(),
             );
             let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.reconstruction = Some(Default::default());
-            settings.recipe.sharpen_amount = Some(0.75);
+            settings.recipe.detail.sharpening.camera_amount = Some(0.75);
             let submit = |revision, settings: foveonic::render::RenderRequest| {
                 worker.submit(super::PreviewRequest {
                     detail: false,
@@ -2096,8 +2163,7 @@ pub(crate) mod tests {
                         if let super::RenderOutcome::Rendered(frame) = reply.result {
                             let mut expected =
                                 foveonic::render::RenderRequest::new("Sunlight", "Standard");
-                            expected.recipe.reconstruction = Some(Default::default());
-                            expected.recipe.sharpen_amount = Some(0.75);
+                            expected.recipe.detail.sharpening.camera_amount = Some(0.75);
                             edit(&mut expected, control, reply.request.id.0);
                             assert_eq!(frame.artifact.settings, expected);
                             progress.push(reply.request.id);
@@ -2132,14 +2198,7 @@ pub(crate) mod tests {
                         handling(&reply);
                         assert!(!settled, "unexpected extra final image");
                         let frame = reply.result.unwrap_rendered();
-                        assert_eq!(
-                            frame.artifact.settings.recipe.exposure,
-                            settings.recipe.exposure
-                        );
-                        assert_eq!(
-                            frame.artifact.settings.recipe.reconstruction,
-                            settings.recipe.reconstruction
-                        );
+                        assert_eq!(frame.artifact.settings.recipe, settings.recipe);
                         settled = true;
                         request_scopes(&worker, &frame, None);
                         eprintln!(
@@ -2290,7 +2349,6 @@ pub(crate) mod tests {
         worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
         let mut full = RenderRequest::new("Sunlight", "Standard");
         let mut thumb = full.clone();
-        thumb.recipe.reconstruction = Some(Default::default());
         let render = |revision, index: usize, quality: Scale, settings: &RenderRequest| {
             worker.submit(super::PreviewRequest {
                 detail: false,
@@ -2392,8 +2450,7 @@ pub(crate) mod tests {
                 eframe::egui::Context::default(),
             );
             worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
-            let mut settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.reconstruction = Some(Default::default());
+            let settings = foveonic::render::RenderRequest::new("Sunlight", "Standard");
             let request = |revision: u64, index: usize| super::PreviewRequest {
                 detail: false,
                 framing_preview: false,
@@ -2804,7 +2861,9 @@ pub(crate) mod tests {
             assert!(
                 foveonic::render::editing_defaults(&settings.recipe, &frame.artifact.metadata)
                     .unwrap()
-                    .sharpen_amount
+                    .detail
+                    .sharpening
+                    .camera_amount
                     .is_some()
             );
             if index == 0 {
@@ -3185,7 +3244,6 @@ pub(crate) mod tests {
         worker.set_memory_preference(Some(4 * 1024 * 1024 * 1024), Default::default());
         let camera = foveonic::render::RenderRequest::new("Sunlight", "Standard");
         let mut current = camera.clone();
-        current.recipe.reconstruction = Some(Default::default());
         let render = |request: super::PreviewRequest| {
             let revision = request.id;
             worker.submit(request);

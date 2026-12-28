@@ -1,10 +1,12 @@
 """Compare two app builds on the same latency workflows in alternating trials, and judge each change against their spread."""
 
 import argparse
+from copy import deepcopy
 import datetime
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import time
@@ -13,6 +15,7 @@ from acceptance import build_comparisons, contract_identity, load_catalog
 from compare import NOISE_FLOOR_PERCENT, change, compare_reports, overall
 from file_hash import digest
 from interaction_latency import value_hash
+from scenario_checks import same_numeric
 
 HERE = Path(__file__).resolve().parent
 # Trials per build for each workflow, an even count so each build goes first equally often. Six is the
@@ -54,13 +57,98 @@ def check_trials(trials):
                          'first equally often and the rank test can decide')
 
 
+def version_one_recipe(recipe, family):
+    """Express a staged or observed current recipe in the older build's spelling."""
+    old = deepcopy(recipe)
+    # In v1 an absent reconstruction group means off or capture-dependent settings.
+    # An explicit group has the same defaults as Noise and Detail in v2.
+    old.update(reconstruction={}, corrections_enabled=True, repair='camera', color_dq_gain=None)
+    noise = old.pop('noise', {})
+    banding = noise.pop('banding', {})
+    speckles = noise.pop('speckles', {})
+    detail = old.pop('detail', {})
+    restoration = detail.pop('restoration', {})
+    sharpening = detail.pop('sharpening', {})
+    mono = old.setdefault('monochrome', {})
+    color = old['reconstruction']
+
+    def move(source, key, target, name):
+        if key in source:
+            target[name] = source.pop(key)
+
+    move(noise, 'enabled', color, 'noise_enabled')
+    move(noise, 'method', old, 'merrill_noise_method')
+    move(noise, 'chroma', color, 'chroma')
+    move(noise, 'color_luminance', color, 'luminance')
+    move(noise, 'monochrome_luminance', mono, 'noise')
+    move(noise, 'neutralize_shadows', old, 'neutralize_shadows')
+    move(banding, 'row_correction', old, 'row_correction')
+    move(banding, 'color_amount', color, 'banding')
+    move(banding, 'monochrome_amount', mono, 'banding')
+    move(speckles, 'enabled', old, 'despeckle')
+    old['merrill_banding'] = banding
+    old['merrill_speckles'] = speckles
+    move(restoration, 'color_smooth_crisp', color, 'detail')
+    move(restoration, 'monochrome_smooth_crisp', old, 'monochrome_smoothness')
+    for field, name in [('enabled', 'detail_enabled'), ('texture', 'texture')]:
+        if field in restoration:
+            color[name] = mono[name] = restoration.pop(field)
+    move(sharpening, 'enabled', old, 'sharpening_enabled')
+    move(sharpening, 'camera_amount', old, 'sharpen_amount')
+    if old.get('sharpen_amount') is not None:
+        if not family:
+            raise ValueError('manual camera sharpening requires the comparison case family')
+        if family.lower() == 'quattro':
+            # The app stores f32. Round the authored amount before moving the zero point.
+            amount = struct.unpack('f', struct.pack('f', old['sharpen_amount']))[0]
+            old['sharpen_amount'] = struct.unpack('f', struct.pack('f', amount - 2))[0]
+    universal = sharpening.pop('universal', {})
+    move(sharpening, 'method', universal, 'method')
+    old.setdefault('photographic', {})['sharpening'] = universal
+    if noise or detail or restoration or sharpening:
+        raise ValueError('unmatched Noise or Detail settings in build comparison')
+    return old
+
+
+def stage_comparison_recipes(cases, inputs):
+    """Both builds get identical disposable folders. Each reads its own sidecar."""
+    for case, record in zip(cases, inputs, strict=True):
+        source = Path(record['staged_source'])
+        settings = version_one_recipe(case['settings'], case.get('family'))
+        path = source.parent / 'foveonic' / (source.name + '.foveonic.json')
+        path.write_text(json.dumps({'format':'foveonic-editing', 'version':1, 'settings':settings}))
+        record['comparison_v1_sha256'] = digest(path)
+
+
+def comparison_settings(record, photo):
+    """Verify the edit on each launch. All resolved fields participate in the workload hash."""
+    def includes(actual, expected):
+        if isinstance(expected, dict):
+            return isinstance(actual, dict) and all(
+                key in actual and includes(actual[key], value) for key, value in expected.items())
+        if isinstance(expected, list):
+            return isinstance(actual, list) and len(actual) == len(expected) and all(
+                includes(a, e) for a, e in zip(actual, expected))
+        if type(expected) in (float, int):
+            return same_numeric(actual, expected)
+        return type(actual) is type(expected) and actual == expected
+
+    observed = photo['settings']
+    declared = record['settings']
+    if 'reconstruction' in observed:
+        declared = version_one_recipe(declared, photo['family'])
+    if not includes(observed, declared):
+        raise ValueError(f"{record['source']}: build did not load the declared settings")
+    return observed if 'reconstruction' in observed else version_one_recipe(observed, photo['family'])
+
+
 def scenario_command(job, binary, cases, directory):
     """One natural Off trial of a workflow, in a background window."""
     command = [sys.executable, str(HERE / 'scenarios.py'), '--binary', str(binary), '--cases', str(cases),
                '--directory', str(directory), '--scenario', job['scenario'], '--count', str(job.get('count', 1)),
                '--quality', job.get('quality', 'quality'), '--mode', 'off', '--trials', '1',
                '--disk-cache-bytes', str(job.get('disk_cache_bytes', 0)),
-               '--folder-mode', job.get('folder_mode', 'import'), '--background']
+               '--folder-mode', job.get('folder_mode', 'import'), '--background', '--build-comparison']
     if 'memory_cache_bytes' in job:
         command += ['--memory-cache-bytes', str(job['memory_cache_bytes'])]
     if 'step_timeout' in job:
@@ -220,6 +308,9 @@ def compare_workflow(job, binaries, cases, directory, trials, kinds, cache_path,
                 'workload_key': comparison['workload_key']['sha256'], 'memory': None}
     verdicts = {comparison['verdict']}
     if memory:
+        if any(report['workload_key'] != comparison['workload_key']
+               for side in binaries for report in reports(measured, side, 'memory')):
+            raise ValueError('memory and timing trials have different workload keys')
         _, (_, measures) = measured['after', 'memory'][0]
         workflow['memory'] = {**peak_change(before_peaks, peaks(measured, 'after')), 'measures': measures}
         verdicts.add(workflow['memory']['verdict'])

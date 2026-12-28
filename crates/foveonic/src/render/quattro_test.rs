@@ -658,7 +658,7 @@ fn noise_and_smooth_crisp_keep_factory_corrections_and_exposure_independent() {
     let mut session = NativePhoto::new(source);
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([678, 452]);
-    settings.recipe.reconstruction = Some(
+    settings.recipe.set_layer_controls(
         crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
     );
     let mut render = |settings: &RenderRequest| {
@@ -697,7 +697,7 @@ fn noise_and_smooth_crisp_keep_factory_corrections_and_exposure_independent() {
     let baseline_settings = settings.clone();
     let baseline = render(&settings);
     for (luminance, color_smooth_crisp) in [(0, 0.), (2, 1.), (4, 1.)] {
-        settings.recipe.reconstruction = Some(crate::noise::Controls {
+        settings.recipe.set_layer_controls(crate::noise::Controls {
             luminance,
             color_smooth_crisp,
             ..crate::render::family(crate::source::ProcessingFamily::Quattro)
@@ -723,7 +723,7 @@ fn noise_and_smooth_crisp_keep_factory_corrections_and_exposure_independent() {
         );
     }
     for chroma in [0, 4] {
-        settings.recipe.reconstruction = Some(crate::noise::Controls {
+        settings.recipe.set_layer_controls(crate::noise::Controls {
             chroma,
             ..crate::render::family(crate::source::ProcessingFamily::Quattro)
                 .default_noise_controls()
@@ -743,10 +743,10 @@ fn noise_and_smooth_crisp_keep_factory_corrections_and_exposure_independent() {
             "chroma changed exposure"
         );
     }
-    settings.recipe.reconstruction = Some(
+    settings.recipe.set_layer_controls(
         crate::render::family(crate::source::ProcessingFamily::Quattro).default_noise_controls(),
     );
-    settings.recipe.sharpen_amount = Some(1.);
+    settings.recipe.detail.sharpening.camera_amount = Some(3.);
     let sharpened = render(&settings);
     assert_eq!(
         sharpened.1, baseline.1,
@@ -827,6 +827,11 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
     for name in ["dp0-quattro", "dp2-quattro", "sd-quattro"] {
         let mut session = NativePhoto::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut full = RenderRequest::new("Sunlight", "Standard");
+        let capture = family_of(&session.source().metadata)
+            .unwrap()
+            .recorded_noise_controls(&session.source().metadata.record)
+            .unwrap();
+        full.recipe.set_layer_controls(capture);
         // Full must still match the committed complete image on every source.
         let reference = engine
             .render(session.source(), &full, &mut Profile::default())
@@ -851,17 +856,17 @@ fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes()
                 Scale::new(2).unwrap()
             };
             full.recipe.exposure = if step == 2 || step == 4 { 0.5 } else { 0. };
-            full.recipe.reconstruction = if step == 3 {
-                Some(crate::noise::Controls {
+            full.recipe.set_layer_controls(if step == 3 {
+                crate::noise::Controls {
                     chroma: 1,
                     luminance: 4,
                     color_smooth_crisp: 0.25,
                     ..crate::render::family(crate::source::ProcessingFamily::Quattro)
                         .default_noise_controls()
-                })
+                }
             } else {
-                None
-            };
+                capture
+            });
             let cached = engine
                 .render_native_photo(
                     &mut session,
@@ -949,10 +954,10 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
         let source = std::sync::Arc::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
         let mut settings = RenderRequest::new("Sunlight", "Standard");
         settings.parameters.processing_quality = quality;
-        settings.recipe.sharpening_enabled = sharpening.is_some();
+        settings.recipe.detail.sharpening.enabled = sharpening.is_some();
         if sharpening == Some(Universal) {
-            settings.recipe.photographic.sharpening.method = Universal;
-            settings.recipe.photographic.sharpening.amount = 1.;
+            settings.recipe.detail.sharpening.method = Universal;
+            settings.recipe.detail.sharpening.universal.amount = 1.;
         }
         let full = engine
             .render(&source, &settings, &mut Profile::default())

@@ -78,10 +78,6 @@ pub trait Family {
     /// Whether highlight reconstruction applies to these settings.
     fn highlights_active(&self, settings: &Recipe) -> bool;
 
-    /// Whether the Noise section holds the speckle, row and shadow-neutralizing
-    /// controls, which otherwise sit under Corrections.
-    fn noise_holds_speckles(&self) -> bool;
-
     /// The camera stages that can be inspected, in pipeline order. Without
     /// full metadata, only what decoding establishes.
     fn inspection_outputs(

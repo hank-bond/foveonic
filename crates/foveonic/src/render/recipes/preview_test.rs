@@ -52,7 +52,9 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
         cap.default_white_balance(&source.metadata).unwrap(),
         cap.default_color_mode(&source.metadata),
     );
-    settings.recipe.reconstruction = Some(crate::noise::Controls::default());
+    settings
+        .recipe
+        .set_layer_controls(crate::noise::Controls::default());
     settings.recipe.rendering = Rendering::Color;
     let mut session = NativePhoto::new(source);
     let engine = Engine::test_executor();
@@ -69,7 +71,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
         settings.parameters.working_scale = quality;
         for (exposure, chroma) in [(0., 0), (0.75, 0), (0.75, 2)] {
             settings.recipe.exposure = exposure;
-            settings.recipe.reconstruction.as_mut().unwrap().chroma = chroma;
+            settings.recipe.noise.chroma = chroma;
             let artifact = engine
                 .render_native_photo(
                     &mut session,

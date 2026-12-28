@@ -5,12 +5,14 @@ mod classic;
 mod color_editor;
 mod color_wheel;
 mod common;
-pub use common::{adaptive_limits, slider_span, CAMERA_SHARPENING_SPAN, EXPOSURE_SPAN};
+pub use common::{adaptive_limits, slider_span, EXPOSURE_SPAN};
 mod dehaze;
 mod merrill;
+mod noise;
 mod quattro;
 pub(crate) mod saturation;
 mod sections;
+mod tone;
 
 use crate::{browser::Summary, preferences::EditingSection};
 use eframe::egui;
@@ -32,7 +34,7 @@ fn notice(ui: &mut egui::Ui, text: &str) -> bool {
 
 /// The panel for the selected photo's camera family, which its summary gives.
 /// An unreadable focus shows a notice. Other editing targets can still
-/// offer sharpening and the monochrome mixer.
+/// offer shared editing sections.
 /// Full `metadata` adds camera presets once the original is read. Controls
 /// draw `settings`, the selected photo's, and push their edits. `range_preview`
 /// is the viewed Advanced color range, which is view state rather than an edit.
@@ -51,7 +53,7 @@ pub fn processing(
         Some(Summary::Pending) => return notice(ui, READING_NOTICE),
         Some(Summary::Unreadable) => {
             notice(ui, UNREADABLE_NOTICE);
-            return common::other_photos(ui, settings);
+            return sections::other_photos(ui, settings, order, menus);
         }
     };
     let show = match summary.family {

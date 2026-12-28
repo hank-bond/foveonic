@@ -25,7 +25,6 @@ fn defaults_are_reference_and_neutral() {
     let c = Controls::default();
     assert_eq!(c.tone_method, Method::Reference);
     assert!(!c.color_editor.is_active(false));
-    assert!(!c.sharpening.is_active());
     c.validate().unwrap();
 }
 #[test]
@@ -56,7 +55,6 @@ fn spatial_keys_follow_effective_strides_sigma_and_brightness_units() {
     };
     let sharpen = |scale, radius, white| {
         let controls = Sharpening {
-            method: Method::Universal,
             amount: 0.55,
             radius,
             ..Default::default()
@@ -174,7 +172,6 @@ fn gpu_shared_spatial_operations_preserve_flats_and_keep_sources_immutable() {
             space,
             Sharpening {
                 amount: 1.,
-                method: Method::Universal,
                 ..Default::default()
             },
             1.,
@@ -246,7 +243,6 @@ fn gpu_spatial_filters_overwrite_recycled_planes_without_clearing() {
     let input = gpu.upload("textured RGB", &values).unwrap();
     let space = ColorSpace::Srgb;
     let sharpening = Sharpening {
-        method: Method::Universal,
         amount: 0.55,
         radius: 2.,
         ..Default::default()
@@ -372,7 +368,6 @@ fn gpu_sharpening_threshold_and_halo_controls_have_independent_effects() {
                     radius: 1.,
                     threshold,
                     halo_suppression,
-                    ..Default::default()
                 },
                 1.,
                 1.,
@@ -527,7 +522,6 @@ fn gpu_photographic_filters_follow_the_render_grid_and_reject_inconsistent_input
     );
     assert_ne!(a, b);
     let sharpening = Sharpening {
-        method: Method::Universal,
         amount: 0.55,
         threshold: 0.,
         ..Default::default()

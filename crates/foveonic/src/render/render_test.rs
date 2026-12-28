@@ -960,7 +960,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
     let dir = crate::test_originals();
     let engine = Engine::new().unwrap();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     for (file, blends) in [
         ("blue-parking-sign.x3f", false),
         ("rocks-and-tree-shadows.x3f", true),
@@ -994,7 +994,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     settings.parameters.working_scale = Scale::NATIVE;
     // Only the widest detail supports reach the tile margins the node still permutes.
-    let texture = &mut settings.recipe.reconstruction.as_mut().unwrap().texture;
+    let texture = &mut settings.recipe.detail.restoration.texture;
     (texture.fine, texture.coarse) = (3., 3.);
     (texture.fine_size, texture.coarse_size) = (2., 2.);
     let image = |names: &[&str], pattern: bool| {
@@ -1028,7 +1028,7 @@ fn noise_inspections_match_standalone_requests_alongside_the_edit_input() {
     let engine = Engine::test_executor();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(4).unwrap();
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     let render = |names: &[&str]| {
         engine
             .render_artifacts(&source, &settings, names, &mut Profile::default())
@@ -1061,7 +1061,7 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut settings = RenderRequest::new("Sunlight", "");
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     for name in [
         "noise.tiles",
         "noise.edge-tiles",
@@ -1184,10 +1184,7 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
         .any(|t| t.stage == shader::color::texture::MIX_TEXTURE.label()));
     assert_eq!(artifacts.len(), 2);
     for artifact in &artifacts {
-        assert_eq!(
-            artifact.settings.recipe.reconstruction,
-            settings.recipe.reconstruction
-        );
+        assert_eq!(artifact.settings.recipe, settings.recipe);
         let crate::inspection::Content::Image(image) = &artifact.content else {
             panic!("expected an image")
         };
@@ -1241,10 +1238,7 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     assert_eq!(texture.description().space, Space::SignedDetail);
     drop(source);
     assert_eq!(engine.gpu.readback(&edge.buffer).unwrap(), before);
-    assert_eq!(
-        signal.settings.recipe.reconstruction,
-        settings.recipe.reconstruction
-    );
+    assert_eq!(signal.settings.recipe, settings.recipe);
     assert!(
         engine.gpu.readback(&column.buffer).unwrap() == column_before,
         "retained conditioned layers changed"
@@ -1252,36 +1246,42 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
 }
 
 #[test]
-fn color_dq_selection_is_auto_only_with_reconstruction_and_explicit_off_wins() {
-    let mut s = RenderRequest::new("Sunlight", "Standard");
-    assert!(!s.recipe.color_dq_selected());
-    s.recipe.reconstruction = Some(Default::default());
-    assert!(s.recipe.color_dq_selected());
-    s.recipe.color_dq_gain = Some(0.);
-    assert!(!s.recipe.color_dq_selected());
-    s.recipe.reconstruction = None;
-    s.recipe.color_dq_gain = Some(1.);
-    assert!(s.recipe.color_dq_selected());
-    s.recipe.color_dq_gain = Some(f32::NAN);
-    assert!(s.validate_values().is_err());
+fn color_dq_follows_color_noise_independently_of_detail() {
+    let mut request = RenderRequest::new("Sunlight", "Standard");
+    request.recipe.detail.restoration.texture.fine = 1.75;
+    for rendering in [Rendering::Color, Rendering::Monochrome] {
+        request.recipe.rendering = rendering;
+        for noise in [true, false] {
+            request.recipe.noise.enabled = noise;
+            for batch in [true, false] {
+                request.parameters.processing_sections.noise = batch;
+                let active = request.processing_settings(crate::source::ProcessingFamily::Merrill);
+                assert_eq!(
+                    active.recipe.color_dq_selected(),
+                    noise && batch && rendering == Rendering::Color
+                );
+                assert_eq!(request.recipe.noise.enabled, noise);
+            }
+        }
+    }
 }
 
 #[test]
 #[ignore = "gpu originals"]
-fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source() {
+fn automatic_color_dq_matches_native_gain_and_bypass_preserves_source() {
     let dir = crate::test_originals();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut s = RenderRequest::new("Sunlight", "Standard");
-    s.recipe.reconstruction = Some(Default::default());
-    s.recipe.repair = None;
+    s.recipe.noise.enabled = true;
+    s.parameters.processing_sections.corrections = false;
     s.recipe.highlight_restoration = false;
-    s.recipe.despeckle = false;
-    s.recipe.row_correction = false;
+    s.recipe.noise.speckles.enabled = false;
+    s.recipe.noise.banding.row_correction = false;
     let recipe = crate::noise::couplings(
         &source.metadata,
         &s.recipe.white_balance,
-        s.recipe.reconstruction.unwrap(),
+        s.recipe.sensor_noise_controls(),
     )
     .unwrap();
     let gain = crate::noise::processing_gain(&source.metadata)
@@ -1316,18 +1316,40 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
         std::array::from_fn(|edge| window[edge] - frame[edge % 2])
     );
     let before = engine.gpu.readback(&auto.buffer).unwrap();
-    s.recipe.color_dq_gain = Some(gain);
-    let manual = engine
-        .render_artifacts(&source, &s, &["color-dq.rgb"], &mut Profile::default())
-        .unwrap();
-    let crate::inspection::Content::Image(manual) = &manual[0].content else {
-        panic!()
+    let Space::LinearRgb(space) = auto.description.space else {
+        panic!("expected linear color")
     };
-    assert!(
-        engine.gpu.readback(&manual.buffer).unwrap() == before,
-        "automatic and explicit native gain differ"
+    let expected = crate::graph::Operation::ColorDq(
+        crate::nodes::color::color_dq::prepare(
+            space,
+            source.metadata.fixed("ColorDQCamRGB").unwrap(),
+            gain,
+        )
+        .unwrap(),
     );
-    s.recipe.color_dq_gain = Some(0.);
+    let built = recipes::build_camera(
+        &engine,
+        recipes::RecipeInput::Original(&source),
+        &s,
+        &["color-dq.rgb"],
+        &mut Profile::default(),
+        &mut crate::interactive::Execution::default(),
+    )
+    .unwrap();
+    let output = built
+        .graph
+        .outputs
+        .iter()
+        .find(|o| o.name == "color-dq.rgb")
+        .unwrap();
+    assert_eq!(
+        built.graph.nodes[output.producer]
+            .operation
+            .key(output.name),
+        expected.key(output.name)
+    );
+    s.parameters.processing_sections.noise = false;
+    s.recipe.detail.restoration.texture.fine = 1.75;
     let mut profile = Profile::new(crate::profile::Mode::Wall);
     engine
         .render_artifacts(&source, &s, &["reconstruction.rgb"], &mut profile)
@@ -1335,7 +1357,7 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
     assert_eq!(color_dq_dispatches(&profile), 0);
     assert!(
         engine.gpu.readback(&auto.buffer).unwrap() == before,
-        "manual/off route changed retained auto image"
+        "Noise bypass changed retained auto image"
     );
 }
 
@@ -1363,7 +1385,7 @@ fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     engine.render(&source, &settings, &mut profile).unwrap();
     assert!(sharpens(&profile));
-    settings.recipe.sharpen_amount = Some(0.);
+    settings.recipe.detail.sharpening.camera_amount = Some(0.);
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     engine.render(&source, &settings, &mut profile).unwrap();
     assert!(!sharpens(&profile));
@@ -1406,10 +1428,8 @@ fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable
     let engine = Engine::new().unwrap();
     for reconstruction in [false, true] {
         let mut settings = RenderRequest::new("Sunlight", "Standard");
-        settings.recipe.sharpen_amount = Some(0.75);
-        if reconstruction {
-            settings.recipe.reconstruction = Some(Default::default());
-        }
+        settings.recipe.detail.sharpening.camera_amount = Some(0.75);
+        settings.recipe.noise.enabled = reconstruction;
         let root = if reconstruction {
             "reconstruction.rgb"
         } else {
@@ -1443,7 +1463,7 @@ fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable
         assert_eq!(signal.description.space, Space::SignedDetail);
         let before = engine.gpu.readback(&input.buffer).unwrap();
         let signal_before = engine.gpu.readback(&signal.buffer).unwrap();
-        settings.recipe.sharpen_amount = Some(1.5);
+        settings.recipe.detail.sharpening.camera_amount = Some(1.5);
         let stronger = engine
             .render_artifacts(
                 &source,
@@ -1472,36 +1492,37 @@ fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable
 
 #[test]
 #[ignore = "gpu originals"]
-fn camera_repair_matches_manual_cutoff_and_sensor_inspection_skips_selection() {
+fn camera_repair_follows_batch_corrections_and_sensor_inspection_skips_selection() {
     let engine = Engine::test_executor();
     let path = crate::test_originals().join("blue-parking-sign.x3f");
     let mut source = Source::open(path).unwrap();
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.repair = Some(super::RepairThreshold::Camera);
-    let read = |source: &Source, settings: &RenderRequest| {
+    let read = |settings: &RenderRequest, name: &str| {
         let artifact = engine
-            .render_artifacts(
-                source,
-                settings,
-                &["repair.layers"],
-                &mut Profile::default(),
-            )
+            .render_artifacts(&source, settings, &[name], &mut Profile::default())
             .unwrap()
             .pop()
             .unwrap();
-        assert_eq!(artifact.settings.recipe.repair, settings.recipe.repair);
+        assert_eq!(artifact.settings.recipe, settings.recipe);
         let crate::inspection::Content::Image(image) = artifact.content else {
             panic!()
         };
         engine.gpu.readback(&image.buffer).unwrap()
     };
-    let automatic = read(&source, &settings);
-    settings.recipe.repair = Some(super::RepairThreshold::Manual(2));
-    assert_eq!(read(&source, &settings), automatic);
-    settings.recipe.repair = Some(super::RepairThreshold::Manual(8));
-    assert_ne!(read(&source, &settings), automatic);
+    let automatic = read(&settings, "repair.layers");
+    settings.parameters.processing_sections.corrections = false;
+    assert!(read(&settings, "calibration.layers") != automatic);
+    assert!(engine
+        .render_artifacts(
+            &source,
+            &settings,
+            &["repair.layers"],
+            &mut Profile::default()
+        )
+        .is_err());
+    settings.parameters.processing_sections.corrections = true;
+    assert!(read(&settings, "repair.layers") == automatic);
     drop(automatic);
-    settings.recipe.repair = Some(super::RepairThreshold::Camera);
     std::sync::Arc::make_mut(&mut source.metadata)
         .calibration
         .matrices
@@ -1540,16 +1561,9 @@ fn reconstruction_originals_stay_finite_across_noise_choices() {
         let source = Source::open(dir.join(format!("{file}.x3f"))).unwrap();
         for choice in 0..=4 {
             let mut settings = RenderRequest::new("Sunlight", "Standard");
-            settings.recipe.reconstruction = Some(crate::noise::Controls {
-                chroma: choice,
-                luminance: (choice + 2) % 5,
-                texture: crate::noise::TextureControls {
-                    fine: if choice == 0 { 0. } else { 1. },
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-            settings.recipe.color_dq_gain = Some(if choice == 4 { 1. } else { 0. });
+            settings.recipe.noise.chroma = choice;
+            settings.recipe.noise.color_luminance = (choice + 2) % 5;
+            settings.recipe.detail.restoration.texture.fine = if choice == 0 { 0. } else { 1. };
             let mut artifacts = engine
                 .render_artifacts(
                     &source,

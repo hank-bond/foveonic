@@ -253,6 +253,10 @@ pub mod storage {
     use std::io::{self, Read, Write};
     use std::path::Path;
 
+    pub fn exists(path: &Path) -> io::Result<bool> {
+        path.try_exists()
+    }
+
     /// The record's bytes, or `None` when there is none. A record over `limit`
     /// is `InvalidData`, so callers can tell it from one that cannot be read.
     pub fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -276,11 +280,24 @@ pub mod storage {
     /// keeps the old contents. The parent directory must exist. A new file gets
     /// the permissions of an ordinary write and a replaced file keeps its own.
     pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write(path, bytes, true)
+    }
+
+    /// Publish only if no other writer has created the record first.
+    pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write(path, bytes, false)
+    }
+
+    fn write(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
         let mut temporary = crate::file_permissions::temporary_beside(path)?;
         temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
-        crate::file_permissions::keep_permissions(temporary.path(), path)?;
-        temporary.persist(path)?;
+        if replace {
+            crate::file_permissions::keep_permissions(temporary.path(), path)?;
+            temporary.persist(path)?;
+        } else {
+            temporary.persist_noclobber(path)?;
+        }
         Ok(())
     }
 

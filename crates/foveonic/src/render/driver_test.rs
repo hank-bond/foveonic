@@ -34,11 +34,7 @@ pub(crate) fn settings() -> RenderRequest {
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.recipe.exposure_auto = false;
-    settings
-        .recipe
-        .reconstruction
-        .get_or_insert_with(Default::default)
-        .chroma = 0;
+    settings.recipe.noise.chroma = 0;
     settings
 }
 
@@ -225,12 +221,12 @@ fn an_edit_replaces_its_stages_and_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let source = fixture();
     let mut settings = settings();
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     let mut working = working(&engine, &source, &settings);
     let mut held = Vec::new();
     // Each noise value gives the stages downstream of it a new version.
     for chroma in [1, 3, 0, 4] {
-        settings.recipe.reconstruction.as_mut().unwrap().chroma = chroma;
+        settings.recipe.noise.chroma = chroma;
         working
             .render_reduced_with_progress(
                 &engine,
@@ -308,7 +304,7 @@ fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let mut whole = settings();
     whole.parameters.working_scale = Scale::NATIVE;
-    whole.recipe.reconstruction = Some(Default::default());
+    whole.recipe.noise.enabled = true;
     let mut working = WorkingSet::new();
     working
         .insert_native(
@@ -321,7 +317,7 @@ fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     let mut held = Vec::new();
     // Each noise value gives the stages downstream of it a new version.
     for chroma in [1, 3, 0, 4] {
-        whole.recipe.reconstruction.as_mut().unwrap().chroma = chroma;
+        whole.recipe.noise.chroma = chroma;
         let mut patch = whole.clone();
         patch.parameters.preview_region = Some([600, 600, 800, 800]);
         for settings in [&patch, &whole] {
@@ -388,7 +384,7 @@ fn session_execution_matches_ordinary_pixels_geometry_and_completed_progress_und
     let mut exposure = base.clone();
     exposure.recipe.exposure += 0.25;
     let mut noise = exposure.clone();
-    noise.recipe.reconstruction.as_mut().unwrap().chroma = 1;
+    noise.recipe.noise.chroma = 1;
     let retained = MemoryReservation::default();
     for requested in [base, exposure, noise] {
         let expected_progress = RefCell::new(Vec::new());
@@ -574,7 +570,7 @@ fn random_edits_views_cancels_and_trims_match_fresh_renders() {
         let mut current = settings();
         // Large enough that released images are storage the recycler keeps.
         current.parameters.working_scale = Scale::new(4).unwrap();
-        current.recipe.reconstruction = Some(Default::default());
+        current.recipe.noise.enabled = true;
         let before = current.clone();
         let mut working = working(&engine, &source, &current);
         for index in 0..STEPS {
@@ -583,14 +579,16 @@ fn random_edits_views_cancels_and_trims_match_fresh_renders() {
                 0..=3 => {
                     // Small value tables revisit earlier values, which the cache may still hold.
                     let value = random(3);
-                    let detail = current.recipe.reconstruction.as_mut().unwrap();
                     match random(6) {
                         0 => current.recipe.exposure = [-0.5, 0., 0.6][value],
                         1 => current.recipe.tone.contrast = [0., 0.25, -0.2][value],
                         2 => current.recipe.saturation = [1., 1.2, 0.8][value],
-                        3 => detail.chroma = [0, 1, 3][value],
-                        4 => detail.texture.fine = [0., 0.4, 1.2][value],
-                        _ => current.recipe.sharpen_amount = [None, Some(0.5), Some(1.)][value],
+                        3 => current.recipe.noise.chroma = [0, 1, 3][value],
+                        4 => current.recipe.detail.restoration.texture.fine = [0., 0.4, 1.2][value],
+                        _ => {
+                            current.recipe.detail.sharpening.camera_amount =
+                                [None, Some(0.5), Some(1.)][value]
+                        }
                     }
                     check(&mut working, &current, Purpose::Edit, &label);
                 }
@@ -877,7 +875,7 @@ fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_in
         base.parameters.processing_quality = quality;
         let mut edited = base.clone();
         edited.recipe.exposure = 0.25;
-        edited.recipe.reconstruction.as_mut().unwrap().chroma = 1;
+        edited.recipe.noise.chroma = 1;
         let mut panned = edited.clone();
         panned.parameters.preview_region = Some([900, 700, 1100, 900]);
         let mut ordinary = super::super::NativePhoto::new(source.clone());
@@ -992,7 +990,7 @@ fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings
             requested.recipe.exposure = f32::NAN;
         } else {
             requested.recipe.exposure = 0.75;
-            requested.recipe.reconstruction.as_mut().unwrap().chroma = 2;
+            requested.recipe.noise.chroma = 2;
         }
         let before = engine.gpu_activity().submissions;
         let stages_before = native_cache_stages(&profile).len();
@@ -1175,7 +1173,7 @@ fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_out
             .unwrap(),
     );
     let mut requested = base.clone();
-    requested.recipe.reconstruction.as_mut().unwrap().chroma = 1;
+    requested.recipe.noise.chroma = 1;
     let mut profile = Profile::default();
     let mut execution = begin(&engine, &mut working, &requested, &mut profile);
     let recipe = &execution.recipe;
@@ -1408,7 +1406,7 @@ fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
     };
     let mut settings = RenderRequest::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(2).unwrap();
-    settings.recipe.reconstruction = Some(Default::default());
+    settings.recipe.noise.enabled = true;
     let render = || {
         engine.release_reuse_storage();
         let mut working = WorkingSet::new();

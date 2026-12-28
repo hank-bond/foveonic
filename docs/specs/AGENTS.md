@@ -31,7 +31,7 @@ These specifications capture the agreed scope. Detailed algorithm, format, and i
 - **[direct-color-editing](./direct-color-editing.md)** _(accepted, conforming, reference)._ Direct color editing selects existing color ranges from the photograph and changes their HSL sliders through dragging.
 - **[disk-cache](./disk-cache.md)** _(accepted, conforming, reference)._ A bounded temporary disk LRU keeps selection records and display previews of opened photos, each used only after re-checking its original's identity; photos are always decoded from their files when shown or exported.
 - **[display-color-management](./display-color-management.md)** _(accepted, incomplete, reference)._ Display colors follow each image's declared encoding and the host monitor's active profile.
-- **[editing-sidecars](./editing-sidecars.md)** _(accepted, conforming, reference)._ Original X3Fs and editing recipes in a visible source-folder subdirectory are authoritative.
+- **[editing-sidecars](./editing-sidecars.md)** _(accepted, incomplete, reference)._ Original X3Fs and editing recipes in a visible source-folder subdirectory are authoritative.
 - **[editor-workflow](./editor-workflow.md)** _(accepted, incomplete, reference)._ Editor tools share As Shot white-balance bias, scoped presets, architecture defaults and transient Before comparisons.
 - **[family-controls](./family-controls.md)** _(accepted, incomplete, reference)._ Family-authored editing panels share widgets and use processing-owned capabilities and defaults.
 - **[gui-screenshot](./gui-screenshot.md)** _(accepted, conforming, reference)._ An explicit Cargo task refreshes a lossless WebP README screenshot using the shared local example-photograph cache.
@@ -74,7 +74,7 @@ These specifications capture the agreed scope. Detailed algorithm, format, and i
 - **[rotation](./rotation.md)** _(accepted, conforming, reference)._ Saved Straighten, Freehand and relative quarter turns share crop geometry across display and exports.
 - **[row-banding](./row-banding.md)** _(accepted, conforming, reference)._ GPU row-banding correction fits the native geometric patch banks, rejects scene-correlated residuals, and subtracts bounded additive per-row sensor bias before reconstruction.
 - **[saturation](./saturation.md)** _(accepted, conforming, reference)._ Saturation is independent of Tone and Color Range, with Reference and gamut-aware Universal processing.
-- **[saved-file-migrations](./saved-file-migrations.md)** _(accepted, conforming, reference)._ Saved files carry their format version, the app reads only the current one, and separate steps bring what earlier versions saved into it when the person asks.
+- **[saved-file-migrations](./saved-file-migrations.md)** _(accepted, incomplete, reference)._ Versioned migration steps convert older data in memory before a host decides whether to save it.
 - **[sensor-defect-calibration](./sensor-defect-calibration.md)** _(accepted, conforming, reference)._ User cap calibration must distinguish general noise distributions from camera-specific sparse pixel defects.
 - **[session-history](./session-history.md)** _(accepted, incomplete, reference)._ Portable sessions restore the workspace from disk while application undo and each photograph’s persistent history have different lifetimes.
 - **[slider-test-sessions](./slider-test-sessions.md)** _(accepted, conforming, reference)._ Native correctness checks reuse an application session unless they depend on how the app starts or stops, while preserving independent case inputs and image assertions.

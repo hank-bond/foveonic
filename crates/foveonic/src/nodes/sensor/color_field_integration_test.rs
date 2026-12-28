@@ -4,7 +4,7 @@ use crate::{
     image::RenderedImage,
     inspection::Content,
     profile::Profile,
-    render::{Engine, NativePhoto, RenderRequest, RepairThreshold},
+    render::{Engine, NativePhoto, RenderRequest},
     source::Source,
 };
 
@@ -195,7 +195,7 @@ fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
     let mut session = NativePhoto::new(Source::open(&path).unwrap());
     let retained = session_layers(&engine, &mut session, &settings, &mut Profile::default());
     let retained_bytes = engine.readback_image(&retained).unwrap();
-    for step in 0..9 {
+    for step in 0..7 {
         match step {
             0 => settings.recipe.color_field.selectivity = 0.25,
             1 => settings.recipe.color_field.selectivity = 0.5,
@@ -203,9 +203,7 @@ fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
             3 => settings.recipe.color_field.selectivity = 0.,
             4 => settings.recipe.color_field.approach = Approach::LocalGradient,
             5 => settings.recipe.color_field.approach = Approach::Faithful,
-            6 => settings.recipe.repair = Some(RepairThreshold::Manual(8)),
-            7 => settings.recipe.repair = None,
-            _ => settings.recipe.repair = Some(RepairThreshold::Camera),
+            _ => settings.recipe.color_field.selectivity = 0.75,
         }
         let mut profile = Profile::new(crate::profile::Mode::Wall);
         let cached = session_layers(&engine, &mut session, &settings, &mut profile);

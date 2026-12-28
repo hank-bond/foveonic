@@ -12,46 +12,14 @@ use crate::{
 #[path = "repair_test.rs"]
 mod ordered_tests;
 
-/// Enabled repair follows the current source's camera cutoff unless explicitly overridden.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Threshold {
-    #[default]
-    Camera,
-    Manual(u32),
-}
-impl Threshold {
-    pub fn validate(self) -> Result<()> {
-        if matches!(self, Self::Manual(value) if value > 15) {
-            return Err("repair badness must be in 0..15".into());
-        }
-        Ok(())
+// Defects and clusters share the camera class but have different offsets.
+fn cutoff(metadata: &Metadata, class: u32, offset: &str) -> Result<u32> {
+    if class == 0 {
+        return Ok(0);
     }
-    /// A manual cutoff needs no threshold table. Resolve camera metadata only
-    /// for automatic selection.
-    pub fn resolve(self, metadata: &Metadata) -> Result<u32> {
-        Ok(self.selection(metadata)?.0)
-    }
-
-    // The same camera class selects clusters with a different offset.
-    fn selection(self, metadata: &Metadata) -> Result<(u32, Option<u32>)> {
-        self.validate()?;
-        match self {
-            Self::Manual(value) => Ok((value, None)),
-            Self::Camera => {
-                let class = camera_class(metadata)?;
-                let offset = camera_integer(metadata, "BPBadnessOffset", 1)?;
-                let cutoff = if class == 0 {
-                    0
-                } else {
-                    class
-                        .checked_sub(offset)
-                        .ok_or("invalid camera repair cutoff")?
-                };
-                Ok((cutoff, Some(class)))
-            }
-        }
-    }
+    class
+        .checked_sub(camera_integer(metadata, offset, 1)?)
+        .ok_or_else(|| "invalid camera repair cutoff".into())
 }
 
 fn camera_float(metadata: &Metadata, name: &str) -> Result<f32> {
@@ -159,19 +127,9 @@ fn append_records(metadata: &Metadata, name: &str, records: &mut Vec<[u32; 2]>) 
     Ok(())
 }
 
-/// Names the one input of `prepare` besides the photograph.
-pub(in crate::render) fn key(threshold: Threshold) -> crate::recipe::Key {
-    match threshold {
-        Threshold::Camera => crate::recipe::Key::pod(&[0_u32, 0]),
-        Threshold::Manual(value) => crate::recipe::Key::pod(&[1, value]),
-    }
-}
-
-pub(crate) fn prepare(
-    metadata: &Metadata,
-    threshold: Threshold,
-) -> Result<camera_repair::Prepared> {
-    let (cutoff, class) = threshold.selection(metadata)?;
+pub(crate) fn prepare(metadata: &Metadata) -> Result<camera_repair::Prepared> {
+    let class = camera_class(metadata)?;
+    let minimum = cutoff(metadata, class, "BPBadnessOffset")?;
     let extent = metadata.record.extent.stored;
     let mut records = Vec::new();
     append_records(metadata, "BadPixelsF20", &mut records)?;
@@ -195,13 +153,7 @@ pub(crate) fn prepare(
     {
         return Err("unsupported bad-red geometry or noise model".into());
     }
-    let cluster_class = match class {
-        None => cutoff,
-        Some(0) => 0,
-        Some(class) => class
-            .checked_sub(camera_integer(metadata, "BCBadnessOffset", 1)?)
-            .ok_or("invalid cluster repair cutoff")?,
-    };
+    let cluster_class = cutoff(metadata, class, "BCBadnessOffset")?;
     let margin = camera_integer(metadata, "BadClusterMargin", 25)?;
     let mut clusters = camera_repair::PackedClusters::default();
     if let Some(matrix) = metadata.matrix("BadClustersF20") {
@@ -211,7 +163,7 @@ pub(crate) fn prepare(
         extent,
         records,
         main_count,
-        cutoff,
+        cutoff: minimum,
         model: std::array::from_fn(|i| model.values[i] as f32),
         clusters,
     })
@@ -279,7 +231,9 @@ struct SelectedRecords {
 // The ordered repair shader fixture uses a prefiltered main list.
 #[cfg(test)]
 fn selected_records(metadata: &Metadata, minimum_badness: u32) -> Result<SelectedRecords> {
-    Threshold::Manual(minimum_badness).validate()?;
+    if minimum_badness > 15 {
+        return Err("repair badness must be in 0..15".into());
+    }
     let mut records = Vec::new();
     append_records(metadata, "BadPixelsF20", &mut records)?;
     records.retain(|[_, bits]| ((bits >> 8) & 15) >= minimum_badness);
@@ -288,6 +242,11 @@ fn selected_records(metadata: &Metadata, minimum_badness: u32) -> Result<Selecte
         params: [w, h, records.len() as u32, 0],
         records,
     })
+}
+
+#[cfg(test)]
+fn camera_cutoff(metadata: &Metadata) -> Result<u32> {
+    cutoff(metadata, camera_class(metadata)?, "BPBadnessOffset")
 }
 
 #[cfg(test)]
@@ -303,14 +262,13 @@ mod tests {
     }
 
     #[test]
-    fn camera_cutoff_tracks_source_and_manual_selection_bypasses_camera_tables() {
+    fn camera_cutoff_tracks_source() {
         let mut metadata = Metadata::synthetic(
             crate::source::ProcessingFamily::Merrill,
             [3, 3],
             Default::default(),
         );
-        assert_eq!(Threshold::Manual(3).resolve(&metadata).unwrap(), 3);
-        assert!(Threshold::Camera.resolve(&metadata).is_err());
+        assert!(camera_cutoff(&metadata).is_err());
         let matrix = |dimensions, values| Matrix {
             encoding: MatrixEncoding::Float32,
             representation: "f32",
@@ -324,26 +282,24 @@ mod tests {
                 vec![0., 1000., 0., 0., 100., 1., 0., 10., 2., 0., 1., 3.],
             ),
         );
-        assert_eq!(Threshold::Camera.resolve(&metadata).unwrap(), 2);
+        assert_eq!(camera_cutoff(&metadata).unwrap(), 2);
         metadata
             .calibration
             .matrices
             .insert("CaptureShutter".into(), matrix(vec![1], vec![9000.]));
-        assert_eq!(Threshold::Camera.resolve(&metadata).unwrap(), 1);
+        assert_eq!(camera_cutoff(&metadata).unwrap(), 1);
         metadata
             .calibration
             .matrices
             .insert("SensorTemperature".into(), matrix(vec![1], vec![8.]));
-        assert_eq!(Threshold::Camera.resolve(&metadata).unwrap(), 0);
-        assert_eq!(Threshold::Manual(3).resolve(&metadata).unwrap(), 3);
+        assert_eq!(camera_cutoff(&metadata).unwrap(), 0);
         metadata
             .calibration
             .matrices
             .get_mut("SensorTemperature")
             .unwrap()
             .values[0] = f64::NAN;
-        assert!(Threshold::Camera.resolve(&metadata).is_err());
-        assert!(Threshold::Manual(16).resolve(&metadata).is_err());
+        assert!(camera_cutoff(&metadata).is_err());
     }
 
     #[test]
@@ -359,7 +315,7 @@ mod tests {
             "yellow-flowers-and-stroller",
         ] {
             let source = crate::source::Source::open(dir.join(format!("{file}.x3f"))).unwrap();
-            let cutoff = Threshold::Camera.resolve(&source.metadata).unwrap();
+            let cutoff = camera_cutoff(&source.metadata).unwrap();
             assert!(cutoff <= 15);
             if file == "blue-parking-sign" {
                 assert_eq!(cutoff, 2);

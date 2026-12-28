@@ -5,7 +5,6 @@ use crate::DiscardTextures as _;
 use crate::{
     multi_edit_runtime::{Change, Runtime},
     rendering::worker::ColorPickReply,
-    sidecars,
 };
 use foveonic::render::{ColorRangeSample, WhiteBalanceBias};
 use std::sync::Arc;
@@ -16,7 +15,6 @@ const NEUTRAL: [f32; 4] = [1.1, 1., 0.7, 1.];
 /// The editing photos, held by the editing store as in the app.
 struct Photos {
     runtime: Runtime,
-    sidecars: sidecars::Session,
     editing: Vec<PathBuf>,
 }
 impl PickPhotos for Photos {
@@ -32,12 +30,7 @@ impl PickPhotos for Photos {
     fn edit(&mut self, edits: Vec<Edit>) -> bool {
         // The browser still has no summary. The render supplied metadata with its numeric values.
         self.runtime
-            .edit(
-                &self.editing,
-                &Change::Fields(edits),
-                &|_| None,
-                &mut self.sidecars,
-            )
+            .edit_rendered(&self.editing, &Change::Fields(edits), &|_| None)
             .render_changed()
     }
 }
@@ -60,12 +53,6 @@ struct Tiles {
 impl Tiles {
     fn new(editing: Vec<Recipe>) -> Self {
         let ctx = egui::Context::default();
-        let mut sidecars = sidecars::Session::new(
-            ctx.clone(),
-            false,
-            Arc::new(foveonic::disk_cache::Cache::new()),
-        );
-        sidecars.set_memory_only(true);
         let paths: Vec<_> = (0..editing.len())
             .map(|index| PathBuf::from(format!("{index}.x3f")))
             .collect();
@@ -86,7 +73,6 @@ impl Tiles {
             ctx,
             photos: Photos {
                 runtime,
-                sidecars,
                 editing: paths,
             },
             outside,
@@ -346,26 +332,6 @@ fn a_photo_outside_the_editing_selection_gets_no_pick() {
     tiles.press(outside, false);
     assert!(tiles.requests.is_empty());
     assert!(editor::white_balance::active(&tiles.ctx));
-}
-
-#[test]
-fn a_photo_with_its_section_off_gets_no_pick_and_the_tool_stays_armed() {
-    let off = Recipe {
-        corrections_enabled: false,
-        ..Default::default()
-    };
-    let mut tiles = Tiles::new(vec![Recipe::default(), off]);
-    editor::dehaze::toggle(&tiles.ctx);
-    let pos = tiles.center(&tiles.path(1));
-    tiles.hover(pos);
-    assert_ne!(tiles.cursor, egui::CursorIcon::Crosshair);
-    tiles.press(pos, true);
-    tiles.press(pos, false);
-    assert!(tiles.requests.is_empty());
-    assert!(editor::dehaze::active(&tiles.ctx));
-    let pos = tiles.center(&tiles.path(0));
-    tiles.hover(pos);
-    assert_eq!(tiles.cursor, egui::CursorIcon::Crosshair);
 }
 
 #[test]

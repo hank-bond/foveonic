@@ -378,7 +378,7 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
         .open(Some(&saved), &metadata.record)
         .unwrap();
     assert!(skipped.is_empty());
-    assert!(settings.reconstruction.is_some());
+    assert!(settings.noise.enabled);
     let mut edited = settings.clone();
     edited.exposure = 1.;
     cache
@@ -482,4 +482,27 @@ fn obsolete_processing_previews_are_rejected() {
     }
     fs::write(&destination, current).unwrap();
     assert!(read(&destination, &key, &Settings::default()).is_ok());
+}
+
+#[test]
+#[ignore = "originals"]
+fn preview_identity_tracks_converted_values_across_sidecar_versions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("photo.X3F");
+    fs::copy(crate::test_originals().join("blue-parking-sign.x3f"), &path).unwrap();
+    fs::create_dir(directory.path().join("foveonic")).unwrap();
+    fs::write(
+        directory.path().join("foveonic/photo.X3F.foveonic.json"),
+        include_bytes!("../sidecar/fixtures/editing-v1.json"),
+    )
+    .unwrap();
+    let before = Key::read(&path).unwrap();
+    let mut recipe = sidecar::decode(before.recipe.as_ref().unwrap()).unwrap();
+    assert_eq!(recipe.detail.restoration.texture.fine, 1.75);
+    assert!(!sidecar::path(&path).exists());
+    assert!(sidecar::upgrade(&path).unwrap());
+    assert!(before.same_file_recipe(&Key::read(&path).unwrap()));
+    recipe.detail.restoration.texture.fine = 0.5;
+    sidecar::save(&path, &recipe).unwrap();
+    assert!(!before.same_file_recipe(&Key::read(&path).unwrap()));
 }

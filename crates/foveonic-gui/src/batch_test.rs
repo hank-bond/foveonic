@@ -1,7 +1,8 @@
 //! Checks frozen batch exports, copy-only imports, failures, and source-side write isolation.
 
 use super::*;
-use foveonic::importing::ConflictPolicy;
+use foveonic::files::ConflictPolicy;
+use foveonic::output::Format;
 use foveonic::priority::Priority;
 use std::time::Duration;
 use web_time::Instant;
@@ -11,14 +12,21 @@ use web_time::Instant;
 fn copy_only_import(
     photo: &Photo,
     destination: &std::path::Path,
-    output: &Output,
+    output: &BatchOutput,
     commit: impl FnOnce(&std::path::Path) -> Result<()>,
 ) -> Result<PathBuf> {
-    assert!(output.formats.is_empty(), "a copy-only import");
+    assert!(output.format.is_none(), "a copy-only import");
     let mut planned = PhotoExport::new(photo, destination, output, true);
-    if planned.plan(&mut importing::Reserved::default()) {
-        let exports = crate::rendering::worker::Exports::disconnected();
-        assert!(!planned.start(&exports, &None, &Default::default(), |_, _| ()));
+    let plan = export::plan_frozen(
+        std::iter::once((photo.path.as_path(), &photo.recipe)),
+        destination,
+        Some(std::slice::from_ref(&photo.path)),
+        output,
+    )?
+    .next()
+    .unwrap();
+    if planned.prepare(plan).is_some() {
+        assert!(planned.open(&Cache::new()).is_none());
     }
     let mut relative = None;
     planned
@@ -48,9 +56,9 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         path: path.clone(),
         recipe: settings.clone(),
     };
-    let mut output = Output {
+    let mut output = BatchOutput {
         parameters: Default::default(),
-        formats: vec![],
+        format: None,
         options: foveonic::export::OutputOptions {
             encoding: Default::default(),
             conflict: ConflictPolicy::Overwrite,
@@ -236,7 +244,7 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
     fs::write(&path, b"camera bytes").unwrap();
     let sidecar = foveonic::sidecar::path(&path);
     fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
-    fs::write(sidecar, b"invalid recipe").unwrap();
+    fs::write(&sidecar, b"invalid recipe").unwrap();
     let identity = Identity::read(&path).unwrap();
     let mut history = History::default();
     history.set(Record {
@@ -265,7 +273,7 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
     // defaults, which these placeholder bytes cannot provide.
     assert_eq!(scan.errors.len(), 2, "{:?}", scan.errors);
     assert!(
-        scan.errors[0].contains(".foveonic.json"),
+        scan.errors[0].contains(&sidecar.display().to_string()),
         "{:?}",
         scan.errors
     );
@@ -279,7 +287,6 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
 fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source() {
     let path = foveonic::test_originals().join("dp2-quattro.x3f");
     let directory = tempfile::tempdir().unwrap();
-    let destination = directory.path().join("rendered");
     let copied = directory.path().join("copied");
     let source_sidecar = fs::read(foveonic::sidecar::path(&path)).ok();
     let engine = foveonic::render::Engine::new().unwrap();
@@ -289,7 +296,6 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     );
     let cache = render.cache.clone();
     let worker = Worker::new(render.exports(), cache.clone(), egui::Context::default());
-    let active = cache.priority().demand(Priority::Viewport);
     let mut requested = foveonic::render::RenderRequest::new("Sunlight", "Standard");
     requested.recipe.exposure = 0.35;
     requested.parameters.output_size = Some([600, 400]);
@@ -314,101 +320,91 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         recipe: frozen.clone(),
     };
     fs::remove_file(failed).unwrap();
-    assert!(worker.submit(Batch {
-        calibration: None,
-        destination: destination.clone(),
-        photos: vec![
-            Photo {
-                rating: Default::default(),
-                path: path.clone(),
-                identity: identity.clone(),
-                recipe: requested.recipe.clone()
+    for format in Format::ALL {
+        let destination = directory.path().join(format.extension());
+        let active = cache.priority().demand(Priority::Viewport);
+        let mut requested = requested.clone();
+        let sources = vec![path.clone(), missing.path.clone()];
+        assert!(worker.submit(Batch {
+            calibration: None,
+            destination: destination.clone(),
+            photos: vec![
+                Photo {
+                    rating: Default::default(),
+                    path: path.clone(),
+                    identity: identity.clone(),
+                    recipe: requested.recipe.clone()
+                },
+                missing.clone()
+            ],
+            operation: Operation::Import {
+                sources,
+                decisions: Vec::new()
             },
-            missing
-        ],
-        operation: Operation::Import {
-            decisions: Vec::new()
-        },
-        output: Output {
-            parameters: output_settings.parameters.clone(),
-            formats: Format::ALL.to_vec(),
-            options: foveonic::export::OutputOptions {
-                encoding,
-                conflict: ConflictPolicy::Rename,
+            output: BatchOutput {
+                parameters: output_settings.parameters.clone(),
+                format: Some(format),
+                options: foveonic::export::OutputOptions {
+                    encoding,
+                    conflict: ConflictPolicy::Rename,
+                },
             },
-        },
-    }));
-    requested.recipe.exposure = 1.35;
-    // Complete actual foreground work while the submitted batch waits behind it.
-    let source = Arc::new(foveonic::source::Source::open(&path).unwrap());
-    let baseline = engine
-        .render(&source, &output_settings, &mut Profile::default())
-        .unwrap();
-    for format in Format::ALL.into_iter().filter(|f| *f != Format::Dng) {
-        engine
-            .write_image(
-                &baseline,
-                &directory
-                    .path()
-                    .join(format!("expected.{}", format.extension())),
-                format,
+        }));
+        requested.recipe.exposure = 1.35;
+        // Complete actual foreground work while the submitted batch waits behind it.
+        let source = Arc::new(foveonic::source::Source::open(&path).unwrap());
+        if format != Format::Dng {
+            let baseline = engine
+                .render(&source, &output_settings, &mut Profile::default())
+                .unwrap();
+            engine
+                .write_image(
+                    &baseline,
+                    &directory
+                        .path()
+                        .join(format!("expected.{}", format.extension())),
+                    format,
+                    encoding,
+                    &mut Profile::default(),
+                )
+                .unwrap();
+        } else {
+            let plan = export::Export::from_opened(
+                &path,
+                &source,
+                &output_settings,
+                &directory.path().join("expected.dng"),
                 encoding,
-                &mut Profile::default(),
             )
             .unwrap();
-    }
-    drop(baseline);
-    let dng = export::Output {
-        path: directory.path().join("expected.dng"),
-        format: Format::Dng,
-        options: foveonic::export::OutputOptions {
-            encoding,
-            conflict: ConflictPolicy::Rename,
-        },
-    };
-    // The frozen recipe predates explicit Quattro noise. DNG history records
-    // the capture values the other formats use implicitly for the same pixels.
-    let camera = foveonic::render::camera_settings(&source.metadata.record, None).unwrap();
-    let expected_recipe = Recipe {
-        reconstruction: camera.reconstruction,
-        ..frozen.clone()
-    };
-    let plan = export::Export::plan(
-        &expected_recipe,
-        &output_settings.parameters,
-        &source.metadata,
-        &path,
-        &dng,
-    )
-    .unwrap();
-    export::Exporter::new(engine.executor(Priority::Viewport)).run(
-        &[plan],
-        Default::default(),
-        |_| Ok(source.clone()),
-        |_, result, _| result.unwrap(),
-    );
-    let changed = engine
-        .render(&source, &requested, &mut Profile::default())
-        .unwrap();
-    engine
-        .device()
-        .poll(eframe::wgpu::PollType::wait_indefinitely())
-        .expect("GPU polling failed");
-    drop(changed);
-    assert_eq!(worker.progress().completed, 0);
-    assert!(worker.progress().running);
-    drop(source);
-    drop(active);
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while worker.progress().running {
-        assert!(Instant::now() < deadline, "batch did not finish");
-        foveonic::platform::thread::sleep(Duration::from_millis(10));
-    }
-    let progress = worker.progress();
-    assert_eq!(progress.completed, 2);
-    assert_eq!(progress.imported, vec![path.clone()]);
-    assert_eq!(progress.errors.len(), 1, "{:?}", progress.errors);
-    for format in Format::ALL {
+            export::Exporter::new(engine.executor(Priority::Viewport)).run(
+                &[plan],
+                Default::default(),
+                |_| Ok(source.clone()),
+                |_, result, _| result.unwrap(),
+            );
+        }
+        let changed = engine
+            .render(&source, &requested, &mut Profile::default())
+            .unwrap();
+        engine
+            .device()
+            .poll(eframe::wgpu::PollType::wait_indefinitely())
+            .expect("GPU polling failed");
+        drop(changed);
+        assert_eq!(worker.progress().completed, 0);
+        assert!(worker.progress().running);
+        drop(source);
+        drop(active);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while worker.progress().running {
+            assert!(Instant::now() < deadline, "batch did not finish");
+            foveonic::platform::thread::sleep(Duration::from_millis(10));
+        }
+        let progress = worker.progress();
+        assert_eq!(progress.completed, 2);
+        assert_eq!(progress.imported, vec![path.clone()]);
+        assert_eq!(progress.errors.len(), 1, "{:?}", progress.errors);
         let extension = format.extension();
         let expected = fs::read(directory.path().join(format!("expected.{extension}"))).unwrap();
         let actual = fs::read(
@@ -428,14 +424,14 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             expected.len(),
             actual.len()
         );
+        let original = destination.join("x3f").join(path.file_name().unwrap());
+        assert_eq!(
+            foveonic::sidecar::load(&original).unwrap().recipe(),
+            // The saved recipe carries the edits, not this export's output size.
+            Some(frozen.clone())
+        );
+        assert_eq!(Identity::read(&original).unwrap(), identity);
     }
-    let original = destination.join("x3f").join(path.file_name().unwrap());
-    assert_eq!(
-        foveonic::sidecar::load(&original).unwrap().recipe(),
-        // The saved recipe carries the edits, not this export's output size.
-        Some(frozen.clone())
-    );
-    assert_eq!(Identity::read(&original).unwrap(), identity);
     fs::create_dir(&copied).unwrap();
     let relative = copy_only_import(
         &Photo {
@@ -445,9 +441,9 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             recipe: frozen.clone(),
         },
         &copied,
-        &Output {
+        &BatchOutput {
             parameters: Default::default(),
-            formats: vec![],
+            format: None,
             options: foveonic::export::OutputOptions {
                 encoding: Default::default(),
                 conflict: ConflictPolicy::Rename,
@@ -458,17 +454,10 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     .unwrap();
     assert_eq!(relative, PathBuf::from(path.file_name().unwrap()));
     // A history failure leaves complete files available and reports this photo for retry.
-    let failed_original = copied.join(
-        importing::available_name(
-            &path,
-            &copied,
-            &copied,
-            &[],
-            ConflictPolicy::Rename,
-            &importing::Reserved::default(),
-        )
-        .unwrap(),
-    );
+    let failed_original = copied.join(format!(
+        "{}-1.x3f",
+        path.file_stem().unwrap().to_string_lossy()
+    ));
     let error = copy_only_import(
         &Photo {
             rating: Default::default(),
@@ -477,9 +466,9 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             recipe: frozen,
         },
         &copied,
-        &Output {
+        &BatchOutput {
             parameters: Default::default(),
-            formats: vec![],
+            format: None,
             options: foveonic::export::OutputOptions {
                 encoding: Default::default(),
                 conflict: ConflictPolicy::Rename,
@@ -608,9 +597,9 @@ fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
             recipe: settings.recipe,
         }],
         operation: Operation::Browse,
-        output: Output {
+        output: BatchOutput {
             parameters: settings.parameters,
-            formats: vec![Format::Tiff],
+            format: Some(Format::Tiff),
             options: foveonic::export::OutputOptions {
                 encoding: Default::default(),
                 conflict: ConflictPolicy::Rename,
@@ -648,9 +637,9 @@ fn a_stopped_batch_plans_no_further_photos() {
         destination: folder.path().join("exports"),
         photos,
         operation: Operation::Browse,
-        output: Output {
+        output: BatchOutput {
             parameters: Default::default(),
-            formats: vec![Format::Jpeg],
+            format: Some(Format::Jpeg),
             options: Default::default(),
         },
     };
@@ -658,6 +647,7 @@ fn a_stopped_batch_plans_no_further_photos() {
 
     run_batch(
         &crate::rendering::worker::Exports::disconnected(),
+        &Cache::new(),
         batch,
         &progress,
         &egui::Context::default(),
@@ -699,9 +689,9 @@ fn quitting_mid_batch_cancels_its_exports_and_ends() {
         destination: destination.path().to_owned(),
         photos: vec![photo; PHOTOS],
         operation: Operation::Browse,
-        output: Output {
+        output: BatchOutput {
             parameters: Default::default(),
-            formats: vec![Format::Jpeg],
+            format: Some(Format::Jpeg),
             options: Default::default(),
         },
     }));
@@ -717,4 +707,122 @@ fn quitting_mid_batch_cancels_its_exports_and_ends() {
     assert!(after_quit < PHOTOS, "every export finished before the quit");
     drop(render);
     assert_eq!(written(), after_quit);
+}
+
+#[test]
+#[ignore = "originals"]
+fn unopened_batch_and_cli_use_the_same_migrated_edit_without_saving() {
+    use foveonic::{
+        export,
+        render::{PhotoKey, Resolution},
+        shared_settings::{Library, RecipeSource},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.x3f");
+    fs::copy(
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
+        &path,
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("foveonic")).unwrap();
+    let original = dir.path().join("foveonic/photo.x3f.foveonic.json");
+    let bytes = include_bytes!("../../foveonic/src/sidecar/fixtures/editing-v1.json");
+    fs::write(&original, bytes).unwrap();
+    let scan = Scan {
+        generation: 1,
+        defaults: Default::default(),
+        destination: None,
+        files: vec![path.clone()],
+    };
+    let result = read_settings(&scan, &Cache::new(), || false).unwrap();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let saved = result.sources[&path].settings.as_ref().unwrap();
+    assert_eq!(saved.detail.restoration.texture.fine, 1.75);
+    let output = BatchOutput {
+        format: Some(Format::Tiff),
+        parameters: Default::default(),
+        options: Default::default(),
+    };
+    let (frozen, skipped) = export::plan_frozen(
+        std::iter::once((path.as_path(), saved)),
+        dir.path(),
+        None,
+        &output,
+    )
+    .unwrap()
+    .next()
+    .unwrap()
+    .unwrap()
+    .render
+    .unwrap();
+    let conversion = export::Conversion {
+        recipe: RecipeSource::Sidecar,
+        entries: Default::default(),
+        parameters: Default::default(),
+        destination: export::Destination::BesideOriginals,
+        format: Format::Tiff,
+        options: Default::default(),
+    };
+    let (planned, refused) = export::plan_conversion(&scan.files, &conversion, &Library::default())
+        .unwrap()
+        .pop()
+        .unwrap()
+        .unwrap();
+    let key = PhotoKey {
+        photo: 1,
+        resolution: Resolution::Native,
+    };
+    let request = planned.render(key).settings;
+    assert_eq!(request.recipe.detail.restoration.texture.fine, 1.75);
+    assert_eq!(frozen.render(key).settings, request);
+    assert_eq!(frozen.output().path, planned.output().path);
+    assert_eq!(skipped, refused);
+    assert!(!foveonic::sidecar::path(&path).exists());
+    assert_eq!(fs::read(original).unwrap(), bytes);
+}
+
+#[test]
+fn stopping_a_copy_only_import_after_one_photo_leaves_the_next_untouched() {
+    let folder = tempfile::tempdir().unwrap();
+    let destination = folder.path().join("import");
+    let sources = ["first.x3f", "second.x3f"].map(|name| folder.path().join(name));
+    let photos = sources
+        .iter()
+        .map(|path| {
+            fs::write(path, b"copy without decoding").unwrap();
+            Photo {
+                identity: Identity::read(path).unwrap(),
+                path: path.clone(),
+                recipe: Default::default(),
+                rating: Default::default(),
+            }
+        })
+        .collect();
+    let progress = Mutex::new(Progress::default());
+    run_batch(
+        &crate::rendering::worker::Exports::disconnected(),
+        &Cache::new(),
+        Batch {
+            calibration: None,
+            destination: destination.clone(),
+            photos,
+            operation: Operation::Import {
+                decisions: vec![],
+                sources: sources.into(),
+            },
+            output: BatchOutput {
+                format: None,
+                parameters: Default::default(),
+                options: Default::default(),
+            },
+        },
+        &progress,
+        &egui::Context::default(),
+        || progress.lock().unwrap().completed >= 1,
+    );
+    let progress = progress.into_inner().unwrap();
+    assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+    assert!(destination.join("first.x3f").is_file());
+    assert!(!destination.join("second.x3f").exists());
+    assert_eq!(progress.completed, 1);
 }

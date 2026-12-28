@@ -1,14 +1,15 @@
 //! Turns the coordinator's work plan into scheduler jobs and gives each job its application meaning.
 
 use super::{
-    interruption, memory_inventory, memory_snapshot, presentation::Presentation, processing,
-    processing::Photos, resolve_settings, ColorPickReply, Comparison, ExportRequest,
-    MemoryPreference, MemoryStatus, Pending, RenderOutcome, RenderResult, Reply, Update,
+    interruption, memory_inventory, memory_snapshot, presentation::Presentation, resolve_settings,
+    ColorPickReply, Comparison, ExportRequest, MemoryPreference, MemoryStatus, Pending,
+    RenderOutcome, RenderResult, Reply, Update,
 };
 use crate::rendering::coordinator::{PickTask, ScopeTask, Stamp, Target, Task};
 use eframe::egui;
 use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::{
+    acquisition::{Photos, Readiness},
     image::Shown,
     inspection::{Artifact, Content},
     priority::Priority,
@@ -318,7 +319,7 @@ impl WorkerHost {
                 .any(|job| job.target == target);
             if export.cancelled.load(Ordering::Relaxed) {
                 if !known {
-                    self.answer_export(&export, Err("export cancelled".into()));
+                    self.answer_export(&export, export.export.failed("export cancelled".into()));
                 }
             } else if !known {
                 scheduler.submit(WorkJob {
@@ -363,7 +364,7 @@ impl WorkerHost {
     }
 
     /// Answer an export and stop holding its request.
-    fn answer_export(&self, export: &ExportRequest, result: super::ExportResult) {
+    fn answer_export(&self, export: &ExportRequest, result: super::Completion) {
         self.slot
             .0
             .lock()
@@ -384,27 +385,17 @@ impl WorkerHost {
     ) -> foveonic::source::Result<Render> {
         engine.set_noise_calibration(export.calibration.clone());
         let path = export.export.photo();
-        let resident = self.photos.resident(working, path, Resolution::Native);
-        let source = export.source.clone();
-        let mut acquire = |_: &std::path::Path, _: u64| Ok(Some(source.clone()));
-        let loaded = self.photos.load_native(
+        let binding = self.photos.bind_native(
             working,
             path,
-            export.id,
-            &self.cache,
+            export.source.clone(),
             engine,
             Purpose::Export,
-            &mut acquire,
         )?;
-        debug_assert!(loaded, "an export brings its own original");
-        let key = self
-            .photos
-            .key(path, Resolution::Native)
-            .ok_or("the export's working photo is missing")?;
-        if !resident {
-            self.export_photos.push((key, path.to_owned()));
+        if binding.inserted {
+            self.export_photos.push((binding.key, path.to_owned()));
         }
-        Ok(export.export.render(key))
+        Ok(export.export.render(binding.key))
     }
 
     /// Protect the working photos the plan's editing targets render from.
@@ -511,16 +502,20 @@ impl WorkerHost {
         sources: &'a mut crate::rendering::source_loader::Handle,
         priority: Priority,
         speculative: bool,
+        revision: u64,
     ) -> impl FnMut(
         &std::path::Path,
-        u64,
     ) -> foveonic::source::Result<Option<Arc<foveonic::source::Source>>>
            + 'a {
-        move |path, revision| {
+        move |path| {
             if speculative {
                 Ok(None)
             } else {
-                sources.open_at(path, revision, priority)
+                let source = sources.open_at(path, revision, priority)?;
+                if let Some(source) = &source {
+                    super::record_source_load(revision, path, source);
+                }
+                Ok(source)
             }
         }
     }
@@ -616,13 +611,17 @@ impl WorkerHost {
         if !alone && (render.refresh || !self.photos.resident(working, &request.path, resolution)) {
             return Err(Box::new(LoadsAlone));
         }
-        let mut acquire = Self::acquire(&mut self.sources, purpose.priority(), task.speculative);
+        let mut acquire = Self::acquire(
+            &mut self.sources,
+            purpose.priority(),
+            task.speculative,
+            request.id.0,
+        );
         let mut reduced_loaded = None;
         let (key, metadata, origin) = if reduced {
             let Some(loaded) = self.photos.load_reduced(
                 working,
                 &request.path,
-                request.id.0,
                 &self.cache,
                 engine,
                 &mut acquire,
@@ -641,7 +640,6 @@ impl WorkerHost {
             if !self.photos.load_native(
                 working,
                 &request.path,
-                request.id.0,
                 &self.cache,
                 engine,
                 purpose,
@@ -690,9 +688,9 @@ impl WorkerHost {
                 &mut Profile::new(crate::timing::mode()),
                 &mut acquire,
             )? {
-                processing::Readiness::Ready => {}
-                processing::Readiness::NeedsSource => return Err(Box::new(NeedsSource)),
-                processing::Readiness::Superseded => return Err(Box::new(Obsolete)),
+                Readiness::Ready => {}
+                Readiness::NeedsSource => return Err(Box::new(NeedsSource)),
+                Readiness::Superseded => return Err(Box::new(Obsolete)),
             }
         }
         let edit = match key.resolution {
@@ -965,11 +963,10 @@ impl WorkerHost {
             if !self.photos.load_native(
                 working,
                 &pick.path,
-                0,
                 &self.cache,
                 engine,
                 Purpose::View,
-                &mut |path, revision| self.sources.open(path, revision),
+                &mut Self::acquire(&mut self.sources, Priority::Viewport, false, 0),
             )? {
                 return Ok(None);
             }
@@ -1140,7 +1137,7 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
                 match self.start_export(engine, working, &export) {
                     Ok(render) => Start::Render(Box::new(render)),
                     Err(error) => {
-                        self.answer_export(&export, Err(error));
+                        self.answer_export(&export, export.export.failed(error));
                         Start::Finished
                     }
                 }

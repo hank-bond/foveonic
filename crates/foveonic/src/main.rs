@@ -2,7 +2,7 @@
 
 mod options;
 use foveonic::export;
-use foveonic::importing::ConflictPolicy;
+use foveonic::files::ConflictPolicy;
 use foveonic::output::Format;
 use foveonic::profile::{self, Mode, Profile};
 use foveonic::render::{controls, Engine, RenderParameters};
@@ -568,7 +568,7 @@ mod script_command_lines {
     //! against both builds, so a flag they use must keep its name and meaning.
 
     /// Every case and example file that holds command-line options.
-    const SOURCES: [(&str, &str); 8] = [
+    const SOURCES: &[(&str, &str)] = &[
         (
             "test_inputs.json",
             include_str!("../../../scripts/profiling/test_inputs.json"),
@@ -584,10 +584,6 @@ mod script_command_lines {
         (
             "adaptive-exposure.json",
             include_str!("../../../scripts/help-examples/adaptive-exposure.json"),
-        ),
-        (
-            "bad-pixels",
-            include_str!("../../foveonic-gui/assets/help/bad-pixels/comparison.json"),
         ),
         (
             "row-banding",
@@ -651,21 +647,21 @@ mod script_command_lines {
             }
         }
         let mut found = Vec::new();
-        for (label, text) in SOURCES {
+        for &(label, text) in SOURCES {
             walk(label, &serde_json::from_str(text).unwrap(), &mut found);
         }
         found
     }
 
-    /// One use of every flag the command line had before it was generated
-    /// from the control table, each with an ordinary value.
+    /// Sample command lines for photographic controls and export options.
     const EVERY_FLAG: &[&[&str]] = &[
         &["--auto-exposure"],
         &["--prevent-color-clipping"],
         &["--no-prevent-color-clipping"],
-        &["--reconstruction"],
-        &["--repair"],
-        &["--no-repair"],
+        &["--noise"],
+        &["--no-noise"],
+        &["--detail-restoration"],
+        &["--no-detail-restoration"],
         &["--despeckle"],
         &["--no-despeckle"],
         &["--highlight-restoration"],
@@ -717,8 +713,6 @@ mod script_command_lines {
         &["--highlight-mode", "color-field-global"],
         &["--color-field-selectivity", "0.5"],
         &["--saturation", "1.2"],
-        &["--color-dq-gain", "1.5"],
-        &["--repair-badness", "8"],
         &["--fine-detail", "3"],
         &["--coarse-detail", "0.5"],
         &["--fine-size", "1.5"],

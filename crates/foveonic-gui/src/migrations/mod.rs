@@ -14,6 +14,7 @@
 
 mod offer;
 mod settings_v1_json;
+mod settings_v2_json;
 mod unversioned_app_ron;
 mod unversioned_settings_json;
 
@@ -55,10 +56,11 @@ struct Step {
 
 /// Every format the app no longer reads, oldest first. Each step brings its
 /// format into the next one's, and the last into the current settings.
-static STEPS: [&Step; 3] = [
+static STEPS: [&Step; 4] = [
     &unversioned_app_ron::STEP,
     &unversioned_settings_json::STEP,
     &settings_v1_json::STEP,
+    &settings_v2_json::STEP,
 ];
 
 /// Settings an earlier format holds, found when the app started.
@@ -142,6 +144,28 @@ pub fn clean_up() {
     }
 }
 
+fn read_settings(file: &Path, max_bytes: u64, boundary: &str) -> Option<Value> {
+    foveonic::json_file::load::<Value>(file, max_bytes)
+        .inspect_err(|error| {
+            foveonic::support::report_error(boundary, error.as_ref(), Default::default());
+        })
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+}
+
+// Removal follows a click. Keep the filesystem work off the UI thread.
+fn remove_settings(directory: Option<&Path>, name: &str, boundary: &'static str) {
+    let Some(file) = directory.map(|directory| directory.join(name)) else {
+        return;
+    };
+    foveonic::platform::thread::spawn(move || {
+        if let Err(error) = foveonic::json_file::remove(&file) {
+            foveonic::support::report_error(boundary, &error, Default::default());
+        }
+    });
+}
+
 /// Add the presets and family defaults of `from` that `into` lacks. Presets
 /// are the same when their name, family and scope are, and family defaults
 /// go by family. Every library saved up to `settings.v1.json` has this
@@ -190,4 +214,49 @@ fn has_library(library: &Value) -> bool {
         _ => false,
     };
     any(library.get("presets")) || any(library.pointer("/defaults/families"))
+}
+
+/// Settings with libraries of control entries merge by preset name,
+/// family and top-level setting. Values in the newer file win.
+fn merge_settings(mut settings: Value, current: Option<Value>) -> Option<Value> {
+    let Some(mut current) = current else {
+        return Some(settings);
+    };
+    let kept = object(&mut current);
+    for (key, value) in object(&mut settings) {
+        match key.as_str() {
+            "editor" => merge_entries(kept.entry(key.clone()).or_insert(Value::Null), value.take()),
+            _ => {
+                kept.entry(key.clone()).or_insert_with(|| value.take());
+            }
+        }
+    }
+    Some(current)
+}
+
+/// Add the presets and family defaults of `from` that `into` lacks, by
+/// preset name and by family.
+fn merge_entries(into: &mut Value, from: Value) {
+    let into = object(into);
+    if let Some(Value::Array(presets)) = from.get("presets") {
+        let kept = into.entry("presets").or_insert(Value::Null);
+        if !kept.is_array() {
+            *kept = Value::Array(Vec::new());
+        }
+        let kept = kept.as_array_mut().expect("made an array above");
+        for preset in presets {
+            if !kept
+                .iter()
+                .any(|kept| kept.get("name") == preset.get("name"))
+            {
+                kept.push(preset.clone());
+            }
+        }
+    }
+    if let Some(Value::Object(families)) = from.get("defaults") {
+        let kept = object(into.entry("defaults").or_insert(Value::Null));
+        for (family, entries) in families {
+            kept.entry(family).or_insert_with(|| entries.clone());
+        }
+    }
 }

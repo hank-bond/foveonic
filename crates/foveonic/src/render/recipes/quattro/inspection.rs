@@ -173,7 +173,10 @@ const RECONSTRUCTED: [ImageOutput; 16] = [
 
 /// Capture identity establishes decoded planes before calibration metadata arrives.
 /// Each recipe advertises the boundaries it actually constructs.
-pub(crate) fn outputs(metadata: Option<&Metadata>) -> Vec<ImageOutput> {
+pub(crate) fn outputs(
+    metadata: Option<&Metadata>,
+    recipe: &crate::render::Recipe,
+) -> Vec<ImageOutput> {
     let mut outputs = DECODED.to_vec();
     let Some(metadata) = metadata else {
         return outputs;
@@ -248,12 +251,16 @@ pub(crate) fn outputs(metadata: Option<&Metadata>) -> Vec<ImageOutput> {
             .scalar("CaptureISO")
             .is_ok_and(|iso| iso.is_finite() && iso > 0.)
         {
+            let sharpen = recipe
+                .effective_sharpen_amount(metadata)
+                .is_ok_and(|amount| amount > 0.);
             outputs.extend(RECONSTRUCTED.into_iter().filter(|output| {
-                (has_shading(metadata)
-                    || !matches!(
-                        output.name,
-                        "shading.rgb" | "shading.source-after" | "shading.blue"
-                    ))
+                (sharpen || output.name != "sharpen.rgb")
+                    && (has_shading(metadata)
+                        || !matches!(
+                            output.name,
+                            "shading.rgb" | "shading.source-after" | "shading.blue"
+                        ))
                     && (super::mcc::enabled(metadata) || output.name != "sector-color.rgb")
             }));
         }
@@ -335,7 +342,7 @@ mod tests {
 
     #[test]
     fn catalogue_keeps_names_and_component_meanings_together() {
-        let early = outputs(None);
+        let early = outputs(None, &Default::default());
         assert_eq!(
             early
                 .iter()
@@ -365,7 +372,7 @@ mod tests {
             .into(),
             ..Default::default()
         });
-        let full = outputs(Some(&metadata));
+        let full = outputs(Some(&metadata), &Default::default());
         assert_eq!(
             full.iter().map(|o| o.name).collect::<Vec<_>>(),
             [
@@ -388,8 +395,8 @@ mod tests {
             );
         }
         metadata.calibration.matrices.remove("CAMERAID");
-        assert_eq!(outputs(Some(&metadata)).len(), 4);
+        assert_eq!(outputs(Some(&metadata), &Default::default()).len(), 4);
         metadata.calibration.processing_version = Some([4, 0, 1, 0]);
-        assert_eq!(outputs(Some(&metadata)).len(), 2);
+        assert_eq!(outputs(Some(&metadata), &Default::default()).len(), 2);
     }
 }

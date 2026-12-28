@@ -200,7 +200,7 @@ fn repack_rgb16(bytes: &[u8], profile: &mut crate::profile::Profile) -> Vec<u16>
 /// Samples arrive as little-endian RGB16 with one padding component per pixel.
 /// Encoders receive the already oriented, resized, destination-encoded image.
 /// Lossy JXL uses native color signaling with a pure gamma ProPhoto transfer.
-pub fn write<W: Write + Seek>(
+pub(crate) fn write<W: Write + Seek>(
     mut writer: W,
     image: &EncodedImage,
     format: Format,

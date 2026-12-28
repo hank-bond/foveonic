@@ -487,7 +487,7 @@ def value_hash(value):
 COMPARED_DISK_CACHE_FIELDS = ('enabled', 'max_bytes')
 
 
-def matched_workload(manifest, native_result):
+def matched_workload(manifest, native_result, read_settings=lambda record, photo: photo['settings']):
     """Fingerprint stable work, excluding staged paths, revisions and build identity."""
     initial=next((step for step in native_result['steps'] if step['action']=='initial-selection'),{})
     current={photo['source']:photo for photo in initial.get('photos',[])}
@@ -495,7 +495,7 @@ def matched_workload(manifest, native_result):
     for record in manifest['inputs']:
         photo=current.get(record['staged_source'])
         inputs.append({'sha256':record['sha256'],'declared_settings_sha256':value_hash(record['settings']),
-                       'first_current_settings_sha256':None if photo is None else value_hash(photo['settings']),
+                       'first_current_settings_sha256':None if photo is None else value_hash(read_settings(record, photo)),
                        'first_current_scale':None if photo is None else photo['scale_divisor'],
                        'first_current_processing_quality':None if photo is None else photo.get('processing_quality')})
     scenario=manifest['scenario']

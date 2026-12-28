@@ -18,6 +18,7 @@ Read a crate's local instructions before changing it. Follow [`contributing.md`]
 - **[foveonic-engine/](./foveonic-engine/AGENTS.md)** The engine crate validates graph connections and propagates sizes and demand across outputs.
 - **[foveonic-gui/](./foveonic-gui/AGENTS.md)** The egui desktop app browses embedded previews and inspects named outputs of the shared GPU engine.
 - **[foveonic-quicklook/](./foveonic-quicklook/AGENTS.md)** The Quick Look crate renders X3F previews and thumbnails and reports capture details for the macOS extensions and Spotlight importer through a C interface.
+- **[foveonic-widgets/](./foveonic-widgets/AGENTS.md)** Editing widgets lay out named controls and turn user input into gestures.
 - **[xtask/](./xtask/AGENTS.md)** Cargo tasks package native apps, set the release version, prepare draft-release notes, sync example photographs, and capture the README image.
 
 <!-- INDEX:END -->

@@ -39,6 +39,10 @@ A missing primitive shows as a loop that repeats what one submission could do, a
 
 Test a primitive with a use it was not built for. A small headless host, a new camera family or a new recipe source should use it unchanged. If a new use needs the primitive to learn about it, the boundary is in the wrong place. Keep primitives readable: simple and general, not dense.
 
+## Decide when to refactor
+
+Before starting a feature, name the decision it needs to change. If the current design would force a second owner, break an existing workflow or prevent a meaningful test, isolate that decision first. Otherwise use the smallest working version of the feature to reveal which boundary needs to move. Keep the refactor independently checkable and leave unrelated cleanup for a concrete use.
+
 ## Discover a contract across real uses
 
 Start a redesign with an outcome someone can observe. Survey the range of behaviours before settling on primitives. For each, trace a real caller through the handoff and ask what the next owner actually needs. Separate required behaviour, a policy we can change, and an accident of the current implementation. Try removing the accidental work.

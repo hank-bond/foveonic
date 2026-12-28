@@ -21,15 +21,28 @@ mod shader {
 
 const NATIVE_RADIUS: u32 = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+    foveonic_derive::ControlInputs,
+)]
+#[control_prefix("/noise/neutralize_shadows")]
 #[serde(default)]
 pub struct Controls {
+    #[control]
     pub strength: f32,
     /// Upper shadow boundary in stops below nominal linear white.
+    #[control]
     pub shadow_ev: f32,
     /// Regional Oklab chroma divided by lightness. Lower values protect more colors.
+    #[control]
     pub color_tolerance: f32,
     /// Angular tolerance around the green/magenta axis, in degrees.
+    #[control]
     pub hue_width: f32,
 }
 impl Default for Controls {

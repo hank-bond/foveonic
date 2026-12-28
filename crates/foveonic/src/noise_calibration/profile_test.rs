@@ -187,7 +187,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     let mut engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
     let mut settings = RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.repair = None;
+    settings.parameters.processing_sections.corrections = false;
     let render = |engine: &Engine, session: &mut NativePhoto, settings: &RenderRequest| {
         let mut artifacts = engine
             .render_native_photo(
@@ -221,9 +221,9 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     engine.set_noise_calibration(None);
     assert!(render(&engine, &mut session, &settings) == baseline);
     engine.set_noise_calibration(Some(trained));
-    settings.recipe.despeckle = false;
+    settings.recipe.noise.speckles.enabled = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
-    settings.recipe.despeckle = true;
+    settings.recipe.noise.speckles.enabled = true;
     settings.parameters.processing_sections.noise = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
     settings.parameters.processing_sections.noise = true;

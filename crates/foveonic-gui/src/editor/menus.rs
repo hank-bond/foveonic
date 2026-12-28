@@ -153,7 +153,13 @@ impl Menus<'_> {
         let tone = scope == Scope::Tool(super::Section::Tone);
         let calibration = foveonic::render::family(family).uses_cap_calibration()
             && scope == Scope::Tool(super::Section::Noise);
-        let has_presets = listed(self.library, family, scope).next().is_some();
+        let targets = crate::multi_edit_controls::Targets::current(ui.ctx());
+        let families: Vec<_> = targets
+            .iter()
+            .filter_map(|t| Some(t.camera.as_ref()?.record().family))
+            .collect();
+        let mut presets = listed(self.library, &families, scope).peekable();
+        let has_presets = presets.peek().is_some();
         if tone {
             if ui.button("Adaptive limits…").clicked() {
                 self.state.actions.push(Action::AdaptiveLimits);
@@ -182,7 +188,7 @@ impl Menus<'_> {
         if (tone || calibration) && has_presets {
             ui.separator();
         }
-        for (index, preset) in listed(self.library, family, scope) {
+        for (index, preset) in presets {
             ui.horizontal(|ui| {
                 if ui.button(&preset.name).clicked() {
                     self.state
@@ -229,18 +235,21 @@ impl Menus<'_> {
         }
     }
 }
-/// The presets a scope's menu lists for photos of `family`, with their
-/// places in the library. See [`Scope::of_preset`].
-pub fn listed(
-    library: &Library,
-    family: ProcessingFamily,
+/// List a preset once when any editing family offers it in this scope.
+pub fn listed<'a>(
+    library: &'a Library,
+    families: &'a [ProcessingFamily],
     scope: Scope,
-) -> impl Iterator<Item = (usize, &foveonic::shared_settings::Preset)> {
+) -> impl Iterator<Item = (usize, &'a foveonic::shared_settings::Preset)> {
     library
         .presets
         .iter()
         .enumerate()
-        .filter(move |(_, preset)| Scope::of_preset(&preset.entries, family) == Some(scope))
+        .filter(move |(_, preset)| {
+            families
+                .iter()
+                .any(|&family| Scope::of_preset(&preset.entries, family) == Some(scope))
+        })
 }
 
 impl State {
@@ -300,6 +309,20 @@ impl State {
 mod tests {
     use super::*;
     use crate::DiscardTextures as _;
+    #[test]
+    fn a_section_lists_each_applicable_preset_once_in_either_order() {
+        use ProcessingFamily::{Merrill, Quattro};
+        let mut library = Library::default();
+        let entries = [("/noise/method".into(), serde_json::json!("MultiscaleRows"))].into();
+        library.save("Rows", |_| true, entries).unwrap();
+        let noise = Scope::Tool(super::super::Section::Noise);
+        assert_eq!(listed(&library, &[Quattro], noise).count(), 0);
+        for families in [[Quattro, Merrill], [Merrill, Quattro], [Merrill, Merrill]] {
+            assert_eq!(listed(&library, &families, noise).count(), 1);
+            assert_eq!(listed(&library, &families, Scope::All).count(), 0);
+        }
+    }
+
     #[test]
     fn clipping_policy_is_checked_in_the_parent_menu_for_every_family() {
         for family in ProcessingFamily::ALL {

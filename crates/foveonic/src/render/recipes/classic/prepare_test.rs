@@ -447,7 +447,7 @@ fn selected_mode_contrast_uses_shared_photographic_response() {
         crate::render::Rendering::Monochrome,
     ] {
         let mut settings = RenderRequest::new("Sunlight", "Vivid");
-        settings.recipe.sharpen_amount = Some(1.);
+        settings.recipe.detail.sharpening.camera_amount = Some(1.);
         settings.recipe.rendering = rendering;
         let selected = appearance::prepare_photographic(&metadata, &settings).unwrap();
         settings.recipe.color_mode = "Standard".into();
@@ -463,10 +463,10 @@ fn adaptive_basis_is_one_entry_per_photo_whatever_the_sharpening() {
     let metadata = std::sync::Arc::new(synthetic_metadata());
     let engine = crate::render::Engine::test_executor();
     let mut settings = RenderRequest::new("Sunlight", "Vivid");
-    settings.recipe.sharpen_amount = Some(0.5);
+    settings.recipe.detail.sharpening.camera_amount = Some(0.5);
     let basis = cached_adaptive_basis(&engine, &metadata, &settings).unwrap();
     let bytes = engine.cached_preparation_bytes();
-    settings.recipe.sharpen_amount = Some(1.5);
+    settings.recipe.detail.sharpening.camera_amount = Some(1.5);
     settings.recipe.exposure = 0.5;
     settings.recipe.tone.contrast = 0.3;
     let again = cached_adaptive_basis(&engine, &metadata, &settings).unwrap();
@@ -489,10 +489,10 @@ fn sharpening_reuses_the_prepared_linear_response() {
     let metadata = std::sync::Arc::new(synthetic_metadata());
     let engine = crate::render::Engine::test_executor();
     let mut settings = RenderRequest::new("Sunlight", "Vivid");
-    settings.recipe.sharpen_amount = Some(0.5);
+    settings.recipe.detail.sharpening.camera_amount = Some(0.5);
     let a = appearance::cached_photographic(&engine, &metadata, &settings).unwrap();
     let before = engine.cached_preparation_bytes();
-    settings.recipe.sharpen_amount = Some(1.5);
+    settings.recipe.detail.sharpening.camera_amount = Some(1.5);
     let b = appearance::cached_photographic(&engine, &metadata, &settings).unwrap();
     assert_eq!(engine.cached_preparation_bytes(), before);
     assert!(std::sync::Arc::ptr_eq(&a, &b));
@@ -503,11 +503,11 @@ fn sharpening_reuses_the_prepared_linear_response() {
 
 #[test]
 #[ignore = "gpu originals"]
-fn sd9_fused_response_saturates_finite_sharpening_beyond_q14() {
+fn sd9_fused_response_accepts_maximum_camera_sharpening() {
     let source = crate::source::Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
     let mut settings = crate::render::RenderRequest::new("Sunlight", "Standard");
-    settings.recipe.reconstruction = Some(Default::default());
-    settings.recipe.sharpen_amount = Some(131072.);
+    settings.recipe.noise.enabled = true;
+    settings.recipe.detail.sharpening.camera_amount = Some(4.);
     settings.validate_values().unwrap();
     settings.validate_for_camera(&source.metadata).unwrap();
     let engine = crate::render::Engine::test_executor();
@@ -520,5 +520,5 @@ fn sd9_fused_response_saturates_finite_sharpening_beyond_q14() {
         &mut crate::interactive::Execution::default(),
         false,
     );
-    result.expect("fused response accepts finite sharpening beyond Q14");
+    result.expect("fused response accepts maximum sharpening");
 }

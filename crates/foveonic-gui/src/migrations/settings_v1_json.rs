@@ -1,7 +1,6 @@
 //! The step from `settings.v1.json`, whose presets and family defaults held whole recipes, to `settings.v2.json`, where they hold control entries.
 
 use serde_json::{Map, Value};
-use std::path::Path;
 
 const FILE: &str = "settings.v1.json";
 /// The largest file this format allowed, kept here so the step stays as written.
@@ -192,22 +191,16 @@ fn section(id: &str, family: &str) -> Option<&'static str> {
 
 pub(super) static STEP: super::Step = super::Step {
     label: "Settings from Foveonic 0.11.1",
-    find: |_, directory| directory.and_then(read),
+    find: |_, directory| {
+        super::read_settings(
+            &directory?.join(FILE),
+            MAX_BYTES,
+            "migrations.settings_v1_json",
+        )
+    },
     bring,
-    // On its own thread, since the call comes from a click.
     remove: |_, directory| {
-        let Some(file) = directory.map(|directory| directory.join(FILE)) else {
-            return;
-        };
-        foveonic::platform::thread::spawn(move || {
-            if let Err(error) = foveonic::json_file::remove(&file) {
-                foveonic::support::report_error(
-                    "migrations.remove_settings_v1_json",
-                    &error,
-                    Default::default(),
-                );
-            }
-        });
+        super::remove_settings(directory, FILE, "migrations.remove_settings_v1_json")
     },
     clean_up: None,
     // The owner's own `settings.v1.json`, with its last folder replaced. It
@@ -223,20 +216,6 @@ pub(super) static STEP: super::Step = super::Step {
     changes,
 };
 
-fn read(directory: &Path) -> Option<Value> {
-    foveonic::json_file::load::<Value>(&directory.join(FILE), MAX_BYTES)
-        .inspect_err(|error| {
-            foveonic::support::report_error(
-                "migrations.settings_v1_json",
-                error.as_ref(),
-                Default::default(),
-            );
-        })
-        .ok()
-        .flatten()
-        .filter(Value::is_object)
-}
-
 /// The current settings with `settings` brought into `current`, or `settings`
 /// alone while there are no current settings. Presets go by name and family
 /// defaults by family, and what `current` holds wins.
@@ -247,19 +226,7 @@ fn bring(settings: Option<Value>, current: Option<Value>) -> Option<Value> {
     if let Some(editor) = settings.get_mut("editor") {
         *editor = library(editor.take());
     }
-    let Some(mut current) = current else {
-        return Some(settings);
-    };
-    let kept = super::object(&mut current);
-    for (key, value) in super::object(&mut settings) {
-        match key.as_str() {
-            "editor" => merge(kept.entry(key.clone()).or_insert(Value::Null), value.take()),
-            _ => {
-                kept.entry(key.clone()).or_insert_with(|| value.take());
-            }
-        }
-    }
-    Some(current)
+    super::merge_settings(settings, current)
 }
 
 /// The entries `recipe` holds for the controls `family` offered within
@@ -358,33 +325,6 @@ fn library(library: Value) -> Value {
         .map(|(name, _, entries)| serde_json::json!({"name": name, "entries": entries}))
         .collect();
     serde_json::json!({"presets": Value::Array(presets), "defaults": defaults})
-}
-
-/// Add the presets and family defaults of `from` that `into` lacks, by
-/// preset name and by family.
-fn merge(into: &mut Value, from: Value) {
-    let into = super::object(into);
-    if let Some(Value::Array(presets)) = from.get("presets") {
-        let kept = into.entry("presets").or_insert(Value::Null);
-        if !kept.is_array() {
-            *kept = Value::Array(Vec::new());
-        }
-        let kept = kept.as_array_mut().expect("made an array above");
-        for preset in presets {
-            if !kept
-                .iter()
-                .any(|kept| kept.get("name") == preset.get("name"))
-            {
-                kept.push(preset.clone());
-            }
-        }
-    }
-    if let Some(Value::Object(families)) = from.get("defaults") {
-        let kept = super::object(into.entry("defaults").or_insert(Value::Null));
-        for (family, entries) in families {
-            kept.entry(family).or_insert_with(|| entries.clone());
-        }
-    }
 }
 
 /// Every library becomes one of entries. Its own tests check how.

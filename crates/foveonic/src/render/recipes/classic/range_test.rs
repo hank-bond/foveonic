@@ -48,13 +48,7 @@ fn input(iso: f32) -> ColorInput {
     }
 }
 fn settings() -> RenderRequest {
-    RenderRequest {
-        recipe: crate::render::Recipe {
-            reconstruction: Some(crate::noise::Controls::default()),
-            ..crate::render::Recipe::new("Sunlight", "Standard")
-        },
-        ..Default::default()
-    }
+    RenderRequest::new("Sunlight", "Standard")
 }
 
 #[test]
@@ -84,7 +78,7 @@ fn neutral_controls_preserve_noise_model_and_diffusion_roles() {
     assert_eq!(c.luma_weights, [1. / 12., 1. / 6., 1. / 18.]);
     assert_eq!(c.channel_noise, [5.2, 5.2, 23.400000000000002]);
     let mut off = settings();
-    off.recipe.reconstruction = None;
+    off.recipe.noise.enabled = false;
     assert!(!controls(&m, &input(400.), &off, true).unwrap().enabled);
 }
 

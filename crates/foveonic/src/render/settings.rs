@@ -1,7 +1,6 @@
 //! Defines the authored recipe and the parameters of one render.
 
-pub use super::recipes::merrill::repair::Threshold as RepairThreshold;
-use super::{MerrillBandingControls, Scale};
+use super::{Detail, MonochromeControls, Noise, Scale};
 pub use crate::color_space::TiffColorSpace;
 pub use crate::nodes::finish::color_editor::Controls as ColorEditorControls;
 pub use crate::nodes::finish::dehaze::Controls as DehazeControls;
@@ -13,7 +12,6 @@ pub use crate::nodes::finish::photographic::{
 pub use crate::nodes::finish::tone::Controls as ToneControls;
 pub use crate::nodes::finish::tone_equalizer::Controls as TonalRanges;
 pub use crate::nodes::finish::white_balance::Controls as WhiteBalanceBias;
-pub use crate::nodes::monochrome::Controls as MonochromeControls;
 pub use crate::nodes::sensor::color_field::{
     Approach as ColorFieldApproach, Controls as ColorFieldControls, HighlightMode,
 };
@@ -73,9 +71,7 @@ impl Default for ProcessingSections {
 }
 
 /// The photographic choices that travel with a photo.
-#[derive(
-    Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, foveonic_derive::ControlInputs,
-)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Recipe {
     pub crop: crate::crop::Crop,
@@ -83,9 +79,8 @@ pub struct Recipe {
     pub dehaze: DehazeControls,
     pub rendering: Rendering,
     pub monochrome: MonochromeControls,
-    /// Monochrome Smooth/Crisp selection. None follows the file or recipe default.
-    #[serde(rename = "monochrome_smoothness")]
-    pub monochrome_smooth_crisp: Option<f32>,
+    pub noise: Noise,
+    pub detail: Detail,
     /// A white-balance option from the camera's `Family`, or [`AS_SHOT`].
     pub white_balance: String,
     pub white_balance_bias: WhiteBalanceBias,
@@ -101,31 +96,16 @@ pub struct Recipe {
     pub tone_enabled: bool,
     /// Bypass saturation independently of tone and subject-color adjustments.
     pub saturation_enabled: bool,
-    /// Bypass optional Corrections while retaining their authored values.
-    pub corrections_enabled: bool,
     /// Shared gamut protection for Reference, Universal and Color Range saturation.
     pub prevent_color_clipping: bool,
     /// Bypass Color Editor without changing its saved range adjustments.
     pub color_editor_enabled: bool,
-    /// Bypass final sharpening while retaining its amount and Auto choice.
-    #[control]
-    pub sharpening_enabled: bool,
     pub tone: ToneControls,
     /// Spatial photographic HDR ranges, applied before camera tone and baked into DNG.
     pub tonal_ranges: TonalRanges,
     /// Reference camera saturation. Zero is grayscale and one leaves it unchanged.
     pub saturation: f32,
     pub photographic: PhotographicControls,
-    /// ColorDQ gain after camera color conversion. Zero skips this correction.
-    /// None chooses the camera's automatic gain when noise cleanup is on.
-    /// Some keeps an explicit override, including zero for Off.
-    pub color_dq_gain: Option<f32>,
-    /// Ordered camera-record repair, using the current cutoff or an explicit minimum badness.
-    pub repair: Option<RepairThreshold>,
-    /// Detect and correct remaining channel extrema with reference-style despeckling.
-    pub despeckle: bool,
-    pub merrill_speckles: super::MerrillSpeckleControls,
-    pub neutralize_shadows: crate::nodes::finish::shadow_neutralize::Controls,
     /// Restore clipped-layer color from original camera saturation maps, independently of tone highlights.
     pub highlight_restoration: bool,
     /// Normalized bright-color correction amount. None follows the file or recipe default.
@@ -134,20 +114,6 @@ pub struct Recipe {
     pub highlight_threshold_ev: Option<f32>,
     pub highlight_mode: HighlightMode,
     pub color_field: ColorFieldControls,
-    /// Estimate and subtract native additive per-row layer bias before reconstruction.
-    pub row_correction: bool,
-    /// Merrill color noise method, retained while Noise is disabled.
-    pub merrill_noise_method: MerrillNoiseMethod,
-    /// Optional directional cleanup, retaining settings while inactive.
-    pub merrill_banding: MerrillBandingControls,
-    /// Optional color noise and detail settings. None means off for Classic,
-    /// the camera default for Merrill (legacy recipes) and the recorded controls for Quattro.
-    /// Mandatory sensor reconstruction still runs when these adjustments are off.
-    pub reconstruction: Option<crate::noise::Controls>,
-    /// None selects the recipe base. Some is a manual amount. Zero skips final
-    /// sharpening in Classic/Merrill and retains baseline proportional detail in Quattro.
-    #[control]
-    pub sharpen_amount: Option<f32>,
 }
 
 /// How one render is done, chosen by its caller: the viewport, an export or
@@ -207,7 +173,8 @@ impl Default for Recipe {
             dehaze: DehazeControls::default(),
             rendering: Rendering::Color,
             monochrome: MonochromeControls::default(),
-            monochrome_smooth_crisp: None,
+            noise: Default::default(),
+            detail: Default::default(),
             // Camera choices are resolved from the selected X3F, not a global preset.
             white_balance: String::new(),
             white_balance_bias: Default::default(),
@@ -217,29 +184,17 @@ impl Default for Recipe {
             exposure_auto_compensation: Default::default(),
             tone_enabled: true,
             saturation_enabled: true,
-            corrections_enabled: true,
             prevent_color_clipping: true,
             color_editor_enabled: true,
-            sharpening_enabled: true,
             tone: ToneControls::default(),
             tonal_ranges: TonalRanges::default(),
             saturation: 1.,
             photographic: PhotographicControls::default(),
-            color_dq_gain: None,
-            repair: Some(RepairThreshold::Camera),
-            despeckle: true,
-            merrill_speckles: Default::default(),
-            neutralize_shadows: Default::default(),
             highlight_restoration: true,
             highlight_amount: None,
             highlight_threshold_ev: None,
             highlight_mode: HighlightMode::Classic,
             color_field: ColorFieldControls::default(),
-            row_correction: true,
-            merrill_noise_method: MerrillNoiseMethod::Reference,
-            merrill_banding: MerrillBandingControls::default(),
-            reconstruction: None,
-            sharpen_amount: None,
             crop: Default::default(),
             rotation: Default::default(),
         }
@@ -247,8 +202,27 @@ impl Default for Recipe {
 }
 
 impl Recipe {
+    /// Whether the Speckles switch can affect this photo with the current Noise settings.
+    pub fn speckles_active(&self, family: crate::source::ProcessingFamily) -> bool {
+        self.speckles_active_in(family, ProcessingSections::default())
+    }
+
+    fn speckles_active_in(
+        &self,
+        family: crate::source::ProcessingFamily,
+        sections: ProcessingSections,
+    ) -> bool {
+        use crate::source::ProcessingFamily;
+        match family {
+            ProcessingFamily::Merrill => self.noise.enabled && sections.noise,
+            // Classic can correct speckles even with filtering off.
+            ProcessingFamily::Classic => sections.corrections,
+            ProcessingFamily::Quattro => true,
+        }
+    }
+
     pub fn dehaze_auto(&self) -> bool {
-        self.corrections_enabled && self.dehaze.shadow.is_none()
+        self.dehaze.shadow.is_none()
     }
     /// A whole-photo estimate survives viewport motion, the amount it drives
     /// and non-photographic range names. Either preview quality can supply it.
@@ -295,23 +269,19 @@ impl Recipe {
         super::controls::validate(self, record)
     }
 
+    pub fn active_tone_method(&self) -> Option<PhotographicMethod> {
+        self.tone_enabled.then_some(self.photographic.tone_method)
+    }
+
     pub fn adaptive_tone_selected(&self) -> bool {
-        self.tone_enabled
-            && self.photographic.tone_method == PhotographicMethod::Universal
+        self.active_tone_method() == Some(PhotographicMethod::Universal)
             && self.photographic.base_response.is_adaptive()
     }
 
-    fn merrill_noise_enabled(&self) -> bool {
-        self.is_monochrome()
-            || self
-                .reconstruction
-                .is_some_and(|c| c.merrill_effects().noise)
-    }
-
     fn directional_banding_enabled(&self) -> bool {
-        self.merrill_banding.enabled
-            && self.merrill_banding.method == super::MerrillBandingMethod::Directional
-            && self.merrill_noise_enabled()
+        self.noise.banding.enabled
+            && self.noise.banding.method == super::MerrillBandingMethod::Directional
+            && self.noise.enabled
     }
 
     /// The automatic slider mark exists only when the capture recorded compensation.
@@ -342,19 +312,52 @@ impl Recipe {
         self.rendering == Rendering::Monochrome
     }
 
+    pub(crate) fn layer_controls(&self) -> crate::noise::Controls {
+        let restoration = self.detail.restoration;
+        crate::noise::Controls {
+            noise_enabled: self.noise.enabled,
+            detail_enabled: restoration.enabled,
+            chroma: self.noise.chroma,
+            luminance: self.noise.color_luminance,
+            banding: self.noise.banding.color_amount,
+            color_smooth_crisp: restoration.color_smooth_crisp,
+            texture: restoration.texture,
+        }
+    }
+
+    pub(crate) fn set_layer_controls(&mut self, controls: crate::noise::Controls) {
+        self.noise.enabled = controls.noise_enabled;
+        self.noise.chroma = controls.chroma;
+        self.noise.color_luminance = controls.luminance;
+        self.noise.banding.color_amount = controls.banding;
+        self.detail.restoration.enabled = controls.detail_enabled;
+        self.detail.restoration.color_smooth_crisp = controls.color_smooth_crisp;
+        self.detail.restoration.texture = controls.texture;
+    }
+
+    pub(crate) fn monochrome_controls(&self) -> crate::nodes::monochrome::Controls {
+        crate::nodes::monochrome::Controls {
+            mix: self.monochrome.mix,
+            noise: self.noise.monochrome_luminance,
+            banding: self.noise.banding.monochrome_amount,
+            detail_enabled: self.detail.restoration.enabled,
+            texture: self.detail.restoration.texture,
+        }
+    }
+
     pub(crate) fn sensor_noise_controls(&self) -> crate::noise::Controls {
         if self.is_monochrome() {
             crate::noise::Controls {
-                chroma: self.monochrome.noise,
+                chroma: self.noise.monochrome_luminance,
                 banding: if self.directional_banding_enabled() {
                     crate::noise::Controls::default().banding
                 } else {
-                    self.monochrome.banding
+                    self.noise.banding.monochrome_amount
                 },
                 ..Default::default()
             }
         } else {
-            let mut controls = self.reconstruction.unwrap_or_default().base_controls();
+            let mut controls = self.layer_controls().base_controls();
             if self.directional_banding_enabled() {
                 controls.banding = crate::noise::Controls::default().banding;
             }
@@ -362,9 +365,9 @@ impl Recipe {
         }
     }
 
-    pub(super) fn native_sharpening_enabled(&self) -> bool {
-        self.sharpening_enabled
-            && self.photographic.sharpening.method != PhotographicMethod::Universal
+    pub(super) fn camera_sharpening_enabled(&self) -> bool {
+        self.detail.sharpening.enabled
+            && self.detail.sharpening.method != PhotographicMethod::Universal
     }
 
     pub fn sharpen_selected(&self) -> bool {
@@ -383,16 +386,6 @@ impl Recipe {
         }
     }
 
-    /// Resolve the camera's automatic ColorDQ gain for the current sensor-noise controls.
-    pub fn effective_color_dq_gain(&self, metadata: &crate::source::Metadata) -> Result<f32> {
-        if let Some(gain) = self.color_dq_gain {
-            return Ok(gain);
-        }
-        Ok(crate::noise::processing_gain(metadata)?
-            .1
-            .min(self.noise_couplings(metadata)?.color_dq_limit))
-    }
-
     /// The camera's noise couplings for the white balance As Shot or the choice names.
     pub(crate) fn noise_couplings(
         &self,
@@ -405,8 +398,8 @@ impl Recipe {
         )
     }
     fn processing_sharpen_amount(&self) -> Option<f32> {
-        if self.native_sharpening_enabled() {
-            self.sharpen_amount
+        if self.camera_sharpening_enabled() {
+            self.detail.sharpening.camera_amount
         } else {
             Some(0.)
         }
@@ -449,18 +442,13 @@ impl Recipe {
         self.universal_saturation() && self.photographic.perceptual.is_active(self.is_monochrome())
     }
     pub fn color_dq_selected(&self) -> bool {
-        !self.is_monochrome()
-            && self.color_dq_gain.map_or(
-                self.reconstruction
-                    .is_some_and(|c| c.merrill_effects().noise),
-                |v| v > 0.,
-            )
+        !self.is_monochrome() && self.noise.enabled
     }
 
     /// Merrill's optional tile processing, retaining inactive controls in the recipe.
     pub fn merrill_reconstruction(&self) -> Option<crate::noise::Controls> {
-        self.reconstruction
-            .filter(|c| c.merrill_effects().needs_tiles())
+        let controls = self.layer_controls();
+        controls.merrill_effects().needs_tiles().then_some(controls)
     }
     /// Name the presets As Shot stands for in this photograph. A white balance the file did
     /// not record stays As Shot, so outputs that do not use it still render;
@@ -499,11 +487,13 @@ impl Recipe {
     /// here and let stages that use those camera choices resolve them later.
     pub fn validate_values(&self) -> Result<()> {
         self.dehaze.validate()?;
-        self.merrill_speckles.validate()?;
-        self.neutralize_shadows.validate()?;
-        self.merrill_banding.validate()?;
+        self.noise.speckles.validate()?;
+        self.noise.neutralize_shadows.validate()?;
+        self.noise.banding.validate()?;
         self.white_balance_bias.validate()?;
         if self
+            .detail
+            .restoration
             .monochrome_smooth_crisp
             .is_some_and(|v| !v.is_finite() || !(0. ..=1.).contains(&v))
         {
@@ -511,7 +501,9 @@ impl Recipe {
         }
         self.tonal_ranges.validate()?;
         self.photographic.validate()?;
-        self.monochrome.validate()?;
+        self.monochrome_controls().validate()?;
+        self.detail.sharpening.universal.validate()?;
+        self.layer_controls().validate()?;
         self.color_field.validate()?;
         Self::validate_exposure(self.exposure)?;
         if [self.tone.contrast, self.tone.shadows, self.tone.highlights]
@@ -520,11 +512,16 @@ impl Recipe {
         {
             return Err("contrast, shadows, and highlights must be in -2..2".into());
         }
-        if !self.saturation.is_finite()
-            || self.saturation < 0.
-            || self.sharpen_amount.is_some_and(|v| !v.is_finite())
+        if !self.saturation.is_finite() || self.saturation < 0. {
+            return Err("saturation must be finite and nonnegative".into());
+        }
+        if self
+            .detail
+            .sharpening
+            .camera_amount
+            .is_some_and(|v| !super::Sharpening::CAMERA_RANGE.contains(&v))
         {
-            return Err("saturation must be nonnegative and sharpening must be finite".into());
+            return Err("camera sharpening must be between 0 and 4".into());
         }
         if self
             .highlight_amount
@@ -532,16 +529,7 @@ impl Recipe {
         {
             return Err("highlight correction amount must be in 0..1".into());
         }
-        if self.color_dq_gain.is_some_and(|v| !v.is_finite() || v < 0.) {
-            return Err("ColorDQ gain must be finite and nonnegative".into());
-        }
         crate::nodes::sensor::highlight::validate_threshold(self.highlight_threshold_ev)?;
-        if let Some(threshold) = self.repair {
-            threshold.validate()?;
-        }
-        if let Some(controls) = self.reconstruction {
-            controls.validate()?;
-        }
         self.crop.validate()?;
         self.rotation.validate()?;
         Ok(())
@@ -596,9 +584,7 @@ impl RenderRequest {
     }
 
     pub fn dehaze_active(&self) -> bool {
-        self.recipe.corrections_enabled
-            && self.parameters.processing_sections.corrections
-            && self.recipe.dehaze.amount != 0.
+        self.parameters.processing_sections.corrections && self.recipe.dehaze.amount != 0.
     }
 
     /// Ask the graph for feedback alongside the photograph, even at zero Amount.
@@ -625,14 +611,13 @@ impl RenderRequest {
                 && self.recipe.photographic.perceptual.chromatic_active())
     }
 
-    fn merrill_noise_active(&self) -> bool {
-        self.parameters.processing_sections.noise && self.recipe.merrill_noise_enabled()
+    pub(crate) fn noise_enabled(&self) -> bool {
+        self.parameters.processing_sections.noise && self.recipe.noise.enabled
     }
 
     /// Native layer filtering follows the selected recipe's Noise bypass.
     pub(crate) fn multiscale_noise_selected(&self) -> bool {
-        self.recipe.merrill_noise_method != MerrillNoiseMethod::Reference
-            && self.merrill_noise_active()
+        self.recipe.noise.method != MerrillNoiseMethod::Reference && self.noise_enabled()
     }
 
     /// Directional cleanup is independent of the selected native denoiser.
@@ -641,13 +626,13 @@ impl RenderRequest {
     }
 
     pub(crate) fn reference_banding_selected(&self) -> bool {
-        self.recipe.merrill_banding.enabled
-            && self.recipe.merrill_banding.method == super::MerrillBandingMethod::Reference
-            && self.merrill_noise_active()
+        self.recipe.noise.banding.enabled
+            && self.recipe.noise.banding.method == super::MerrillBandingMethod::Reference
+            && self.noise_enabled()
     }
 
     pub(crate) fn reference_rows_selected(&self) -> bool {
-        self.recipe.row_correction && self.reference_banding_selected()
+        self.recipe.noise.banding.row_correction && self.reference_banding_selected()
     }
 
     /// Resolve section bypasses at the recipe boundary. Artifacts and sidecars
@@ -656,47 +641,33 @@ impl RenderRequest {
         &self,
         family: crate::source::ProcessingFamily,
     ) -> std::borrow::Cow<'_, Self> {
-        let noise_holds_speckles = super::family(family).noise_holds_speckles();
-        let speckles_enabled = if noise_holds_speckles {
-            self.parameters.processing_sections.noise
-                && (self.recipe.is_monochrome()
-                    || self.recipe.reconstruction.is_none_or(|c| c.noise_enabled))
-        } else {
-            self.recipe.corrections_enabled && self.parameters.processing_sections.corrections
-        };
+        let speckles_enabled = self
+            .recipe
+            .speckles_active_in(family, self.parameters.processing_sections);
         if self.recipe.tone_enabled
-            && self.recipe.corrections_enabled
             && self.recipe.saturation_enabled
-            && self.recipe.sharpening_enabled
+            && self.recipe.detail.sharpening.enabled
             && self.parameters.processing_sections == ProcessingSections::default()
             && (speckles_enabled
-                || (!self.recipe.despeckle && self.recipe.neutralize_shadows.is_neutral()))
+                || (!self.recipe.noise.speckles.enabled
+                    && self.recipe.noise.neutralize_shadows.is_neutral()))
         {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut effective = self.clone();
-        let mut sections = self.parameters.processing_sections;
-        sections.corrections &= self.recipe.corrections_enabled;
-        effective.parameters.processing_sections = sections;
-        effective.recipe.despeckle &= speckles_enabled;
-        if noise_holds_speckles && !speckles_enabled {
-            effective.recipe.neutralize_shadows.strength = 0.;
+        let sections = self.parameters.processing_sections;
+        effective.recipe.noise.speckles.enabled &= speckles_enabled;
+        if !speckles_enabled {
+            effective.recipe.noise.neutralize_shadows.strength = 0.;
         }
         effective.recipe.tone_enabled &= sections.tone;
         effective.recipe.saturation_enabled &= sections.saturation;
         effective.recipe.color_editor_enabled &= sections.color_editor;
-        effective.recipe.sharpening_enabled &= sections.sharpening;
-        if let Some(noise) = &mut effective.recipe.reconstruction {
-            noise.noise_enabled &= sections.noise;
-            noise.detail_enabled &= sections.detail;
-        }
-        effective.recipe.monochrome.detail_enabled &= sections.detail;
-        if !sections.noise && effective.recipe.color_dq_gain.is_some() {
-            effective.recipe.color_dq_gain = Some(0.);
-        }
+        effective.recipe.detail.sharpening.enabled &= sections.sharpening;
+        effective.recipe.noise.enabled &= sections.noise;
+        effective.recipe.detail.restoration.enabled &= sections.detail;
         if !sections.corrections {
             effective.recipe.dehaze.amount = 0.;
-            effective.recipe.repair = None;
             effective.recipe.highlight_restoration = false;
         }
         if !effective.recipe.tone_enabled {
@@ -712,9 +683,10 @@ impl RenderRequest {
             effective.recipe.saturation = 1.;
             effective.recipe.photographic.perceptual = Default::default();
         }
-        effective.recipe.sharpen_amount = effective.recipe.processing_sharpen_amount();
-        if !effective.recipe.sharpening_enabled {
-            effective.recipe.photographic.sharpening.amount = 0.;
+        effective.recipe.detail.sharpening.camera_amount =
+            effective.recipe.processing_sharpen_amount();
+        if !effective.recipe.detail.sharpening.enabled {
+            effective.recipe.detail.sharpening.universal.amount = 0.;
         }
         std::borrow::Cow::Owned(effective)
     }
@@ -779,14 +751,11 @@ impl RenderRequest {
         // active. Under Universal saturation it is not, and the Universal
         // result is baked into the base, so the profile keeps none of it.
         settings.recipe.saturation = self.recipe.reference_saturation();
+        settings.recipe.detail.sharpening.universal = Default::default();
         settings.recipe.photographic = PhotographicControls {
             // The selection is retained for appearance range policy. Its spatial
             // gain is baked through the shared linear edit reference.
             base_response: settings.recipe.photographic.base_response,
-            sharpening: crate::nodes::finish::photographic::Sharpening {
-                method: self.recipe.photographic.sharpening.method,
-                ..Default::default()
-            },
             ..Default::default()
         };
         settings
