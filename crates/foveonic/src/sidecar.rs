@@ -1,6 +1,9 @@
 //! Keeps bounded editing recipes in a visible source-folder subdirectory with atomic replacement.
 
+mod unique;
 mod v1;
+mod v2;
+use unique::UniqueValue;
 
 use crate::{
     platform::storage,
@@ -11,13 +14,14 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::path::{Path, PathBuf};
 pub use v1::convert_entries as convert_v1_entries;
+pub use v2::convert_entries as convert_v2_entries;
 
 #[cfg(test)]
 #[path = "sidecar_test.rs"]
 mod tests;
 
 const FORMAT: &str = "foveonic-editing";
-const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 const MAX_BYTES: u64 = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -45,13 +49,17 @@ impl std::error::Error for SidecarError {
 
 /// Keep the complete filename and its non-UTF-8 bytes inside a visible folder.
 pub fn path(input: &Path) -> PathBuf {
+    versioned_path(input, VERSION)
+}
+
+fn versioned_path(input: &Path, version: u32) -> PathBuf {
     let mut name = input.file_name().unwrap_or_default().to_os_string();
     name.push(".json");
     input
         .parent()
         .unwrap_or(Path::new(""))
         .join("foveonic")
-        .join(format!("v{VERSION}"))
+        .join(format!("v{version}"))
         .join(name)
 }
 
@@ -190,21 +198,44 @@ pub fn load_with_summary<R: Borrow<MetadataSummary>>(
     }
 }
 
+enum Earlier {
+    V1,
+    V2,
+}
+
+impl Earlier {
+    fn find(input: &Path) -> Result<Option<(Self, PathBuf)>> {
+        let previous = versioned_path(input, 2);
+        if storage::exists(&previous)? {
+            return Ok(Some((Self::V2, previous)));
+        }
+        let original = v1::path(input);
+        Ok(storage::exists(&original)?.then_some((Self::V1, original)))
+    }
+
+    fn convert(&self, bytes: &[u8], record: Option<&MetadataSummary>) -> Result<Recipe> {
+        let old = match self {
+            Self::V1 => v1::convert(bytes, record)?,
+            Self::V2 => v2::read(bytes)?,
+        };
+        // A scan only validates the saved fields. Opening resolves the camera.
+        let family = record.map(|r| r.family);
+        let recipe: Recipe = serde_json::from_value(v2::convert(old, family)?)?;
+        recipe.validate_values()?;
+        Ok(recipe)
+    }
+}
+
 fn earlier<R: Borrow<MetadataSummary>>(
     input: &Path,
     summary: impl FnOnce() -> Result<R>,
 ) -> Result<Saved> {
-    let path = v1::path(input);
-    if !storage::exists(&path)? {
+    let Some((version, path)) = Earlier::find(input)? else {
         return Ok(Saved::Missing);
-    }
+    };
     // A source read failure is not a malformed recipe.
     let record = summary()?;
-    load_at(&path, |bytes| {
-        let recipe = v1::convert(bytes, record.borrow())?;
-        recipe.validate_values()?;
-        Ok(recipe)
-    })
+    load_at(&path, |bytes| version.convert(bytes, Some(record.borrow())))
 }
 
 fn load_at(destination: &Path, read: impl FnOnce(&[u8]) -> Result<Recipe>) -> Result<Saved> {
@@ -246,10 +277,13 @@ pub fn save(input: &Path, recipe: &Recipe) -> Result<()> {
 
 /// Offer only readable earlier files, without opening any photographs during a folder scan.
 pub fn has_earlier(input: &Path) -> bool {
-    let earlier = v1::path(input);
-    storage::exists(&earlier).unwrap_or(false)
-        && matches!(storage::exists(&path(input)), Ok(false))
-        && matches!(storage::read(&earlier, MAX_BYTES), Ok(Some(bytes)) if v1::readable(&bytes))
+    if !matches!(storage::exists(&path(input)), Ok(false)) {
+        return false;
+    }
+    let Ok(Some((version, path))) = Earlier::find(input) else {
+        return false;
+    };
+    matches!(storage::read(&path, MAX_BYTES), Ok(Some(bytes)) if version.convert(&bytes,None).is_ok())
 }
 
 /// Save an earlier edit only if the current file is still absent. Returns

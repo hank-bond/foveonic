@@ -535,7 +535,7 @@ fn automatic_manual_and_export_choices_round_trip_without_changing_numeric_recip
     }
     let decode = |sharpening: serde_json::Value| {
         let file = serde_json::json!({
-            "format":"foveonic-editing", "version":2,
+            "format":"foveonic-editing", "version":crate::sidecar::VERSION,
             "recipe":{"detail":{"sharpening":sharpening}}
         });
         crate::sidecar::decode(&serde_json::to_vec(&file).unwrap())

@@ -177,10 +177,10 @@ fn column_banding_changes_have_a_distinct_parameter_identity() {
 #[test]
 fn recovery_threshold_changes_have_a_distinct_parameter_identity() {
     let automatic = RenderRequest::default();
-    for value in [Some(0.), Some(1.), Some(-2.), Some(2.)] {
+    for value in [Some(0.5), Some(0.75), Some(0.), Some(1.)] {
         let manual = RenderRequest {
             recipe: crate::render::Recipe {
-                highlight_threshold_ev: value,
+                highlight_threshold: value,
                 ..automatic.recipe.clone()
             },
             ..Default::default()
@@ -207,13 +207,13 @@ fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
     settings.parameters.output_size = Some([313, 470]);
     for reconstruction in [false, true] {
         settings.recipe.noise.enabled = reconstruction;
-        settings.recipe.highlight_threshold_ev = None;
+        settings.recipe.highlight_threshold = None;
         settings.recipe.highlight_restoration = true;
         let retained = session_image(&engine, &mut session, &settings);
         let before = engine.readback_image(&retained).unwrap();
         let mut changed = false;
-        for ev in [Some(0.), Some(1.), Some(-2.), Some(2.), None] {
-            settings.recipe.highlight_threshold_ev = ev;
+        for threshold in [Some(0.5), Some(0.75), Some(0.), Some(1.), None] {
+            settings.recipe.highlight_threshold = threshold;
             let cached = session_image(&engine, &mut session, &settings);
             let actual = engine.readback_image(&cached).unwrap();
             let fresh = engine
@@ -224,17 +224,17 @@ fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
                 &actual,
                 &engine.readback_image(&fresh).unwrap(),
             );
-            if ev.is_none() || ev == Some(0.) {
-                assert_same_pixels("Auto/manual zero", &actual, &before);
+            if threshold.is_none() || threshold == Some(0.5) {
+                assert_same_pixels("Auto/manual midpoint", &actual, &before);
             } else {
                 changed |= actual != before;
             }
         }
         assert!(changed, "threshold did not change the red-flower render");
         settings.recipe.highlight_restoration = false;
-        settings.recipe.highlight_threshold_ev = Some(1.);
+        settings.recipe.highlight_threshold = Some(0.75);
         let off = session_image(&engine, &mut session, &settings);
-        settings.recipe.highlight_threshold_ev = Some(-1.);
+        settings.recipe.highlight_threshold = Some(0.25);
         let still_off = session_image(&engine, &mut session, &settings);
         assert_same_pixels(
             "disabled threshold",

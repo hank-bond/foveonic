@@ -103,6 +103,7 @@ pub(super) fn cursor(handle: Handle, dragging: bool) -> egui::CursorIcon {
 #[derive(Clone)]
 pub(super) struct Drag {
     pub original: Crop,
+    pub rotation: foveonic::rotation::Rotation,
     pub handle: Handle,
     pub draft: Crop,
     pub moved: bool,
@@ -111,9 +112,16 @@ pub(super) struct Drag {
     extent: [u32; 2],
 }
 impl Drag {
-    pub fn new(crop: Crop, extent: [u32; 2], handle: Handle, start: Pos2) -> Self {
+    pub fn new(
+        crop: Crop,
+        rotation: foveonic::rotation::Rotation,
+        extent: [u32; 2],
+        handle: Handle,
+        start: Pos2,
+    ) -> Self {
         Self {
             original: crop,
+            rotation,
             draft: crop,
             handle,
             moved: false,
@@ -235,7 +243,13 @@ mod tests {
             ..Default::default()
         };
         let extent = [600, 400];
-        let mut drag = Drag::new(crop, extent, Handle::Move, egui::pos2(300., 200.));
+        let mut drag = Drag::new(
+            crop,
+            Default::default(),
+            extent,
+            Handle::Move,
+            egui::pos2(300., 200.),
+        );
         drag.update(egui::pos2(900., 900.));
         assert_eq!(drag.draft.pixels(extent), [240, 160, 600, 400]);
         for handle in [
@@ -244,7 +258,13 @@ mod tests {
             Handle::Edge(0, -1.),
             Handle::Edge(1, 1.),
         ] {
-            let mut drag = Drag::new(crop, extent, handle, egui::pos2(200., 200.));
+            let mut drag = Drag::new(
+                crop,
+                Default::default(),
+                extent,
+                handle,
+                egui::pos2(200., 200.),
+            );
             drag.update(egui::pos2(590., 390.));
             drag.draft.validate().unwrap();
             let [l, t, r, b] = drag.draft.pixels(extent);
@@ -262,7 +282,13 @@ mod tests {
             aspect: foveonic::crop::Aspect::Unconstrained,
             ..Default::default()
         };
-        let mut drag = Drag::new(crop, [600, 400], Handle::New, egui::pos2(300., 200.));
+        let mut drag = Drag::new(
+            crop,
+            Default::default(),
+            [600, 400],
+            Handle::New,
+            egui::pos2(300., 200.),
+        );
         drag.update(egui::pos2(100., 50.));
         assert_eq!(drag.draft.pixels([600, 400]), [100, 50, 300, 200]);
         drag.update(egui::pos2(500., 350.));

@@ -530,6 +530,7 @@ pub struct Smoke {
     multi_tiles: Vec<egui::Rect>,
     multi_cached_textures: Vec<std::sync::Weak<foveonic::image::ImageTexture>>,
     multi_cached_scales: Vec<foveonic::render::Scale>,
+    multi_drag: Option<slider::Drag>,
     multi_sweep_groups: usize,
     multi_sweep_started: Option<web_time::Instant>,
     multi_sweep_ms: Vec<f64>,
@@ -727,6 +728,7 @@ impl Smoke {
             multi_tiles: Vec::new(),
             multi_cached_textures: Vec::new(),
             multi_cached_scales: Vec::new(),
+            multi_drag: None,
             multi_sweep_groups: std::env::var("FOVEONIC_GUI_SMOKE_MULTI_SWEEP")
                 .ok()
                 .map(|value| {
@@ -892,16 +894,22 @@ impl App {
             self.paste_entries(std::slice::from_ref(path), &entries);
         }
     }
-    /// Author a scenario's change to the selected photo's recipe through the
-    /// editing store, as a person editing would.
+    /// Stage a recipe for a scenario. Gesture checks drive the actual widget.
     pub(crate) fn smoke_edit(&mut self, change: impl FnOnce(&mut Recipe)) {
         let mut recipe = self.smoke_recipe().clone();
         change(&mut recipe);
         let family = self.selected_family().expect("scenarios edit a read photo");
-        self.edit_selected(crate::multi_edit_runtime::Change::Apply {
-            entries: foveonic::render::controls::entries(&recipe, family),
-            within: None,
-        });
+        let path = self
+            .selected
+            .clone()
+            .expect("scenario has a selected photo");
+        self.edit_paths(
+            &[path],
+            &crate::multi_edit_runtime::Change::Apply {
+                entries: foveonic::render::controls::entries(&recipe, family),
+                within: None,
+            },
+        );
     }
     pub(crate) fn attach_smoke_observations(
         &mut self,
@@ -2012,17 +2020,16 @@ impl App {
                         self.submit_photos();
                     }
                     "dehaze-freeze" => {
-                        // The edit the panel's Auto button pushes when turned off.
-                        let manual = crate::multi_edit_controls::Edit::Optional {
-                            pointer: "/dehaze/shadow".into(),
-                            enabled: true,
-                        };
-                        assert!(
-                            self.edit_selected(crate::multi_edit_runtime::Change::Fields(vec![
-                                manual
-                            ]))
-                        );
-                        self.submit_photos();
+                        let snapshot = crate::automation::snapshot().unwrap();
+                        let button = choices::observed(
+                            &snapshot,
+                            "auto",
+                            Some("/dehaze/shadow"),
+                            "Shadow tone",
+                        )
+                        .filter(|c| c.enabled && c.visible && c.checked == Some(true))
+                        .expect("Dehaze Auto must be visible and on");
+                        choices::click(smoke, button.rect);
                     }
                     "dehaze-reset" => {
                         let family = self.selected_metadata().unwrap().record.family;
@@ -2038,10 +2045,8 @@ impl App {
                             family,
                         );
                         self.smoke_edit(|recipe| recipe.dehaze.shadow = None);
-                        self.editor_ui
-                            .actions
-                            .push(crate::editor::Action::Reset(scope, false));
-                        assert!(self.apply_editor_actions(ctx));
+                        assert!(self
+                            .apply_editor_action(ctx, crate::editor::Action::Reset(scope, false)));
                         assert!(self.smoke_recipe().dehaze.shadow.is_some());
                         self.submit_photos();
                     }
@@ -2071,10 +2076,8 @@ impl App {
                         assert!(self.smoke_recipe().white_balance_bias.neutral.is_some());
                         let scope =
                             crate::editor::Scope::Tool(crate::editor::Section::WhiteBalance);
-                        self.editor_ui
-                            .actions
-                            .push(crate::editor::Action::Reset(scope, false));
-                        assert!(self.apply_editor_actions(ctx));
+                        assert!(self
+                            .apply_editor_action(ctx, crate::editor::Action::Reset(scope, false)));
                         assert!(self.smoke_recipe().white_balance_bias.is_neutral());
                         self.submit_photos();
                     }
@@ -2569,11 +2572,9 @@ impl App {
                     }
                     "workflow-default-reset" | "workflow-camera-reset" => {
                         let camera = smoke.targets[smoke.index] == "workflow-camera-reset";
-                        self.editor_ui.actions.push(crate::editor::Action::Reset(
-                            crate::editor::Scope::Tool(crate::editor::Section::Tone),
-                            camera,
-                        ));
-                        assert!(self.apply_editor_actions(ctx));
+                        let scope = crate::editor::Scope::Tool(crate::editor::Section::Tone);
+                        assert!(self
+                            .apply_editor_action(ctx, crate::editor::Action::Reset(scope, camera)));
                         assert_eq!(self.smoke_recipe().exposure, if camera { 0. } else { 0.2 });
                         assert_eq!(self.smoke_recipe().white_balance_bias.warmth, 0.35);
                         self.submit_photos();
@@ -3119,7 +3120,8 @@ impl App {
                         && comparison_tiles.as_ref().is_some_and(|(ready, _)| *ready)
                 } else if smoke.targets == DEHAZE_TARGETS {
                     // These controls require the current photo, independently of ancillary panels.
-                    !self.busy
+                    smoke.direct_events.is_empty()
+                        && !self.busy
                         && self.active_image().is_some_and(|frame| {
                             self.selected.as_ref() == Some(&frame.request.path)
                                 && frame.request.output == self.output

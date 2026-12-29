@@ -21,7 +21,7 @@ Match a launch by device clock, submission and dispatch index. Repeated calls to
 
 ## Check the cost of repeated edits
 
-Use runs with recording off as the latency baseline. Measure from each change to the last requested photo, then record when the queue drains. Name the endpoint you observed, such as handoff to the GUI or draw encoding. During drags, also count how often each photo updates. Compare one, two, four and eight photos at Automatic and at a budget that makes the scheduler defer work. The maintained slider scenario starts at two photos.
+Use runs with recording off as the latency baseline. Measure from each change to the last requested photo, then record when the queue drains. Name the endpoint you observed, such as handoff to the GUI or draw encoding. During drags, also count how often each photo updates. Compare one, two, four and eight photos at Automatic and at a budget that makes the scheduler defer work. The maintained mixed-value drag uses at least two photos. Advanced Color Range uses one.
 
 Use a separate capture to explain the timing. Count preparations, admission attempts and memory checks across the whole edit. Report the elapsed time for each kind of work alongside its count. A cheap check can run once per photo on every attempt. Keep waits separate and count each nested interval once. Native GPU profiling adds asynchronous timestamp submissions. Report those separately from the work of rendering the photos.
 
@@ -321,7 +321,7 @@ Native results retain UI update timestamps during measured actions. `ui_latency`
 
 ### Behavioral slider checks
 
-The `slider-drag` case requires at least two staged recipes. Supply different starting values by default, or set `--initial-values equal` to inspect the numeric readout while the photos move together. Select a control with its setting JSON pointer and its editing section, and select a theme with `--theme`. For example, with a two-photo case array whose exposure settings differ:
+For `slider-drag`, supply two or more staged recipes with different starting values by default. Use `--initial-values equal` for one photo or for matching values across several photos. Select a control with its setting JSON pointer and its editing section, and select a theme with `--theme`. For example, with a two-photo case array whose exposure settings differ:
 
 ```sh
 python3 scripts/profiling/scenarios.py \

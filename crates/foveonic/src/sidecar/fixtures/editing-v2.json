@@ -1,0 +1,221 @@
+{
+  "format": "foveonic-editing",
+  "version": 2,
+  "recipe": {
+    "crop": {
+      "bounds": [
+        0.1,
+        0.2,
+        0.8,
+        0.9
+      ],
+      "aspect": {
+        "ratio": [
+          4.0,
+          5.0
+        ]
+      },
+      "flipped": true
+    },
+    "rotation": {
+      "turns": 0,
+      "degrees": 0.0
+    },
+    "dehaze": {
+      "amount": 0.0,
+      "shadow": [
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    "rendering": "color",
+    "monochrome": {
+      "mix": [
+        0.33333334,
+        0.33333334,
+        0.33333334
+      ]
+    },
+    "noise": {
+      "enabled": true,
+      "method": "reference",
+      "chroma": 4,
+      "color_luminance": 0,
+      "monochrome_luminance": 2,
+      "banding": {
+        "color_amount": 4,
+        "monochrome_amount": 2,
+        "row_correction": false,
+        "enabled": true,
+        "method": "reference",
+        "rows": {
+          "bands": [
+            {
+              "size": 27,
+              "strength": 1.0
+            },
+            {
+              "size": 119,
+              "strength": 0.0
+            }
+          ]
+        },
+        "columns": {
+          "bands": [
+            {
+              "size": 27,
+              "strength": 1.0
+            },
+            {
+              "size": 119,
+              "strength": 0.0
+            }
+          ]
+        }
+      },
+      "speckles": {
+        "enabled": false,
+        "method": "reference",
+        "threshold": 1.0,
+        "size": 3
+      },
+      "neutralize_shadows": {
+        "strength": 0.0,
+        "shadow_ev": -4.0,
+        "color_tolerance": 0.25,
+        "hue_width": 35.0
+      }
+    },
+    "detail": {
+      "restoration": {
+        "enabled": true,
+        "texture": {
+          "fine": 0.8,
+          "coarse": 0.25,
+          "fine_size": 0.75,
+          "coarse_size": 1.6
+        },
+        "color_smooth_crisp": 0.42,
+        "monochrome_smooth_crisp": null
+      },
+      "sharpening": {
+        "enabled": true,
+        "method": "reference",
+        "camera_amount": 0.25,
+        "universal": {
+          "amount": 0.0,
+          "radius": 0.8,
+          "threshold": 0.01,
+          "halo_suppression": 0.5
+        }
+      }
+    },
+    "white_balance": "Shade",
+    "white_balance_bias": {
+      "neutral": null,
+      "warmth": 0.0,
+      "tint": 0.0
+    },
+    "color_mode": "Vivid",
+    "exposure": -0.0,
+    "exposure_auto": false,
+    "exposure_auto_compensation": "both",
+    "tone_enabled": true,
+    "saturation_enabled": true,
+    "prevent_color_clipping": true,
+    "color_editor_enabled": true,
+    "tone": {
+      "contrast": 0.3333333333333333,
+      "shadows": -1.25,
+      "highlights": 0.75
+    },
+    "tonal_ranges": {
+      "blacks": 0.0,
+      "shadows": 0.0,
+      "highlights": 0.0,
+      "whites": 0.0
+    },
+    "saturation": 0.8,
+    "photographic": {
+      "tone_method": "reference",
+      "base_response": "camera",
+      "saturation_method": "reference",
+      "perceptual": {
+        "saturation": 0.0,
+        "contrast": 0.0,
+        "bands": [
+          {
+            "saturation": 0.0
+          },
+          {
+            "saturation": 0.0
+          },
+          {
+            "saturation": 0.0
+          }
+        ]
+      },
+      "brightness": 0.0,
+      "color_editor": {
+        "bands": [
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          },
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          },
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          },
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          },
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          },
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          },
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          },
+          {
+            "hue": 0.0,
+            "saturation": 0.0,
+            "lightness": 0.0
+          }
+        ],
+        "master": {
+          "hue": 0.0,
+          "saturation": 0.0,
+          "lightness": 0.0
+        },
+        "advanced": []
+      },
+      "local_contrast": 0.0
+    },
+    "highlight_restoration": false,
+    "highlight_amount": null,
+    "highlight_threshold_ev": 1.25,
+    "highlight_mode": "color_field",
+    "color_field": {
+      "selectivity": 0.5,
+      "approach": "local_gradient"
+    }
+  }
+}

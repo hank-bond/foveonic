@@ -49,7 +49,7 @@ impl Section {
             {
                 Self::WhiteBalance
             }
-            _ if under("/monochrome/mix") => Self::Mix,
+            _ if under(controls::MONOCHROME_MIX.id) => Self::Mix,
             _ if [
                 "/tone_enabled",
                 "/exposure",
@@ -90,8 +90,7 @@ impl Section {
             _ if under("/dehaze") => Self::Dehaze,
             _ if [
                 "/highlight_restoration",
-                "/highlight_amount",
-                "/highlight_threshold_ev",
+                "/highlight_threshold",
                 "/highlight_mode",
                 "/color_field",
             ]

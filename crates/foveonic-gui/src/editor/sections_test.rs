@@ -96,7 +96,7 @@ fn scopes_follow_the_tools_shown_by_each_family() {
     assert!(holds(Section::Dehaze, "/dehaze/amount", Merrill));
     assert!(holds(
         Section::HighlightRecovery,
-        "/highlight_amount",
+        "/highlight_threshold",
         Quattro
     ));
 }

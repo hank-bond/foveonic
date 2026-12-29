@@ -30,6 +30,48 @@ fn camera_defaults(metadata: &Metadata) -> Recipe {
     super::super::camera_settings(&metadata.record, None).unwrap()
 }
 
+#[test]
+fn camera_names_resolve_to_the_receiving_photos_keys() {
+    let mut m = camera(Classic);
+    let base = camera_defaults(&m);
+    let record = &mut m.record;
+    record.offers.color_modes = vec!["Standard".into(), "Vivid ".into()];
+    assert_eq!(
+        camera_options(COLOR_MODE, record),
+        [AS_SHOT, "Standard", "Vivid"]
+    );
+    for (id, name, key) in [
+        (COLOR_MODE, "Vivid", "Vivid "),
+        (COLOR_MODE, "Vivid ", "Vivid "),
+        (WHITE_BALANCE, "Daylight", "Sunlight"),
+    ] {
+        let (written, skipped) = apply(&entry(id, Json::from(name)), &base, record);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(recipe(&written).pointer(id), Some(&Json::from(key)));
+        let (pasted, skipped) = apply(&entries(&written, Classic), &base, record);
+        assert!(skipped.is_empty());
+        assert_eq!(pasted, written);
+    }
+    assert!(!camera_offers(COLOR_MODE, record, " "));
+    record.offers.color_modes = vec!["Sunlight".into(), "Vivid".into()];
+    assert!(!camera_offers(COLOR_MODE, record, "Daylight"));
+    let (written, skipped) = apply(&entry(COLOR_MODE, Json::from("Vivid ")), &base, record);
+    assert!(skipped.is_empty());
+    assert_eq!(written.color_mode, "Vivid");
+}
+
+#[test]
+fn a_direct_recipe_and_a_preset_reach_the_same_camera_keys() {
+    let m = camera(Merrill);
+    let direct = Recipe::new("Daylight", "Vivid ");
+    direct.validate_for_camera(&m).unwrap();
+    let (preset, skipped) = apply(&entries(&direct, Merrill), &camera_defaults(&m), &m.record);
+    assert!(skipped.is_empty());
+    let resolved = direct.with_camera_choices(&m);
+    assert_eq!(resolved.white_balance, preset.white_balance);
+    assert_eq!(resolved.color_mode, preset.color_mode);
+}
+
 fn entry(id: &str, value: Json) -> Entries {
     [(id.to_owned(), value)].into()
 }
@@ -501,6 +543,14 @@ fn control_edits_reach_render_change_reporting() {
                 Json::from(-0.5),
                 Json::Null,
             ];
+            if let Value::Number(low, high) = kind {
+                samples.extend(
+                    [low, high]
+                        .into_iter()
+                        .filter(|x| x.is_finite())
+                        .map(Json::from),
+                );
+            }
             if let Value::Choice(choices) = kind {
                 samples.extend(choices.iter().map(|(_, value)| Json::from(*value)));
             }

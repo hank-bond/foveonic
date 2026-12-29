@@ -72,7 +72,7 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Recipe, correctio
     supported.photographic = settings.photographic;
     supported.tonal_ranges = settings.tonal_ranges;
     supported.saturation = settings.saturation;
-    supported.highlight_amount = settings.highlight_amount;
+    supported.highlight_threshold = settings.highlight_threshold;
     supported.noise.enabled = settings.noise.enabled;
     supported.noise.chroma = settings.noise.chroma;
     supported.noise.color_luminance = settings.noise.color_luminance;
@@ -171,25 +171,23 @@ fn saved_white_balance(
     code: u16,
     calibration: &crate::source::Calibration,
 ) -> crate::source::Recorded<String> {
-    let aliases: &[&str] = match code {
-        1 => &["Auto"],
-        2 => &["Sunlight", "Daylight"],
-        3 => &["Shade"],
-        4 => &["Overcast"],
-        5 => &["Incandescent"],
-        6 => &["Fluorescent"],
-        7 => &["Flash"],
-        8 => &["Custom"],
-        10 => &["AutoLSP"],
-        11 => &["ColorTemp"],
+    let name = match code {
+        1 => "Auto",
+        2 => "Sunlight",
+        3 => "Shade",
+        4 => "Overcast",
+        5 => "Incandescent",
+        6 => "Fluorescent",
+        7 => "Flash",
+        8 => "Custom",
+        10 => "AutoLSP",
+        11 => "ColorTemp",
         _ => return Err(format!("unsupported saved Quattro white balance {code}")),
     };
     calibration
-        .white_balance_names(crate::source::ProcessingFamily::Quattro)
-        .into_iter()
-        .find(|name| aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
-        .map(str::to_owned)
-        .ok_or_else(|| "saved Quattro white balance is absent from camera calibration".into())
+        .recorded_white_balance(crate::source::ProcessingFamily::Quattro, Some(name))
+        .value
+        .map_err(|_| "saved Quattro white balance is absent from camera calibration".into())
 }
 
 fn saved_color_mode(
@@ -313,8 +311,12 @@ fn editing_defaults(record: &MetadataSummary, rendering: Rendering) -> Result<Re
         Some(captured.mono_smoothness.unwrap_or(0.5));
     // Fresh defaults leave the amount to the capture, so this is what they resolve to.
     defaults.detail.sharpening.camera_amount = Some(default_sharpen_amount(&defaults, record)?);
-    defaults.highlight_amount = Some(captured.highlight_correction.unwrap_or(1.));
+    defaults.highlight_threshold = Some(default_threshold(captured));
     Ok(defaults)
+}
+
+pub(super) fn default_threshold(captured: &CaptureAdjustments) -> f32 {
+    captured.highlight_correction.unwrap_or(1.)
 }
 
 /// Optional channel sharpening follows the saved color or monochrome adjustment.

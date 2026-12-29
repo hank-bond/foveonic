@@ -26,6 +26,12 @@ def group_jobs(jobs, *, concurrent=False, guard_mb=None):
     return list(groups.values())
 
 
+def same_fixture(selections):
+    """A single-photo case uses the first source of the same ordered fixture."""
+    full = max(selections, key=len)
+    return all(row == full or row == full[:1] for row in selections)
+
+
 def validate_requests(requests, fixture):
     if not isinstance(requests, list) or not requests or not fixture:
         raise ValueError('a slider session needs a finite case list and fixture')
@@ -54,12 +60,13 @@ def validate_requests(requests, fixture):
         current = (args.binary, args.compare_images, args.theme, args.quality,
                    args.disk_cache_bytes, args.memory_cache_bytes, args.background,
                    args.no_monitor, args.max_memory_mb, getattr(args, 'batch_image_verification', False),
-                   getattr(args, 'prune_verified_images', False),
-                   tuple(item['source'] for item in selected))
+                   getattr(args, 'prune_verified_images', False))
         if signature is not None and signature != current:
             raise ValueError('slider session cases must share fixture sources, theme, quality, binaries and cache policy')
         signature = current
         validated.append((request, selected))
+    if not same_fixture([[item['source'] for item in selected] for _, selected in validated]):
+        raise ValueError('slider session cases must share fixture sources')
     return validated
 
 
@@ -149,7 +156,6 @@ def run_group(requests, directory, fixture, *, cohort=None, guard_cases=()):
     save()
     try:
         tree = scenarios.source_tree_hash(Path(__file__).resolve().parents[2])
-        source_identity = None
         for request, selected in validated:
             args = request['args']
             args.cache_namespace = cache_namespace
@@ -162,12 +168,11 @@ def run_group(requests, directory, fixture, *, cohort=None, guard_cases=()):
                 manifest['correctness_cohort'] = cohort.reference()
             manifest['measurement'].update(session_reuse=True,
                 setup='One reused app. Each case opens its own declared input folder and settles before its gesture.')
-            identity = [(item['sha256'], item['length']) for item in trial['inputs']]
-            if source_identity is not None and identity != source_identity:
-                raise ValueError('slider session source SHA order changed while staging cases')
-            source_identity = identity
             trial['launch'].write_text(json.dumps(manifest, indent=2)+'\n')
             prepared.append((request, trial))
+        identities = [[(item['sha256'], item['length']) for item in trial['inputs']] for _, trial in prepared]
+        if not same_fixture(identities):
+            raise ValueError('slider session source SHA order changed while staging cases')
         args = prepared[0][0]['args']
         batch_images = getattr(args, 'batch_image_verification', False)
         envelope = {'session': {'id': session_id, 'kind': 'slider-correctness',

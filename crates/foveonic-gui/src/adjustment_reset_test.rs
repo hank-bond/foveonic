@@ -136,7 +136,7 @@ fn exposure_restores_the_authored_choice_and_preserves_unrelated_overrides() {
 type Mix = [f32; 3];
 const CAP: [Mix; 2] = [[0.5, 0.25, 0.25], [0.25, 0.5, 0.25]];
 fn triangle(p: &Panel) -> [egui::Pos2; 3] {
-    let r = p.ctx.read_response(crate::mixer::id()).expect("mixer").rect;
+    let r = crate::mixer::response(&p.ctx).expect("mixer").rect;
     crate::chromaticity::corners(r)
 }
 
@@ -201,23 +201,53 @@ fn set_mixes(p: &mut Panel, values: [Mix; 2]) {
 const TILE: egui::Vec2 = egui::vec2(120., 112.);
 
 pub(super) fn paint_tiles(ui: &egui::Ui, runtime: &Runtime) {
-    for i in 0..2 {
+    for i in 0..runtime.photos.len() {
         let rect = egui::Rect::from_min_size(egui::pos2(i as f32 * TILE.x, 0.), TILE);
         let caption =
             egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 22.), rect.max);
-        crate::comparison_view::paint_tile_frame(ui, rect, caption, &path(i), true, runtime, None);
+        crate::comparison_view::paint_tile_frame(
+            ui,
+            rect,
+            caption,
+            &path(i),
+            runtime.editing_paths.contains(&path(i)),
+            runtime,
+            None,
+        );
     }
+}
+
+pub(super) fn tile_caption(p: &Panel, index: usize) -> &str {
+    let tile = egui::Rect::from_min_size(egui::pos2(index as f32 * TILE.x, 0.), TILE);
+    p.output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if shape.clip_rect == tile => Some(t.galley.text()),
+            _ => None,
+        })
+        .expect("tile caption")
+}
+
+pub(super) fn tile_outline(p: &Panel, index: usize) -> egui::Stroke {
+    let tile = egui::Rect::from_min_size(egui::pos2(index as f32 * TILE.x, 0.), TILE);
+    p.output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(r) if r.rect == tile => Some(r.stroke),
+            _ => None,
+        })
+        .expect("tile outline")
 }
 
 fn hover_group(p: &Panel) -> Vec<PathBuf> {
     let mut group = Vec::new();
     for i in 0..2 {
         let tile = egui::Rect::from_min_size(egui::pos2(i as f32 * TILE.x, 0.), TILE);
-        let mut outline = false;
         let mut caption = false;
         for shape in &p.output.shapes {
             match &shape.shape {
-                egui::Shape::Rect(r) if r.rect == tile && r.stroke.width == 3. => outline = true,
                 egui::Shape::Text(t) if shape.clip_rect == tile => {
                     caption = true;
                     if t.galley.job.text.ends_with('%') {
@@ -235,9 +265,150 @@ fn hover_group(p: &Panel) -> Vec<PathBuf> {
                 _ => {}
             }
         }
-        assert!(outline && caption);
+        assert!(caption);
+    }
+    for i in 0..2 {
+        let active = group.is_empty() || group.contains(&path(i));
+        assert_eq!(tile_outline(p, i).width, if active { 3. } else { 1. });
     }
     group
+}
+
+#[test]
+fn mixer_observes_and_drags_only_the_pressed_dot_through_a_merge() {
+    crate::automation::enable();
+    for focus in 0..3 {
+        for reversed in [false, true] {
+            let mut expected = [Recipe::default(), Recipe::default(), Recipe::default()];
+            for (i, photo) in expected.iter_mut().enumerate() {
+                photo.rendering = Rendering::Monochrome;
+                photo.monochrome.mix = if i == 1 { [1., 0., 0.] } else { CAP[0] };
+            }
+            let mut p = Panel::with_models(
+                expected.clone(),
+                ["SIGMA DP2 Merrill", "SIGMA sd Quattro", "SIGMA sd Quattro"],
+            );
+            p.focus = focus;
+            if reversed {
+                p.runtime.editing_paths.reverse();
+            }
+            p.frame(vec![]);
+            let start = vertex(&p, CAP[0]);
+            let [red, green, _] = triangle(&p);
+            point(&mut p, start, None);
+            let snapshot = || crate::automation::snapshot().unwrap().mixer.unwrap();
+            let mixer = snapshot();
+            assert_eq!(mixer.pointer, "/monochrome/mix");
+            assert!(mixer.enabled && !mixer.dragging);
+            let active = if reversed {
+                ["c.x3f", "a.x3f"]
+            } else {
+                ["a.x3f", "c.x3f"]
+            };
+            assert_eq!(mixer.active, active);
+            assert_eq!(mixer.dots.len(), 2);
+            assert_eq!(mixer.dots[0].weights, CAP[0]);
+            assert_eq!(mixer.dots[0].photos, active);
+            point(&mut p, start, Some(true));
+            point(&mut p, red, None);
+            p.frame(vec![]);
+            let mixer = snapshot();
+            assert!(mixer.dragging);
+            assert_eq!(mixer.active, active);
+            assert_eq!(mixer.dots.len(), 1);
+            assert_eq!(mixer.dots[0].photos.len(), 3);
+            assert_eq!(tile_caption(&p, 1), "b");
+            point(&mut p, green, None);
+            point(&mut p, green, Some(false));
+            for (i, photo) in expected.iter_mut().enumerate() {
+                if i != 1 {
+                    photo.monochrome.mix = [0., 1., 0.];
+                }
+                assert_eq!(p.settings(i), *photo);
+                assert_eq!(p.saved(i), (i != 1).then_some(&*photo));
+            }
+        }
+    }
+}
+
+#[test]
+fn mixer_accepts_a_single_click_with_press_and_release_in_one_frame() {
+    let mut p = ready_mix(0);
+    p.runtime.editing_paths = vec![path(0)];
+    p.frame(vec![]);
+    let pos = triangle(&p)[0];
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    p.frame(vec![
+        egui::Event::PointerMoved(pos),
+        button(true),
+        button(false),
+    ]);
+    assert_eq!(p.settings(0).monochrome.mix, [1., 0., 0.]);
+    assert!(p.saved(1).is_none());
+}
+
+#[test]
+fn mixer_uses_saved_weights_and_capture_while_recommendations_are_pending() {
+    for focus in 0..2 {
+        for reversed in [false, true] {
+            let mut p = ready_mix(focus);
+            if reversed {
+                p.runtime.editing_paths.reverse();
+            }
+            p.runtime.unrendered(&path(1));
+            p.frame(vec![]);
+            let mut expected = [p.settings(0), p.settings(1)];
+            let start = vertex(&p, expected[0].monochrome.mix);
+            let end = triangle(&p)[0];
+            point(&mut p, start, Some(true));
+            point(&mut p, end, None);
+            assert_eq!(hover_group(&p), [path(0), path(1)]);
+            assert_eq!(tile_caption(&p, 1), "R100% G0% B0%");
+            point(&mut p, end, Some(false));
+            for photo in &mut expected {
+                photo.monochrome.mix = [1., 0., 0.];
+            }
+            assert_eq!([p.settings(0), p.settings(1)], expected);
+            double_click(&mut p, end, true);
+            for (photo, mix) in expected.iter_mut().zip(CAP) {
+                photo.monochrome.mix = mix;
+            }
+            assert_eq!([p.settings(0), p.settings(1)], expected);
+        }
+    }
+}
+
+#[test]
+fn mixer_does_not_transfer_clicks_or_resume_old_drags_after_a_selection_change() {
+    for drag in [false, true] {
+        let mut p = ready_mix(0);
+        let before = mixes(&p);
+        p.runtime.editing_paths = vec![path(0)];
+        p.frame(vec![]);
+        let empty = triangle(&p)[0];
+        point(&mut p, empty, Some(true));
+        p.focus = 1;
+        p.runtime.editing_paths = vec![path(1)];
+        let end = if drag {
+            empty + egui::vec2(10., 12.)
+        } else {
+            empty
+        };
+        if drag {
+            p.frame(vec![]);
+            p.focus = 0;
+            p.runtime.editing_paths = vec![path(0)];
+            point(&mut p, end, None);
+        }
+        point(&mut p, end, Some(false));
+        assert_eq!(mixes(&p), before, "drag={drag}");
+        assert!(p.saved(0).is_none() && p.saved(1).is_none());
+    }
 }
 
 #[test]
@@ -322,23 +493,19 @@ fn advanced_saturation_resets_only_the_selected_adjustment() {
         list.push(range).unwrap();
         list.push(Default::default()).unwrap();
     }
-    let mut p = Panel::new(original.clone());
-    advanced(&mut p);
-    let y = p.texts("Saturation").last().unwrap().y;
-    double_click(&mut p, egui::pos2(PANEL_SIZE.x - 150., y), false);
-    for (i, s) in original.iter_mut().enumerate() {
-        s.photographic.color_editor.advanced.ranges[0]
+    for selected in 0..2 {
+        let mut p = Panel::new(original.clone());
+        p.focus = selected;
+        p.runtime.editing_paths = vec![path(selected)];
+        advanced(&mut p);
+        let y = p.texts("Saturation").last().unwrap().y;
+        double_click(&mut p, egui::pos2(PANEL_SIZE.x - 150., y), false);
+        let mut expected = original.clone();
+        expected[selected].photographic.color_editor.advanced.ranges[0]
             .adjustment
-            .saturation = foveonic::render::AdvancedColorRange::default()
-            .adjustment
-            .saturation;
-        assert_eq!(
-            p.settings(i).photographic.color_editor.advanced.ranges[0]
-                .adjustment
-                .saturation,
-            0.
-        );
-        assert_eq!(p.settings(i), *s);
+            .saturation = 0.;
+        assert_eq!(p.settings(selected), expected[selected]);
+        assert_eq!(p.settings(1 - selected), expected[1 - selected]);
     }
 }
 
@@ -361,7 +528,7 @@ fn unsupported_photo_does_not_block_its_neighbors_noise_reset() {
     let classic = recipes[1].clone();
     let mut p = Panel::with_models(recipes, ["SIGMA DP2 Merrill", "SIGMA SD14"]);
     load(&mut p);
-    assert!(!p.texts("1/2").is_empty());
+    assert!(p.texts("1/2").is_empty());
     let at = egui::pos2(PANEL_SIZE.x - 150., p.texts("Chroma")[0].y);
     double_click(&mut p, at, false);
     assert_eq!(p.settings(0).noise.chroma, 2);
@@ -370,7 +537,7 @@ fn unsupported_photo_does_not_block_its_neighbors_noise_reset() {
 }
 
 #[test]
-fn focused_mixer_stops_editing_when_disabled() {
+fn focused_mixer_stops_editing_when_participants_change() {
     let mut p = ready_mix(0);
     p.runtime.editing_paths = vec![path(0)];
     set_mixes(&mut p, [[1., 0., 0.]; 2]);
@@ -378,7 +545,7 @@ fn focused_mixer_stops_editing_when_disabled() {
     point(&mut p, r, Some(true));
     point(&mut p, r, Some(false));
     let before = mixes(&p);
-    assert!(p.ctx.read_response(crate::mixer::id()).unwrap().has_focus());
+    assert!(crate::mixer::response(&p.ctx).unwrap().has_focus());
     p.runtime.editing_paths.push(path(1));
     p.runtime.unrendered(&path(1));
     p.frame(vec![egui::Event::Key {
@@ -392,36 +559,45 @@ fn focused_mixer_stops_editing_when_disabled() {
 }
 
 #[test]
-fn arrow_keys_move_away_from_pure_colors() {
+fn focused_mixer_nudges_every_dot_only_with_plain_arrows() {
     let mut p = ready_mix(0);
-    set_mixes(&mut p, [[1., 0., 0.]; 2]);
-    let r = triangle(&p)[0];
-    point(&mut p, r, Some(true));
-    point(&mut p, r, Some(false));
-    let mut input = egui::RawInput {
-        events: vec![egui::Event::Key {
-            key: egui::Key::ArrowLeft,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-        ..Default::default()
-    };
-    let actions = crate::shortcuts::capture(
-        &p.ctx,
-        &mut input,
-        crate::shortcuts::Availability {
-            browser: true,
-            import: false,
-            settings: true,
-            viewport_hovered: false,
-            framing_active: false,
-        },
-    );
-    assert!(actions.is_empty());
-    p.frame(input.events);
-    assert!(mixes(&p)[0][0] < 1.);
+    let original = [[1., 0., 0.], CAP[1]];
+    set_mixes(&mut p, original);
+    p.click(triangle(&p)[0]);
+    for modifiers in [
+        egui::Modifiers::ALT.plus(egui::Modifiers::SHIFT),
+        egui::Modifiers::NONE,
+    ] {
+        let mut input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::ArrowLeft,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let actions = crate::shortcuts::capture(
+            &p.ctx,
+            &mut input,
+            crate::shortcuts::Availability {
+                browser: true,
+                import: false,
+                settings: true,
+                viewport_hovered: false,
+                framing_active: false,
+            },
+        );
+        assert!(actions.is_empty());
+        p.frame(input.events);
+        if modifiers.is_none() {
+            assert!(mixes(&p)[0][0] < 1.);
+            assert!(vertex(&p, mixes(&p)[1]).x < vertex(&p, original[1]).x);
+        } else {
+            assert_eq!(mixes(&p), original);
+        }
+    }
 }
 
 #[test]
@@ -477,7 +653,7 @@ fn mixer_preserves_unsupported_and_inactive_recipes() {
             }
             p.frame(vec![]);
             p.frame(vec![]);
-            assert!(!p.texts("1/2").is_empty());
+            assert!(p.texts("1/2").is_empty());
             let empty = vertex(&p, CAP[1]);
             point(&mut p, empty, None);
             assert!(hover_group(&p).is_empty());

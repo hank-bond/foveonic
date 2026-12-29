@@ -113,7 +113,7 @@ fn threshold_offsets_scale_only_camera_threshold_and_preserve_reference_defaults
         let settings = crate::render::RenderRequest {
             recipe: crate::render::Recipe {
                 highlight_restoration: false,
-                highlight_threshold_ev: Some(invalid),
+                highlight_threshold: Some(invalid),
                 ..Default::default()
             },
             ..Default::default()
@@ -595,7 +595,7 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
     assert!(values.iter().all(|v| (0. ..=1.).contains(v)));
     assert!(values.contains(&1.));
     let mut changed = settings;
-    changed.recipe.highlight_threshold_ev = Some(1.);
+    changed.recipe.highlight_threshold = Some(0.75);
     engine
         .render_artifacts(
             &source,

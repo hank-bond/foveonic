@@ -80,6 +80,25 @@ mod tests {
     }
 
     #[test]
+    fn one_highlight_threshold_accepts_both_cameras_and_keeps_auto_symbolic() {
+        for family in [Merrill, Quattro] {
+            for (value, expected) in [
+                ("0", Some(0.)),
+                ("0.75", Some(0.75)),
+                ("1", Some(1.)),
+                ("auto", None),
+            ] {
+                let options = parse(&args(&["--highlight-threshold", value])).unwrap();
+                let (recipe, skipped) =
+                    camera_settings_with(&options.entries, &camera(family, "Standard").record)
+                        .unwrap();
+                assert!(skipped.is_empty());
+                assert_eq!(recipe.highlight_threshold, expected);
+            }
+        }
+    }
+
+    #[test]
     fn command_line_starts_from_the_camera_defaults_the_app_uses() {
         let metadata = camera(Merrill, "Monochrome");
         let parse = |flags: &[&str]| {
@@ -241,7 +260,9 @@ mod tests {
         for invalid in [
             "--sharpen invalid",
             "--highlight-threshold NaN",
-            "--highlight-threshold 2.01",
+            "--highlight-threshold 1.01",
+            "--highlight-threshold -0.01",
+            "--highlight-amount 0.5",
             "--contrast NaN",
             "--shadows 3",
             "--channel-gains 1,1,1",

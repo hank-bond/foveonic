@@ -1,5 +1,5 @@
-//! Exercises shared Tone, Noise and Detail rows through the editor and per-photo writer.
-use super::adjustment_reset::{double_click, load, point};
+//! Exercises shared camera, Tone, Noise and Detail rows through the editor and per-photo writer.
+use super::adjustment_reset::{double_click, load, point, tile_caption, tile_outline};
 use super::*;
 use foveonic::render::Rendering;
 const MERRILL: &str = "SIGMA DP2 Merrill";
@@ -60,6 +60,76 @@ fn assert_both(p: &Panel, want: &[Recipe; 2]) {
         assert_eq!(actual.noise.chroma, s.noise.chroma);
         assert_eq!(&actual, s);
     }
+}
+
+#[test]
+fn smooth_crisp_auto_only_toggles_the_monochrome_participants() {
+    for mono in 0..2 {
+        for focus in 0..2 {
+            let (mut p, mut want) = paired(mono, focus);
+            super::adjustment_reset::capture(&mut p, mono, &[("MONO_SMOOTHNESS", "0.16666667")]);
+            load(&mut p);
+            p.command_click(track(&p, true));
+            want[mono].detail.restoration.monochrome_smooth_crisp = None;
+            assert_both(&p, &want);
+            assert!(p.saved(1 - mono).is_none());
+            p.command_click(track(&p, true));
+            want[mono].detail.restoration.monochrome_smooth_crisp = Some(1. / 6.);
+            assert_both(&p, &want);
+            assert!(p.saved(1 - mono).is_none());
+        }
+    }
+}
+
+#[test]
+fn smooth_crisp_auto_uses_the_capture_before_calibration() {
+    let (mut p, mut want) = paired(1, 0);
+    super::adjustment_reset::capture(&mut p, 1, &[("MONO_SMOOTHNESS", "0.16666667")]);
+    summary_only(&mut p, 1);
+    p.command_click(track(&p, true));
+    want[1].detail.restoration.monochrome_smooth_crisp = None;
+    assert_both(&p, &want);
+    p.command_click(track(&p, true));
+    want[1].detail.restoration.monochrome_smooth_crisp = Some(1. / 6.);
+    assert_both(&p, &want);
+}
+
+#[test]
+fn smooth_crisp_shows_the_capture_mark_only_with_shared_auto() {
+    for modes in [[true, true], [true, false], [false, false]] {
+        let mut r = photos();
+        for (s, mono) in r.iter_mut().zip(modes) {
+            if mono {
+                s.rendering = Rendering::Monochrome;
+            }
+        }
+        let mut p = Panel::with_models(r, [QUATTRO; 2]);
+        load(&mut p);
+        summary_only(&mut p, 0);
+        assert_eq!(
+            p.marks(track(&p, true).y),
+            usize::from(modes == [true, true])
+        );
+    }
+}
+
+#[test]
+fn smooth_crisp_auto_feedback_follows_the_modifier() {
+    let (mut p, original) = paired(1, 0);
+    p.show_tiles = true;
+    let pos = track(&p, true);
+    for modifiers in [egui::Modifiers::COMMAND, egui::Modifiers::NONE] {
+        p.frame(vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::PointerMoved(pos),
+        ]);
+        assert_eq!(
+            tile_outline(&p, 0).width,
+            if modifiers.command { 1. } else { 3. }
+        );
+        assert_eq!(tile_outline(&p, 1).width, 3.);
+    }
+    assert_both(&p, &original);
 }
 
 #[test]
@@ -245,7 +315,7 @@ fn chroma_clips_and_reverses_across_families() {
 
 #[test]
 fn typed_amount_applies_even_when_the_first_photo_already_matches() {
-    for amount in [0.5, 1.] {
+    for amount in [0.5_f32, 1., 2.] {
         for mono in 0..2 {
             for focus in 0..2 {
                 let (mut p, mut r) = paired(mono, focus);
@@ -265,6 +335,7 @@ fn typed_amount_applies_even_when_the_first_photo_already_matches() {
                     modifiers: Default::default(),
                 }]);
                 p.frame(vec![]);
+                let amount = amount.min(1.);
                 r[mono].detail.restoration.monochrome_smooth_crisp = Some(amount);
                 r[1 - mono].detail.restoration.color_smooth_crisp = amount;
                 assert_both(&p, &r);
@@ -373,11 +444,16 @@ fn column_strength_follows_each_photos_active_mode_and_method() {
             let h = handles(&p, p.texts("Column strength")[0].y);
             assert_eq!(h.len(), 2);
             let hi = h[1];
-            let dx = hi - h[0];
+            let dx = (hi - h[0]) * 2.;
             point(&mut p, hi, Some(true));
             point(&mut p, hi + dx, None);
+            r[mono].noise.banding.monochrome_amount = 3;
+            r[1 - mono].noise.banding.color_amount = 4;
+            assert_both(&p, &r);
+            point(&mut p, hi + dx, Some(false));
+            double_click(&mut p, hi, false);
             r[mono].noise.banding.monochrome_amount = 2;
-            r[1 - mono].noise.banding.color_amount = 3;
+            r[1 - mono].noise.banding.color_amount = 2;
             assert_both(&p, &r);
         }
     }
@@ -419,13 +495,13 @@ fn mixed_row_offsets_enable_both_in_either_order() {
 }
 
 #[test]
-fn subgroup_counts_use_the_whole_selection() {
+fn mixed_sections_omit_participation_fractions() {
     let [a, b] = photos();
     let mut panel = Panel::with_models([a.clone(), b, a], [CLASSIC, MERRILL, QUATTRO]);
     load(&mut panel);
     assert!(panel.texts("1/2").is_empty());
-    assert!(!panel.texts("2/3").is_empty());
-    assert!(panel.texts("1/3").len() >= 2);
+    assert!(panel.texts("2/3").is_empty());
+    assert!(panel.texts("1/3").is_empty());
 }
 
 #[test]
@@ -434,7 +510,7 @@ fn unsupported_detail_has_no_reset_action() {
     load(&mut panel);
     let y = panel.texts("Detail")[0].y;
     panel.click(egui::pos2(PANEL_SIZE.x - 65., y));
-    assert!(panel.editor.actions.is_empty());
+    assert!(panel.actions.is_empty());
 }
 
 #[test]
@@ -465,14 +541,270 @@ fn observed_slider_names_and_fields_follow_the_participants() {
         };
         assert_eq!(slider.pointer.as_deref(), expected);
         assert!(sliders.next().is_none());
+        assert_eq!(slider.fields.len(), 2);
+        for (i, field) in slider.fields.iter().enumerate() {
+            assert_eq!(field.photo, path(i).to_string_lossy());
+            assert_eq!(
+                field.pointer,
+                if modes[i] {
+                    Restoration::MONOCHROME_SMOOTH_CRISP.id
+                } else {
+                    Restoration::COLOR_SMOOTH_CRISP.id
+                }
+            );
+        }
         if modes[0] != modes[1] {
             let mut p = Panel::new(original);
             load(&mut p);
             let snapshot = crate::automation::snapshot().unwrap();
-            assert!(snapshot
+            let band = snapshot
                 .controls
                 .iter()
-                .any(|c| c.label == "Banding noise" && c.pointer.is_none()));
+                .find(|c| c.label == "Banding noise")
+                .unwrap();
+            assert!(band.pointer.is_none());
+            assert_eq!(band.fields.len(), 2);
+            for (i, field) in band.fields.iter().enumerate() {
+                use foveonic::render::MerrillBandingControls;
+                assert_eq!(field.photo, path(i).to_string_lossy());
+                assert_eq!(
+                    field.pointer,
+                    if modes[i] {
+                        MerrillBandingControls::MONOCHROME_AMOUNT.id
+                    } else {
+                        MerrillBandingControls::COLOR_AMOUNT.id
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn merrill_detail_edits_both_modes_but_shadow_neutralization_only_edits_color() {
+    use foveonic::{noise::TextureControls, render::ShadowNeutralizeControls};
+    crate::automation::enable();
+    for mono in 0..2 {
+        for focus in 0..2 {
+            let color = 1 - mono;
+            let mut recipes = photos();
+            recipes[mono].rendering = Rendering::Monochrome;
+            recipes[mono].detail.restoration.texture.fine = 0.5;
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            load(&mut p);
+            p.click(p.texts("Neutral Range")[0]);
+            p.frame(vec![]);
+            let mut enter = |field: &str, participants: &[usize], text: &str| {
+                let snapshot = crate::automation::snapshot().unwrap();
+                let row = snapshot
+                    .controls
+                    .iter()
+                    .find(|c| c.pointer.as_deref() == Some(field))
+                    .unwrap();
+                assert_eq!(row.fields.len(), participants.len());
+                for (target, &i) in row.fields.iter().zip(participants) {
+                    assert_eq!(target.photo, path(i).to_string_lossy());
+                }
+                let [x, y, right, bottom] = row.readout;
+                p.click(egui::pos2((x + right) / 2., (y + bottom) / 2.));
+                p.frame(vec![egui::Event::Text(text.into())]);
+                p.frame(vec![entry_key(egui::Key::Enter)]);
+                p.frame(vec![]);
+            };
+            enter(ShadowNeutralizeControls::SHADOW_EV.id, &[color], "-6");
+            enter(TextureControls::FINE.id, &[0, 1], "1.5");
+            enter(TextureControls::COARSE_SIZE.id, &[0, 1], "0.75");
+            recipes[color].noise.neutralize_shadows.shadow_ev = -6.;
+            for photo in &mut recipes {
+                photo.detail.restoration.texture.fine = 1.5;
+                photo.detail.restoration.texture.coarse_size = 0.75;
+            }
+            assert_both(&p, &recipes);
+        }
+    }
+}
+
+#[test]
+fn sharpening_menu_follows_the_participants_across_families_and_focus() {
+    use foveonic::render::{PhotographicMethod, Sharpening};
+    crate::automation::enable();
+    for focus in 0..2 {
+        for universal in 0..2 {
+            let mut recipes = photos();
+            recipes[universal].detail.sharpening.method = PhotographicMethod::Universal;
+            recipes[universal].detail.sharpening.camera_amount = Some(2.);
+            recipes[1 - universal].detail.sharpening.camera_amount = Some(1.);
+            let mut p = Panel::with_models(recipes.clone(), [MERRILL, QUATTRO]);
+            p.focus = focus;
+            p.frame(vec![]);
+            let method = Sharpening::METHOD.id;
+            open_mixed(&mut p, method, &["Camera", "Universal"]);
+            p.click(choice_center(&observed_choice("menu", method, "Camera")));
+            assert_eq!(p.batches, vec![vec![path(universal)]]);
+            recipes[universal].detail.sharpening.method = PhotographicMethod::Reference;
+            assert_both(&p, &recipes);
+        }
+    }
+}
+
+fn observed_row(pointer: &str) -> crate::automation::Control {
+    crate::automation::snapshot()
+        .unwrap()
+        .controls
+        .into_iter()
+        .find(|row| row.pointer.as_deref() == Some(pointer))
+        .unwrap_or_else(|| panic!("missing {pointer}"))
+}
+
+fn pending_sharpening() -> (Panel, egui::Pos2) {
+    crate::automation::enable();
+    let mut recipes = photos();
+    recipes[0].detail.sharpening.camera_amount = None;
+    recipes[1].detail.sharpening.camera_amount = Some(1.);
+    let mut p = Panel::new(recipes);
+    p.show_tiles = true;
+    let photo = p.runtime.photos.get_mut(&path(0)).unwrap();
+    photo.defaults = None;
+    photo.metadata = None;
+    p.frame(vec![]);
+    let [x, y, right, bottom] =
+        observed_row(foveonic::render::Sharpening::CAMERA_AMOUNT.id).readout;
+    (p, egui::pos2((x + right) / 2., (y + bottom) / 2.))
+}
+
+#[test]
+fn pending_sharpening_box_shows_participation_and_allows_reset_but_waits_to_scrub() {
+    let (mut p, pos) = pending_sharpening();
+    point(&mut p, pos, None);
+    assert_eq!(tile_outline(&p, 0).width, 3.);
+    assert_eq!(tile_outline(&p, 1).width, 3.);
+    assert_eq!(tile_caption(&p, 1), "1.00");
+    point(&mut p, pos, Some(true));
+    point(&mut p, pos + egui::vec2(18., 0.), None);
+    point(&mut p, pos + egui::vec2(18., 0.), Some(false));
+    assert!(p.batches.is_empty());
+    double_click(&mut p, pos, false);
+    assert_eq!(p.batches, vec![vec![path(0), path(1)]]);
+    assert_eq!(p.settings(1).detail.sharpening.camera_amount, None);
+}
+
+#[test]
+fn pressing_the_pending_sharpening_track_discards_its_draft() {
+    let (mut p, pos) = pending_sharpening();
+    let track = p.sharpening_tracks()[0];
+    p.click(pos);
+    p.frame(vec![egui::Event::Text("2".into())]);
+    p.click(track);
+    p.frame(vec![entry_key(egui::Key::Enter)]);
+    assert!(p.batches.is_empty());
+    assert_eq!(p.settings(0).detail.sharpening.camera_amount, None);
+    assert_eq!(p.settings(1).detail.sharpening.camera_amount, Some(1.));
+}
+
+#[test]
+fn pending_sharpening_box_accepts_an_absolute_amount() {
+    let (mut p, pos) = pending_sharpening();
+    p.click(pos);
+    p.frame(vec![egui::Event::Text("2".into())]);
+    p.frame(vec![entry_key(egui::Key::Enter)]);
+    for index in 0..2 {
+        assert_eq!(p.settings(index).detail.sharpening.camera_amount, Some(2.));
+    }
+}
+
+#[test]
+fn an_invalid_sharpening_entry_keeps_auto_in_one_edit() {
+    crate::automation::enable();
+    let mut recipes = photos();
+    for photo in &mut recipes {
+        photo.detail.sharpening.camera_amount = None;
+    }
+    let mut p = Panel::new(recipes.clone());
+    let [x, y, right, bottom] =
+        observed_row(foveonic::render::Sharpening::CAMERA_AMOUNT.id).readout;
+    p.click(egui::pos2((x + right) / 2., (y + bottom) / 2.));
+    p.frame(vec![egui::Event::Text("5".into())]);
+    p.frame(vec![entry_key(egui::Key::Enter)]);
+    assert_eq!(p.kept.len(), 2);
+    for (i, recipe) in recipes.iter().enumerate() {
+        assert_eq!(p.settings(i).detail.sharpening, recipe.detail.sharpening);
+        assert!(p.saved(i).is_none());
+    }
+    assert_eq!(p.batches, vec![vec![path(0), path(1)]]);
+}
+
+#[test]
+fn mixed_noise_dropdowns_have_no_checkmark_and_only_change_the_photos_that_differ() {
+    use foveonic::render::{MerrillBandingMethod, MerrillNoiseMethod, MerrillSpeckleMethod};
+    crate::automation::enable();
+    for focus in 0..2 {
+        for other in 0..2 {
+            let mut recipes = photos();
+            let a = &mut recipes[other].noise;
+            a.method = MerrillNoiseMethod::MultiscaleRows;
+            a.banding.method = MerrillBandingMethod::Directional;
+            a.speckles.method = MerrillSpeckleMethod::Compact;
+            a.speckles.size = 7;
+            let b = &mut recipes[1 - other].noise;
+            b.method = MerrillNoiseMethod::Reference;
+            b.banding.method = MerrillBandingMethod::Reference;
+            b.speckles.method = MerrillSpeckleMethod::Reference;
+            b.speckles.size = 3;
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            load(&mut p);
+            for (field, options) in [
+                (
+                    "/noise/method",
+                    &["Multiscale: Rows", "Camera", "Multiscale: Rows + Columns"][..],
+                ),
+                ("/noise/banding/method", &["Directional", "Camera"][..]),
+                ("/noise/speckles/method", &["Compact", "Camera"][..]),
+                ("/noise/speckles/size", &["7", "3", "5"][..]),
+            ] {
+                open_mixed(&mut p, field, options);
+                p.click(choice_center(&observed_choice("menu", field, options[0])));
+                assert_eq!(p.batches, vec![vec![path(1 - other)]]);
+                p.frame(vec![]);
+            }
+            recipes[1 - other].noise = recipes[other].noise;
+            assert_both(&p, &recipes);
+        }
+    }
+}
+
+#[test]
+fn speckle_threshold_limits_follow_each_photos_method() {
+    use foveonic::render::MerrillSpeckleMethod;
+    for compact in 0..2 {
+        for focus in 0..2 {
+            let mut recipes = photos();
+            recipes[compact].noise.speckles.method = MerrillSpeckleMethod::Compact;
+            recipes[compact].noise.speckles.threshold = 2.;
+            recipes[1 - compact].noise.speckles.method = MerrillSpeckleMethod::Reference;
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            load(&mut p);
+            let start = p.texts("Speckles")[0].y;
+            let end = p.texts("Banding")[0].y;
+            let y = p
+                .texts("Threshold")
+                .into_iter()
+                .find(|pt| (start..end).contains(&pt.y))
+                .unwrap()
+                .y;
+            let pos = p
+                .texts("Multi")
+                .into_iter()
+                .find(|pt| (pt.y - y).abs() < 2.)
+                .unwrap();
+            p.click(pos);
+            p.frame(vec![egui::Event::Text("0.1".into())]);
+            p.frame(vec![entry_key(egui::Key::Enter)]);
+            recipes[compact].noise.speckles.threshold = 0.2;
+            recipes[1 - compact].noise.speckles.threshold = 0.1;
+            assert_both(&p, &recipes);
         }
     }
 }
@@ -507,6 +839,71 @@ fn mixed_methods_only_edit_their_own_photos() {
         r[direction].noise.speckles.size = 7;
         assert_both(&p, &r);
     }
+}
+
+#[test]
+fn a_band_size_draft_changes_the_other_tracks_limits_before_the_press_in_either_order() {
+    for (entry, text, press_x, expected) in [
+        (1, "45", PANEL_SIZE.x - 115., [43, 45]),
+        (0, "95", 160., [95, 97]),
+    ] {
+        let mut recipes = photos();
+        for recipe in &mut recipes {
+            recipe.noise.banding.method = foveonic::render::MerrillBandingMethod::Directional;
+        }
+        let mut p = Panel::new(recipes.clone());
+        load(&mut p);
+        let horizontal = p.texts("Horizontal bands")[0];
+        p.click(horizontal);
+        p.frame(vec![]);
+        let sizes: Vec<_> = p
+            .texts("Size")
+            .into_iter()
+            .filter(|t| t.y > horizontal.y)
+            .collect();
+        let value = recipes[0].noise.banding.rows.bands[entry].size;
+        p.click(
+            p.texts(&value.to_string())
+                .into_iter()
+                .find(|t| (t.y - sizes[entry].y).abs() < 2.)
+                .unwrap(),
+        );
+        p.frame(vec![egui::Event::Text(text.into())]);
+        p.click(egui::pos2(press_x, sizes[1 - entry].y));
+        for recipe in &mut recipes {
+            for (band, size) in recipe.noise.banding.rows.bands.iter_mut().zip(expected) {
+                band.size = size;
+            }
+        }
+        assert_both(&p, &recipes);
+    }
+}
+
+#[test]
+fn adjacent_bands_leave_a_visible_handle_when_only_one_size_is_valid() {
+    let mut recipes = photos();
+    for recipe in &mut recipes {
+        let banding = &mut recipe.noise.banding;
+        banding.method = foveonic::render::MerrillBandingMethod::Directional;
+        banding.rows.bands[0].size = 3;
+        banding.rows.bands[1].size = 5;
+    }
+    let mut panel = Panel::new(recipes.clone());
+    load(&mut panel);
+    let horizontal = panel.texts("Horizontal bands")[0];
+    panel.click(horizontal);
+    panel.frame(vec![]);
+    let y = panel
+        .texts("Size")
+        .into_iter()
+        .find(|pt| pt.y > horizontal.y)
+        .unwrap()
+        .y;
+    let grips = handles(&panel, y);
+    assert_eq!(grips.len(), 1);
+    assert!(grips[0].x.is_finite());
+    panel.click(egui::pos2(PANEL_SIZE.x - 150., y));
+    assert_both(&panel, &recipes);
 }
 
 #[test]
@@ -570,23 +967,62 @@ fn directional_bands_follow_each_capture_even_after_an_editor_turn() {
         expected[portrait].noise.banding.rows.bands[0].size = 27;
         expected[landscape].noise.banding.columns.bands[0].size = 27;
         assert_both(&panel, &expected);
+        panel.frame(vec![]);
+        let readout = panel
+            .texts("27")
+            .into_iter()
+            .find(|pt| (pt.y - size.y).abs() < 2.)
+            .unwrap();
+        panel.click(readout);
+        panel.frame(vec![egui::Event::Text("45".into())]);
+        panel.frame(vec![entry_key(egui::Key::Enter)]);
+        expected[portrait].noise.banding.rows.bands[0].size = 37;
+        expected[landscape].noise.banding.columns.bands[0].size = 45;
+        assert_both(&panel, &expected);
     }
 }
 
 #[test]
-fn unavailable_sharpening_keeps_its_section_heading() {
-    let mut panel = Panel::with_models(photos(), ["SIGMA dp2 Quattro"; 2]);
-    panel.frame(vec![]);
-    assert_eq!(panel.texts("Sharpening").len(), 1);
+fn unavailable_sections_keep_their_disabled_headings() {
+    for (model, available) in [(MERRILL, true), ("SIGMA dp2 Quattro", false)] {
+        let mut panel = Panel::with_models(photos(), [model; 2]);
+        panel.frame(vec![]);
+        for label in ["Sharpening", "Highlight Recovery"] {
+            assert_eq!(panel.texts(label).len(), 1);
+            let grip = egui::pos2(PANEL_SIZE.x - 18., panel.texts(label)[0].y);
+            point(&mut panel, grip, None);
+            assert_eq!(
+                panel.output.platform_output.cursor_icon == egui::CursorIcon::Grab,
+                available,
+                "{model} {label}"
+            );
+        }
+    }
 }
 
 #[test]
-fn a_shared_subset_of_noise_rows_shows_one_count() {
+fn noise_hover_highlights_only_enabled_photos() {
     let mut recipes = photos();
     recipes[1].noise.enabled = false;
     let mut panel = Panel::new(recipes);
     load(&mut panel);
-    assert_eq!(panel.texts("1/2").len(), 1);
+    panel.show_tiles = true;
+    let row = panel.texts("Chroma")[0];
+    point(&mut panel, egui::pos2(240., row.y), None);
+    assert_eq!(tile_outline(&panel, 0).width, 3.);
+    assert_eq!(tile_outline(&panel, 1).width, 1.);
+    assert_eq!(tile_caption(&panel, 1), "b");
+    point(&mut panel, egui::pos2(1., 1.), None);
+    assert_eq!(tile_outline(&panel, 0), tile_outline(&panel, 1));
+    assert_eq!(tile_outline(&panel, 1).width, 3.);
+    panel.runtime.editing_paths = vec![path(0)];
+    panel.frame(vec![]);
+    let y = panel.texts("Chroma")[0].y;
+    point(&mut panel, egui::pos2(240., y), None);
+    assert_eq!(
+        tile_outline(&panel, 1),
+        egui::Stroke::new(1., egui::Color32::WHITE)
+    );
 }
 
 #[test]
@@ -610,6 +1046,7 @@ fn noise_menu_lists_a_merrill_preset_with_either_family_focused() {
         let y = panel.texts("Noise")[0].y;
         panel.click(egui::pos2(PANEL_SIZE.x - 42., y));
         panel.frame(vec![]);
+        assert_eq!(panel.texts("Calibrate noise…").len(), 1, "focus {focus}");
         assert_eq!(panel.texts("Merrill rows").len(), 1, "focus {focus}");
     }
 }
@@ -620,15 +1057,19 @@ fn classic_speckles_mark_their_own_targets_when_noise_is_bypassed() {
     recipes[0].noise.enabled = false;
     let mut panel = Panel::with_models(recipes.clone(), [CLASSIC, QUATTRO]);
     load(&mut panel);
-    let y = panel.texts("Speckles")[0].y;
-    let labels = panel.texts("1/2");
-    assert!(labels.iter().any(|pos| pos.y < y && y - pos.y < 32.));
+    let speckles = panel.texts("Speckles")[0];
+    panel.show_tiles = true;
+    point(&mut panel, speckles, None);
+    assert_eq!(tile_outline(&panel, 0).width, 3.);
+    assert_eq!(tile_outline(&panel, 1).width, 1.);
 
     let mut panel = Panel::with_models(recipes, [CLASSIC, MERRILL]);
     load(&mut panel);
-    assert!(panel.texts("2/2").is_empty());
-    assert_eq!(panel.texts("Method · 1/2").len(), 1);
-    assert!(panel.texts("Method · 1/2")[0].y < panel.texts("Speckles")[0].y);
+    panel.show_tiles = true;
+    let speckles = panel.texts("Speckles")[0];
+    point(&mut panel, speckles, None);
+    assert_eq!(tile_outline(&panel, 0).width, 3.);
+    assert_eq!(tile_outline(&panel, 1).width, 3.);
 }
 
 fn summary_only(panel: &mut Panel, index: usize) {
@@ -658,6 +1099,7 @@ fn tone_drag_uses_enabled_photos_even_while_calibration_loads() {
                 p.focus = focus;
                 load(&mut p);
                 summary_only(&mut p, 1);
+                p.show_tiles = true;
                 let start = exposure_track(&p);
                 let end = start + egui::vec2(20., 0.);
                 point(&mut p, start, Some(true));
@@ -669,6 +1111,12 @@ fn tone_drag_uses_enabled_photos_even_while_calibration_loads() {
                 assert_eq!([p.settings(0), p.settings(1)], pressed);
                 point(&mut p, end, None);
                 assert_ne!([p.settings(0), p.settings(1)], pressed);
+                for i in 0..2 {
+                    assert_eq!(
+                        tile_outline(&p, i).width,
+                        if Some(i) == bypassed { 1. } else { 3. }
+                    );
+                }
                 point(&mut p, end, Some(false));
                 let mut offsets = Vec::new();
                 for (i, mut expected) in before.into_iter().enumerate() {
@@ -766,20 +1214,21 @@ fn mixed_tone_methods_share_exposure_and_contrast_and_reset_each_methods_own_val
             load(&mut p);
             assert_eq!(p.texts("Exposure").len(), 1);
             assert_eq!(p.texts("Contrast").len(), 1);
-            let counts: Vec<_> = p
-                .texts("1/2")
-                .into_iter()
-                .filter(|pos| pos.y > p.texts("Contrast")[0].y && pos.y < p.texts("Clarity")[0].y)
-                .collect();
-            assert_eq!(counts.len(), 2);
-            for (heading, i) in [
-                ("Camera adjustments", camera),
-                ("Universal adjustments", universal),
-            ] {
-                let y = p.texts(heading)[0].y;
+            p.show_tiles = true;
+            let contrast = p.texts("Contrast")[0].y;
+            for (heading, i) in [("Camera", camera), ("Universal", universal)] {
+                let y = p
+                    .texts(heading)
+                    .into_iter()
+                    .find(|pos| pos.y > contrast)
+                    .unwrap()
+                    .y;
                 for label in ["Shadows", "Highlights"] {
                     let row = p.texts(label).into_iter().find(|pos| pos.y > y).unwrap();
                     let pos = egui::pos2(260., row.y);
+                    point(&mut p, pos, None);
+                    assert_eq!(tile_outline(&p, i).width, 3.);
+                    assert_eq!(tile_outline(&p, 1 - i).width, 1.);
                     p.time += 1.;
                     p.click(pos);
                     let mut expected = initial.clone();
@@ -1397,4 +1846,1877 @@ fn both_releases_of_a_double_click_can_arrive_together() {
     p.frame(vec![button(true)]);
     p.frame(vec![button(false), button(true), button(false)]);
     assert_eq!([p.settings(0).exposure, p.settings(1).exposure], [0., 0.]);
+}
+
+fn observed_choice(kind: &str, field: &str, label: &str) -> crate::automation::Choice {
+    crate::automation::snapshot()
+        .unwrap()
+        .choices
+        .into_iter()
+        .find(|c| c.kind == kind && c.pointer.as_deref() == Some(field) && c.label == label)
+        .unwrap_or_else(|| panic!("missing {kind} {field} {label}"))
+}
+
+fn choice_center(row: &crate::automation::Choice) -> egui::Pos2 {
+    let [x, y, right, bottom] = row.rect;
+    egui::pos2((x + right) / 2., (y + bottom) / 2.)
+}
+
+fn open_mixed(p: &mut Panel, field: &str, options: &[&str]) {
+    let row = observed_choice("dropdown", field, "");
+    assert!(row.text.iter().any(|t| t.value == "Multi"));
+    p.click(choice_center(&row));
+    p.frame(vec![]);
+    for label in options {
+        assert_eq!(
+            observed_choice("menu", field, label).checked,
+            Some(false),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn mixed_tone_choices_show_no_selection_and_only_write_changed_photos() {
+    use foveonic::render::{
+        BaseResponse,
+        PhotographicMethod::{Reference, Universal},
+    };
+    crate::automation::enable();
+    let method = "/photographic/tone_method";
+    let adaptive = "/photographic/base_response";
+    for focus in 0..2 {
+        for universal in 0..2 {
+            let mut recipes = photos();
+            recipes[universal].photographic.tone_method = Universal;
+            recipes[1 - universal].photographic.tone_method = Reference;
+            recipes[universal].photographic.base_response = BaseResponse::Natural;
+            recipes[1 - universal].photographic.base_response = BaseResponse::Strong;
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            load(&mut p);
+            let row = observed_choice("dropdown", adaptive, "");
+            assert!(row.text.iter().any(|t| t.value == "Natural"));
+            open_mixed(&mut p, method, &["Camera", "Universal"]);
+            let pos = choice_center(&observed_choice("menu", method, "Universal"));
+            p.show_tiles = true;
+            point(&mut p, pos, None);
+            for (i, recipe) in recipes.iter().enumerate() {
+                let x = 60. + 120. * i as f32;
+                let label = recipe.photographic.tone_method.label();
+                assert!(p
+                    .texts(label)
+                    .iter()
+                    .any(|pt| (pt.x - x).abs() < 1. && pt.y < 112.));
+            }
+            assert_both(&p, &recipes);
+            assert!(p.batches.is_empty());
+            p.click(pos);
+            assert!(!p
+                .texts("Camera")
+                .iter()
+                .any(|pt| pt.y < 112. && pt.x < 220.));
+            recipes[1 - universal].photographic.tone_method = Universal;
+            assert_both(&p, &recipes);
+            assert_eq!(p.batches, vec![vec![path(1 - universal)]]);
+            p.frame(vec![]);
+            open_mixed(&mut p, adaptive, &["Disabled", "Natural", "Strong"]);
+            p.click(choice_center(&observed_choice("menu", adaptive, "Strong")));
+            recipes[universal].photographic.base_response = BaseResponse::Strong;
+            assert_both(&p, &recipes);
+            assert_eq!(p.batches, vec![vec![path(universal)]]);
+        }
+    }
+}
+
+#[test]
+fn auto_source_uses_the_tone_group_for_marks_and_writes() {
+    use foveonic::render::AutoExposureCompensation::{Bracket, Dial};
+    crate::automation::enable();
+    for enabled in [[true, true], [false, true], [true, false], [false, false]] {
+        for focus in 0..2 {
+            let mut recipes = photos();
+            for (r, on) in recipes.iter_mut().zip(enabled) {
+                r.tone_enabled = on;
+            }
+            recipes[0].exposure_auto_compensation = Bracket;
+            recipes[1].exposure_auto_compensation = if enabled.contains(&true) {
+                Dial
+            } else {
+                Bracket
+            };
+            recipes[0].exposure_auto = true;
+            recipes[1].exposure_auto = false;
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            load(&mut p);
+            open_source(&mut p);
+            let source = |label| observed_choice("menu", "/exposure_auto_compensation", label);
+            for label in ["Bracket", "Dial", "Both"] {
+                let choice = source(label);
+                assert_eq!(choice.enabled, enabled.contains(&true));
+                let selected = match enabled {
+                    [true, true] => false,
+                    [false, true] => label == "Dial",
+                    _ => label == "Bracket",
+                };
+                assert_eq!(choice.checked, Some(selected));
+            }
+            p.click(choice_center(&source("Dial")));
+            if enabled[0] {
+                recipes[0].exposure_auto_compensation = Dial;
+                assert_eq!(p.batches, vec![vec![path(0)]]);
+            } else {
+                assert!(p.batches.is_empty());
+            }
+            assert_both(&p, &recipes);
+        }
+    }
+}
+
+#[test]
+fn tone_switch_observation_distinguishes_mixed_on_and_off() {
+    crate::automation::enable();
+    let mut recipes = photos();
+    recipes[0].tone_enabled = false;
+    let mut p = Panel::new(recipes);
+    load(&mut p);
+    let state = || {
+        crate::automation::snapshot()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|c| c.kind == "checkbox" && c.label == "Tone")
+            .unwrap()
+            .checked
+    };
+    assert_eq!(state(), None);
+    for on in [true, false] {
+        p.click(p.texts("Tone")[0]);
+        p.frame(vec![]);
+        assert_eq!(state(), Some(on));
+        for i in 0..2 {
+            assert_eq!(p.settings(i).tone_enabled, on);
+        }
+    }
+}
+
+fn open_source(panel: &mut Panel) {
+    panel.click(egui::pos2(PANEL_SIZE.x - 42., panel.texts("Tone")[0].y));
+    panel.frame(vec![]);
+}
+
+#[test]
+fn tone_source_can_be_chosen_before_calibration() {
+    crate::automation::enable();
+    let mut p = Panel::new(photos());
+    load(&mut p);
+    summary_only(&mut p, 0);
+    open_source(&mut p);
+    let source = observed_choice("menu", "/exposure_auto_compensation", "Dial");
+    p.click(choice_center(&source));
+    for i in 0..2 {
+        assert_eq!(
+            p.settings(i).exposure_auto_compensation,
+            foveonic::render::AutoExposureCompensation::Dial
+        );
+    }
+}
+
+#[test]
+fn open_tone_menu_does_not_follow_selection_changes() {
+    crate::automation::enable();
+    let mut p = Panel::new(photos());
+    load(&mut p);
+    open_source(&mut p);
+    observed_choice("menu", "/exposure_auto_compensation", "Dial");
+    p.runtime.editing_paths.remove(1);
+    p.frame(vec![]);
+    assert!(!crate::automation::snapshot()
+        .unwrap()
+        .choices
+        .iter()
+        .any(|c| c.kind == "menu" && c.label == "Dial"));
+}
+
+#[test]
+fn auto_source_edits_readable_photos_with_either_focus() {
+    use foveonic::render::AutoExposureCompensation::Dial;
+    crate::automation::enable();
+    for focus in 0..2 {
+        let mut recipes = photos();
+        let mut p = Panel::new(recipes.clone());
+        p.focus = focus;
+        p.records.remove(&path(1));
+        summary_only(&mut p, 1);
+        p.frame(vec![]);
+        open_source(&mut p);
+        let source = observed_choice("menu", "/exposure_auto_compensation", "Dial");
+        p.click(choice_center(&source));
+        recipes[0].exposure_auto_compensation = Dial;
+        assert_both(&p, &recipes);
+        assert_eq!(p.batches, vec![vec![path(0)]]);
+    }
+}
+
+const WB: &str = "/white_balance";
+
+fn menu_options(field: &str) -> Vec<String> {
+    crate::automation::snapshot()
+        .unwrap()
+        .choices
+        .into_iter()
+        .filter(|item| item.pointer.as_deref() == Some(field) && item.kind == "menu")
+        .map(|item| item.label)
+        .collect()
+}
+
+fn open_dropdown(p: &mut Panel, field: &str, label: &str) {
+    let mode = observed_choice("dropdown", field, "");
+    assert!(
+        mode.text.iter().any(|t| t.value == label),
+        "{field} expected {label}, got {:?}",
+        mode.text
+    );
+    p.click(choice_center(&mode));
+    p.frame(vec![]);
+}
+
+#[test]
+fn choosing_the_current_anchor_replaces_only_the_picked_neutral() {
+    crate::automation::enable();
+    for picked in 0..2 {
+        for focus in 0..2 {
+            let mut recipes = photos();
+            recipes[0].white_balance_bias.warmth = 0.3;
+            recipes[1].white_balance_bias.tint = -0.2;
+            recipes[picked].white_balance_bias.neutral = Some([1.1, 1., 0.7]);
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            load(&mut p);
+            open_mixed(&mut p, WB, &["As Shot", "Sunlight", "Shade"]);
+            p.click(choice_center(&observed_choice("menu", WB, "Sunlight")));
+            recipes[picked].white_balance_bias.neutral = None;
+            assert_both(&p, &recipes);
+            assert_eq!(p.batches, vec![vec![path(picked)]]);
+        }
+    }
+}
+
+#[test]
+fn picked_balances_and_camera_custom_have_distinct_identities() {
+    crate::automation::enable();
+    let mut recipes = photos();
+    recipes[1].white_balance = "Shade".into();
+    for s in &mut recipes {
+        s.white_balance_bias.neutral = Some([1.1, 1., 0.7]);
+    }
+    let mut p = Panel::new(recipes.clone());
+    for m in p.records.values_mut() {
+        Arc::make_mut(m)
+            .record
+            .offers
+            .white_balances
+            .push("Custom".into());
+    }
+    load(&mut p);
+    open_dropdown(&mut p, WB, "Custom");
+    for label in ["As Shot", "Sunlight", "Shade", "Custom (camera)"] {
+        assert_eq!(observed_choice("menu", WB, label).checked, Some(false));
+    }
+    p.click(choice_center(&observed_choice(
+        "menu",
+        WB,
+        "Custom (camera)",
+    )));
+    for r in &mut recipes {
+        r.white_balance = "Custom".into();
+        r.white_balance_bias.neutral = None;
+    }
+    assert_both(&p, &recipes);
+    p.frame(vec![]);
+    open_dropdown(&mut p, WB, "Custom (camera)");
+    assert_eq!(
+        observed_choice("menu", WB, "Custom (camera)").checked,
+        Some(true)
+    );
+}
+
+#[test]
+fn camera_options_are_stable_and_only_supporters_take_the_choice() {
+    crate::automation::enable();
+    for other_model in [CLASSIC, "SIGMA DP1 Merrill"] {
+        for focus in 0..2 {
+            for first in 0..2 {
+                let mut recipes = photos();
+                let mut models = [MERRILL; 2];
+                models[1 - first] = other_model;
+                let mut p = Panel::with_models(recipes.clone(), models);
+                p.focus = focus;
+                let offers = &mut Arc::make_mut(p.records.get_mut(&path(1 - first)).unwrap())
+                    .record
+                    .offers;
+                offers.white_balances = vec!["Sunlight".into(), "Overcast".into()];
+                load(&mut p);
+                p.show_tiles = true;
+                open_dropdown(&mut p, WB, "Sunlight");
+                assert_eq!(
+                    menu_options(WB),
+                    ["As Shot", "Sunlight", "Overcast", "Shade"]
+                );
+                assert_eq!(p.texts("Merrill").len(), 1);
+                if other_model == CLASSIC {
+                    assert!(!p.texts("Classic").is_empty());
+                    p.click(p.texts("Merrill")[0]);
+                    assert!(p.batches.is_empty());
+                    p.frame(vec![]);
+                    assert_both(&p, &recipes);
+                }
+                let shade = choice_center(&observed_choice("menu", WB, "Shade"));
+                point(&mut p, shade, None);
+                let blue = tile_outline(&p, first);
+                assert_eq!(blue.width, 3.);
+                assert_eq!(
+                    tile_outline(&p, 1 - first),
+                    egui::Stroke::new(1., blue.color)
+                );
+                assert_eq!(tile_caption(&p, first), "Sunlight");
+                assert_eq!(
+                    tile_caption(&p, 1 - first),
+                    if first == 0 { "b" } else { "a" }
+                );
+                point(&mut p, shade, Some(true));
+                assert_eq!(tile_outline(&p, 1 - first).width, 1.);
+                point(&mut p, shade, Some(false));
+                assert_eq!(tile_outline(&p, 1 - first), blue);
+                recipes[first].white_balance = "Shade".into();
+                assert_both(&p, &recipes);
+                assert_eq!(p.batches, vec![vec![path(first)]]);
+                p.frame(vec![]);
+                open_dropdown(&mut p, WB, "Multi");
+                let shared = choice_center(&observed_choice("menu", WB, "Sunlight"));
+                point(&mut p, shared, None);
+                assert_eq!(tile_outline(&p, 0), blue);
+                assert_eq!(tile_outline(&p, 1), blue);
+                assert_eq!(tile_caption(&p, first), "Shade");
+                assert_eq!(tile_caption(&p, 1 - first), "Sunlight");
+                p.click(shared);
+                recipes[first].white_balance = "Sunlight".into();
+                assert_both(&p, &recipes);
+                assert_eq!(p.batches, vec![vec![path(first)]]);
+            }
+        }
+    }
+}
+
+#[test]
+fn mode_and_offsets_each_follow_their_own_rendering_participants() {
+    crate::automation::enable();
+    for model in [CLASSIC, MERRILL, QUATTRO] {
+        for focus in 0..2 {
+            let mut recipes = photos();
+            recipes[1].rendering = Rendering::Monochrome;
+            recipes[1].white_balance_bias.warmth = 0.25;
+            recipes[1].white_balance_bias.tint = -0.35;
+            let mut p = Panel::with_models(recipes.clone(), [MERRILL, model]);
+            p.focus = focus;
+            load(&mut p);
+            open_dropdown(&mut p, WB, "Sunlight");
+            p.click(choice_center(&observed_choice("menu", WB, "Shade")));
+            recipes[0].white_balance = "Shade".into();
+            if model == MERRILL {
+                recipes[1].white_balance = "Shade".into();
+            }
+            assert_both(&p, &recipes);
+            p.frame(vec![]);
+            for label in ["Warmth", "Tint"] {
+                let y = p.texts(label)[0].y;
+                p.click(egui::pos2(230., y));
+                let bias = p.settings(0).white_balance_bias;
+                if label == "Warmth" {
+                    assert_ne!(bias.warmth, 0.);
+                    recipes[0].white_balance_bias.warmth = bias.warmth;
+                } else {
+                    assert_ne!(bias.tint, 0.);
+                    recipes[0].white_balance_bias.tint = bias.tint;
+                }
+                assert_both(&p, &recipes);
+                p.frame(vec![]);
+            }
+        }
+    }
+}
+
+#[test]
+fn as_shot_is_shared_and_disagreeing_camera_order_is_stable() {
+    crate::automation::enable();
+    for reverse in [None, Some(0), Some(1)] {
+        let mut recipes = photos();
+        for r in &mut recipes {
+            r.white_balance.clear();
+        }
+        let mut p = Panel::new(recipes.clone());
+        for i in 0..2 {
+            let record = &mut Arc::make_mut(p.records.get_mut(&path(i)).unwrap()).record;
+            record.choices.white_balance.value = Ok(["Sunlight", "Shade"][i].into());
+            if reverse == Some(i) {
+                record.offers.white_balances.reverse();
+            }
+        }
+        load(&mut p);
+        open_dropdown(&mut p, WB, "As Shot");
+        let options = menu_options(WB);
+        if reverse.is_some() {
+            assert_eq!(options, ["As Shot", "Shade", "Sunlight"]);
+        } else {
+            assert_eq!(options, ["As Shot", "Sunlight", "Shade"]);
+        }
+        let as_shot = observed_choice("menu", WB, "As Shot");
+        assert_eq!(as_shot.checked, Some(true));
+        p.click(choice_center(&as_shot));
+        assert!(p.batches.is_empty());
+        assert_both(&p, &recipes);
+    }
+}
+
+#[test]
+fn vivid_is_one_choice_across_cameras_and_keeps_each_calibration_key() {
+    crate::automation::enable();
+    let id = "/color_mode";
+    for focus in 0..3 {
+        let [a, b] = photos();
+        let mut p = Panel::with_models([a.clone(), b, a], [CLASSIC, MERRILL, QUATTRO]);
+        p.focus = focus;
+        let keys = ["Vivid ", "Vivid", "Vivid"];
+        for (i, key) in keys.iter().enumerate() {
+            let record = &mut Arc::make_mut(p.records.get_mut(&path(i)).unwrap()).record;
+            record.offers.color_modes = vec!["Standard".into(), (*key).into()];
+        }
+        load(&mut p);
+        open_dropdown(&mut p, id, "Standard");
+        assert_eq!(menu_options(id), ["As Shot", "Standard", "Vivid"]);
+        p.click(choice_center(&observed_choice("menu", id, "Vivid")));
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(p.settings(i).color_mode, *key);
+        }
+        p.frame(vec![]);
+        open_dropdown(&mut p, id, "Vivid");
+        let vivid = observed_choice("menu", id, "Vivid");
+        assert_eq!(vivid.checked, Some(true));
+        p.click(choice_center(&vivid));
+        assert!(p.batches.is_empty());
+    }
+}
+
+#[test]
+fn color_mode_uses_the_same_camera_union_and_ignores_inactive_modes() {
+    crate::automation::enable();
+    for focus in 0..2 {
+        for mono in [true, false] {
+            let mut recipes = photos();
+            if mono {
+                recipes[0].rendering = Rendering::Monochrome;
+            }
+            let mut p = Panel::with_models(recipes.clone(), [MERRILL, CLASSIC]);
+            p.focus = focus;
+            let record = &mut Arc::make_mut(p.records.get_mut(&path(1)).unwrap()).record;
+            record.offers.color_modes = vec!["Standard".into(), "Landscape".into()];
+            load(&mut p);
+            open_dropdown(&mut p, "/color_mode", "Standard");
+            p.click(choice_center(&observed_choice(
+                "menu",
+                "/color_mode",
+                "Landscape",
+            )));
+            recipes[1].color_mode = "Landscape".into();
+            assert_both(&p, &recipes);
+            assert_eq!(p.batches, vec![vec![path(1)]]);
+        }
+    }
+}
+
+#[test]
+fn reselecting_a_partial_camera_option_keeps_the_picker_armed() {
+    use crate::editor::white_balance;
+    crate::automation::enable();
+    let [mut a, b] = photos();
+    a.white_balance = "Shade".into();
+    let mut mono = b.clone();
+    mono.rendering = Rendering::Monochrome;
+    let recipes = [a, b, mono];
+    let mut p = Panel::with_models(recipes.clone(), [MERRILL, MERRILL, CLASSIC]);
+    Arc::make_mut(p.records.get_mut(&path(1)).unwrap())
+        .record
+        .offers
+        .white_balances = vec!["Sunlight".into()];
+    load(&mut p);
+    white_balance::toggle(&p.ctx);
+    open_dropdown(&mut p, WB, "Multi");
+    p.click(choice_center(&observed_choice("menu", WB, "Shade")));
+    assert!(white_balance::active(&p.ctx));
+    assert!(p.batches.is_empty());
+    for (i, recipe) in recipes.into_iter().enumerate() {
+        assert_eq!(p.settings(i), recipe);
+    }
+}
+
+#[test]
+fn camera_preset_and_sampler_need_different_inputs() {
+    crate::automation::enable();
+    let picker_enabled = || {
+        crate::automation::snapshot()
+            .unwrap()
+            .buttons
+            .into_iter()
+            .find(|b| b.label == "Pick white balance")
+            .unwrap()
+            .enabled
+    };
+    for focus in 0..2 {
+        for unreadable in [true, false] {
+            let mut p = Panel::new(photos());
+            p.focus = focus;
+            load(&mut p);
+            assert!(picker_enabled());
+            if unreadable {
+                p.records.remove(&path(1));
+            }
+            summary_only(&mut p, 1);
+            assert!(!picker_enabled());
+            open_dropdown(&mut p, WB, "Sunlight");
+            let shade = observed_choice("menu", WB, "Shade");
+            p.click(choice_center(&shade));
+            assert_eq!(p.settings(0).white_balance, "Shade");
+            assert_eq!(
+                p.settings(1).white_balance,
+                if unreadable { "Sunlight" } else { "Shade" }
+            );
+        }
+    }
+}
+
+#[test]
+fn camera_with_only_as_shot_can_still_clear_a_picked_neutral() {
+    crate::automation::enable();
+    let mut recipes = photos();
+    for r in &mut recipes {
+        r.white_balance.clear();
+        r.white_balance_bias.neutral = Some([1.1, 1., 0.7]);
+        r.white_balance_bias.warmth = 0.2;
+    }
+    let mut p = Panel::new(recipes.clone());
+    for m in p.records.values_mut() {
+        Arc::make_mut(m).record.offers.white_balances.clear();
+    }
+    load(&mut p);
+    open_dropdown(&mut p, WB, "Custom");
+    p.click(choice_center(&observed_choice("menu", WB, "As Shot")));
+    for r in &mut recipes {
+        r.white_balance_bias.neutral = None;
+    }
+    assert_both(&p, &recipes);
+}
+
+#[test]
+fn a_mode_shared_by_two_of_three_families_has_one_heading_and_one_action() {
+    crate::automation::enable();
+    for models in [[MERRILL, CLASSIC, QUATTRO], [QUATTRO, CLASSIC, MERRILL]] {
+        let [a, b] = photos();
+        let mut recipes = [a.clone(), b, a];
+        let mut p = Panel::with_models(recipes.clone(), models);
+        for i in [0, 2] {
+            Arc::make_mut(p.records.get_mut(&path(i)).unwrap())
+                .record
+                .offers
+                .color_modes
+                .push("FCBlue".into());
+        }
+        load(&mut p);
+        open_dropdown(&mut p, "/color_mode", "Standard");
+        let heading = p.texts("Merrill + Quattro");
+        assert_eq!(heading.len(), 1);
+        let row = observed_choice("menu", "/color_mode", "FCBlue");
+        assert!(p.texts("Standard").iter().any(|pos| pos.y < heading[0].y));
+        assert!(choice_center(&row).y > heading[0].y);
+        assert_eq!(
+            menu_options("/color_mode")
+                .iter()
+                .filter(|s| *s == "FCBlue")
+                .count(),
+            1
+        );
+        p.click(choice_center(&row));
+        for i in [0, 2] {
+            recipes[i].color_mode = "FCBlue".into();
+        }
+        for (i, r) in recipes.into_iter().enumerate() {
+            assert_eq!(p.settings(i), r);
+        }
+    }
+}
+
+#[test]
+fn method_label_and_menu_emphasize_the_same_photos() {
+    let mut p = Panel::with_models(photos(), [CLASSIC, MERRILL]);
+    p.show_tiles = true;
+    load(&mut p);
+    let noise = p.texts("Noise")[0].y;
+    let method = p
+        .texts("Method")
+        .into_iter()
+        .filter(|p| p.y > noise)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap();
+    for at in [egui::pos2(210., method.y), method] {
+        point(&mut p, at, None);
+        assert_eq!(tile_outline(&p, 0).width, 1., "at {at:?}");
+        assert_eq!(tile_outline(&p, 1).width, 3.);
+    }
+}
+
+#[test]
+fn highlight_recovery_edits_each_supported_subset_from_any_focus() {
+    crate::automation::enable();
+    for focus in 0..4 {
+        let [a, b] = photos();
+        let mut recipes = [a.clone(), b.clone(), a, b];
+        recipes[0].rendering = Rendering::Monochrome;
+        recipes[2].highlight_threshold = Some(0.5);
+        recipes[3].highlight_threshold = Some(0.2);
+        let mut p = Panel::with_models(recipes.clone(), [CLASSIC, CLASSIC, MERRILL, QUATTRO]);
+        p.focus = focus;
+        p.show_tiles = true;
+        load(&mut p);
+        let row = |p: &Panel, label| {
+            let header = p.texts("Highlight Recovery")[0].y;
+            p.texts(label).into_iter().find(|r| r.y > header).unwrap()
+        };
+        let at = egui::pos2(PANEL_SIZE.x - 150., row(&p, "Threshold").y);
+        point(&mut p, at, None);
+        for i in 0..4 {
+            assert_eq!(
+                tile_outline(&p, i).width,
+                if i >= 2 { 3. } else { 1. },
+                "focus {focus}"
+            );
+        }
+        point(&mut p, at, Some(true));
+        assert_eq!(p.batches, vec![vec![path(2), path(3)]]);
+        point(&mut p, at, Some(false));
+        for index in [2, 3] {
+            let updated = p.settings(index);
+            assert_ne!(updated, recipes[index]);
+            recipes[index].highlight_threshold = updated.highlight_threshold;
+            assert_eq!(updated, recipes[index]);
+        }
+        p.click(row(&p, "Highlights"));
+        for i in [1, 2] {
+            recipes[i].highlight_restoration = false;
+        }
+        for (i, expected) in recipes.into_iter().enumerate() {
+            assert_eq!(p.settings(i), expected);
+        }
+    }
+}
+
+#[test]
+fn highlight_recovery_compares_only_active_methods_and_preserves_preferences() {
+    use foveonic::render::{ColorFieldApproach, HighlightMode};
+    crate::automation::enable();
+    let [mut a, mut b] = photos();
+    a.color_field.approach = ColorFieldApproach::LocalGradient;
+    b.highlight_mode = HighlightMode::ColorField;
+    let mut p = Panel::new([a.clone(), b.clone()]);
+    load(&mut p);
+    open_dropdown(&mut p, "/highlight_mode", "Multi");
+    p.click(choice_center(&observed_choice(
+        "menu",
+        "/highlight_mode",
+        "Camera",
+    )));
+    b.highlight_mode = HighlightMode::Classic;
+    assert_eq!(p.batches, vec![vec![path(1)]]);
+    assert_eq!(p.settings(0), a);
+    assert_eq!(p.settings(1), b);
+    p.frame(vec![]);
+    open_dropdown(&mut p, "/highlight_mode", "Camera");
+    assert_eq!(
+        observed_choice("menu", "/highlight_mode", "Camera").checked,
+        Some(true)
+    );
+    p.click(choice_center(&observed_choice(
+        "menu",
+        "/highlight_mode",
+        "Color Field",
+    )));
+    a.highlight_mode = HighlightMode::ColorField;
+    b.highlight_mode = HighlightMode::ColorField;
+    assert_eq!(p.settings(0), a);
+    assert_eq!(p.settings(1), b);
+    p.frame(vec![]);
+    assert_eq!(global_solve().checked, None);
+}
+
+fn global_solve() -> crate::automation::Choice {
+    observed_choice("checkbox", "/color_field/approach", "Global solve")
+}
+
+#[test]
+fn highlight_recovery_switch_shows_each_participants_value() {
+    let [a, mut b] = photos();
+    b.highlight_restoration = false;
+    let mut p = Panel::with_models([a.clone(), b, a], [CLASSIC, MERRILL, QUATTRO]);
+    p.show_tiles = true;
+    load(&mut p);
+    let switch = *p.texts("Highlights").last().unwrap();
+    point(&mut p, switch, None);
+    assert_eq!(tile_caption(&p, 0), "On");
+    assert_eq!(tile_caption(&p, 1), "Off");
+    assert_eq!(tile_caption(&p, 2), "c");
+    assert_eq!(tile_outline(&p, 2).width, 1.);
+    p.click(switch);
+    assert!(p.settings(0).highlight_restoration);
+    assert!(p.settings(1).highlight_restoration);
+    assert!(p.saved(2).is_none());
+}
+
+#[test]
+fn highlight_recovery_local_and_global_ignore_bypassed_photos() {
+    use foveonic::render::{ColorFieldApproach, HighlightMode};
+    crate::automation::enable();
+    let [mut a, mut b] = photos();
+    a.highlight_mode = HighlightMode::ColorField;
+    a.color_field.approach = ColorFieldApproach::LocalGradient;
+    a.highlight_threshold = Some(0.8125);
+    a.color_field.selectivity = 0.6;
+    b.highlight_mode = HighlightMode::ColorField;
+    let mut bypassed = b.clone();
+    bypassed.highlight_restoration = false;
+    let mut p = Panel::with_models([a.clone(), bypassed.clone(), b.clone()], [MERRILL; 3]);
+    p.focus = 1;
+    p.show_tiles = true;
+    load(&mut p);
+    let id = "/highlight_mode";
+    let method = observed_choice("dropdown", id, "");
+    assert!(method.text.iter().any(|t| t.value == "Color Field"));
+    let solve = global_solve();
+    assert_eq!(solve.checked, None);
+    let at = choice_center(&solve);
+    point(&mut p, at, None);
+    assert_eq!(tile_caption(&p, 0), "Local");
+    assert_eq!(tile_outline(&p, 1).width, 1.);
+    assert_eq!(tile_caption(&p, 2), "Global");
+    p.click(at);
+    assert_eq!(p.batches, vec![vec![path(0)]]);
+    a.color_field.approach = ColorFieldApproach::Faithful;
+    assert_eq!(p.settings(0), a);
+    assert_eq!(p.settings(1), bypassed);
+    assert_eq!(p.settings(2), b);
+    p.frame(vec![]);
+    assert_eq!(global_solve().checked, Some(true));
+    p.click(at);
+    assert_eq!(p.batches, vec![vec![path(0), path(2)]]);
+    a.color_field.approach = ColorFieldApproach::LocalGradient;
+    b.color_field.approach = ColorFieldApproach::LocalGradient;
+    p.frame(vec![]);
+    assert_eq!(global_solve().checked, Some(false));
+    open_dropdown(&mut p, id, "Color Field");
+    assert_eq!(
+        observed_choice("menu", id, "Color Field").checked,
+        Some(true)
+    );
+    let at = choice_center(&observed_choice("menu", id, "Camera"));
+    point(&mut p, at, None);
+    assert_eq!(tile_outline(&p, 0).width, 3.);
+    assert_eq!(tile_outline(&p, 1).width, 1.);
+    assert_eq!(tile_outline(&p, 2).width, 3.);
+    p.click(at);
+    assert_eq!(p.batches, vec![vec![path(0), path(2)]]);
+    a.highlight_mode = HighlightMode::Classic;
+    b.highlight_mode = HighlightMode::Classic;
+    assert_eq!(p.settings(0), a);
+    assert_eq!(p.settings(1), bypassed);
+    assert_eq!(p.settings(2), b);
+}
+
+#[test]
+fn highlight_recovery_mixed_solvers_leave_camera_preferences_alone() {
+    use foveonic::render::{ColorFieldApproach, HighlightMode};
+    crate::automation::enable();
+    let [mut camera, mut global] = photos();
+    camera.color_field.approach = ColorFieldApproach::LocalGradient;
+    let mut local = camera.clone();
+    local.highlight_mode = HighlightMode::ColorField;
+    global.highlight_mode = HighlightMode::ColorField;
+    let mut p = Panel::with_models([camera.clone(), local.clone(), global], [MERRILL; 3]);
+    load(&mut p);
+    let method = observed_choice("dropdown", "/highlight_mode", "");
+    assert!(method.text.iter().any(|t| t.value == "Multi"));
+    let solve = global_solve();
+    assert_eq!(solve.checked, None);
+    p.click(choice_center(&solve));
+    local.color_field.approach = ColorFieldApproach::Faithful;
+    assert_eq!(p.batches, vec![vec![path(1)]]);
+    assert_eq!(p.settings(0), camera);
+    assert_eq!(p.saved(1), Some(&local));
+    assert!(p.saved(0).is_none() && p.saved(2).is_none());
+}
+
+#[test]
+fn highlight_recovery_labels_only_the_visible_method_groups() {
+    use foveonic::render::{ColorFieldApproach, HighlightMode};
+    crate::automation::enable();
+    let [mut field, quattro] = photos();
+    field.highlight_mode = HighlightMode::ColorField;
+    field.color_field.approach = ColorFieldApproach::LocalGradient;
+    let mut p = Panel::with_models([field, quattro], [MERRILL, QUATTRO]);
+    p.focus = 1;
+    p.show_tiles = true;
+    load(&mut p);
+
+    let top = p.texts("Highlight Recovery")[0].y;
+    let row = |label| {
+        p.texts(label)
+            .into_iter()
+            .find(|pos| pos.y > top)
+            .unwrap_or_else(|| panic!("missing {label} below Highlight Recovery"))
+            .y
+    };
+    let threshold = row("Threshold");
+    let selectivity = row("Selectivity");
+    assert!((row("Highlights")..threshold).contains(&row("Camera")));
+    assert!(p
+        .texts("Color Field")
+        .iter()
+        .any(|pos| (threshold..selectivity).contains(&pos.y)));
+    for (y, participant) in [(threshold, 1), (selectivity, 0)] {
+        point(&mut p, egui::pos2(PANEL_SIZE.x - 150., y), None);
+        assert_eq!(tile_outline(&p, participant).width, 3.);
+        assert_eq!(tile_outline(&p, 1 - participant).width, 1.);
+        assert!(p.batches.is_empty());
+    }
+    open_mixed(&mut p, "/highlight_mode", &["Camera", "Color Field"]);
+    p.click(choice_center(&observed_choice(
+        "menu",
+        "/highlight_mode",
+        "Camera",
+    )));
+    assert_eq!(p.batches, vec![vec![path(0)]]);
+    p.frame(vec![]);
+    let threshold = p
+        .texts("Threshold")
+        .into_iter()
+        .find(|pos| pos.y > top)
+        .unwrap();
+    assert_eq!(
+        p.texts("Camera")
+            .iter()
+            .filter(|pos| (top..threshold.y).contains(&pos.y))
+            .count(),
+        1
+    );
+    assert!(p.texts("Color Field").is_empty());
+    assert!(p.texts("Selectivity").is_empty());
+    assert!(p.texts("Global solve").is_empty());
+    assert!(p.texts("Threshold").iter().any(|pos| pos.y > top));
+}
+
+#[test]
+fn highlight_recovery_fixed_cameras_show_their_method_without_offering_edits() {
+    use foveonic::render::HighlightMode;
+    crate::automation::enable();
+    for model in [QUATTRO, CLASSIC] {
+        let [mut settings, _] = photos();
+        settings.highlight_mode = HighlightMode::ColorField;
+        let mut p = Panel::with_models([settings], [model]);
+        load(&mut p);
+        let mode = observed_choice("dropdown", "/highlight_mode", "");
+        assert!(!mode.enabled);
+        assert!(mode.text.iter().any(|t| t.value == "Camera"));
+        assert!(p.texts("Selectivity").is_empty());
+        assert!(p.texts("Global solve").is_empty());
+        p.click(choice_center(&mode));
+        assert!(p.batches.is_empty());
+        assert!(p.saved(0).is_none());
+    }
+}
+
+#[test]
+fn highlight_recovery_disabled_method_matches_what_the_switch_will_enable() {
+    use foveonic::render::{ColorFieldApproach, HighlightMode};
+    crate::automation::enable();
+    let [mut mono, mut field] = photos();
+    mono.rendering = Rendering::Monochrome;
+    field.highlight_restoration = false;
+    field.highlight_mode = HighlightMode::ColorField;
+    field.color_field.approach = ColorFieldApproach::LocalGradient;
+    let mut p = Panel::with_models([mono, field], [CLASSIC, MERRILL]);
+    load(&mut p);
+    let method = || observed_choice("dropdown", "/highlight_mode", "");
+    let before = method();
+    assert!(!before.enabled);
+    assert!(!global_solve().enabled);
+    assert!(before.text.iter().any(|t| t.value == "Color Field"));
+    let top = p.texts("Highlight Recovery")[0].y;
+    p.click(
+        p.texts("Highlights")
+            .into_iter()
+            .find(|pos| pos.y > top)
+            .unwrap(),
+    );
+    assert_eq!(p.batches, vec![vec![path(1)]]);
+    p.frame(vec![]);
+    let after = method();
+    assert!(after.enabled);
+    assert!(global_solve().enabled);
+    assert!(after.text.iter().any(|t| t.value == "Color Field"));
+}
+
+#[test]
+fn highlight_recovery_camera_is_shared_and_color_field_only_targets_merrill() {
+    crate::automation::enable();
+    let id = "/highlight_mode";
+    let [m, q] = photos();
+    let mut p = Panel::with_models([q.clone(), m, q], [CLASSIC, MERRILL, QUATTRO]);
+    p.show_tiles = true;
+    load(&mut p);
+    open_dropdown(&mut p, id, "Camera");
+    let camera = observed_choice("menu", id, "Camera");
+    assert_eq!(camera.checked, Some(true));
+    point(&mut p, choice_center(&camera), None);
+    for i in 0..3 {
+        assert_eq!(tile_outline(&p, i).width, 3.);
+    }
+    assert!(!p.texts("Merrill").is_empty());
+    assert!(p.batches.is_empty());
+    let field = choice_center(&observed_choice("menu", id, "Color Field"));
+    point(&mut p, field, None);
+    for i in 0..3 {
+        assert_eq!(tile_outline(&p, i).width, if i == 1 { 3. } else { 1. });
+    }
+    p.click(field);
+    assert_eq!(p.batches, vec![vec![path(1)]]);
+    p.frame(vec![]);
+    let selectivity = p.texts("Selectivity")[0].y;
+    let heading = p.texts("Color Field")[0].y;
+    assert!(heading < selectivity);
+    let solve = global_solve();
+    assert_eq!(solve.checked, Some(true));
+    p.click(choice_center(&solve));
+    assert_eq!(p.batches, vec![vec![path(1)]]);
+    p.frame(vec![]);
+    assert_eq!(global_solve().checked, Some(false));
+    assert!(p.texts("Threshold").iter().any(|pos| pos.y < heading));
+    open_mixed(&mut p, id, &["Camera", "Color Field"]);
+    p.click(choice_center(&observed_choice("menu", id, "Camera")));
+    assert_eq!(p.batches, vec![vec![path(1)]]);
+    assert!(p.saved(0).is_none() && p.saved(2).is_none());
+}
+
+#[test]
+fn shared_threshold_skips_color_field_and_bypassed_photos() {
+    use foveonic::render::HighlightMode;
+    let [mut camera, mut field] = photos();
+    camera.highlight_threshold = Some(0.5);
+    field.highlight_mode = HighlightMode::ColorField;
+    let mut off = camera.clone();
+    off.highlight_restoration = false;
+    let q = camera.clone();
+    let mut p = Panel::with_models(
+        [camera, field.clone(), off.clone(), q],
+        [MERRILL, MERRILL, MERRILL, QUATTRO],
+    );
+    p.focus = 2;
+    p.show_tiles = true;
+    load(&mut p);
+    let header = p.texts("Highlight Recovery")[0].y;
+    let rows = p
+        .texts("Threshold")
+        .into_iter()
+        .filter(|r| r.y > header)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    let at = egui::pos2(PANEL_SIZE.x - 150., rows[0].y);
+    point(&mut p, at, None);
+    for i in 0..4 {
+        assert_eq!(
+            tile_outline(&p, i).width,
+            if i == 0 || i == 3 { 3. } else { 1. }
+        );
+    }
+    point(&mut p, at, Some(true));
+    assert_eq!(p.batches, vec![vec![path(0), path(3)]]);
+    point(&mut p, at, Some(false));
+    assert_eq!(
+        p.settings(0).highlight_threshold,
+        p.settings(3).highlight_threshold
+    );
+    assert_ne!(p.settings(0).highlight_threshold, Some(0.5));
+    assert_eq!(p.settings(1), field);
+    assert_eq!(p.settings(2), off);
+}
+
+#[test]
+fn shared_threshold_uses_each_cameras_auto_and_reset() {
+    let [mut a, mut b] = photos();
+    a.highlight_threshold = Some(0.25);
+    b.highlight_threshold = Some(0.75);
+    let mut p = Panel::with_models([a, b], [MERRILL, QUATTRO]);
+    load(&mut p);
+    let pos = egui::pos2(PANEL_SIZE.x - 150., p.texts("Threshold").last().unwrap().y);
+    p.command_click(pos);
+    for i in 0..2 {
+        assert_eq!(p.settings(i).highlight_threshold, None);
+    }
+    p.command_click(pos);
+    assert_eq!(p.settings(0).highlight_threshold, Some(0.5));
+    assert_eq!(p.settings(1).highlight_threshold, Some(1.));
+    double_click(&mut p, pos, false);
+    for i in 0..2 {
+        assert_eq!(p.settings(i).highlight_threshold, None);
+    }
+}
+
+#[test]
+fn saturation_methods_edit_only_their_own_photos_in_display_coordinates() {
+    use foveonic::render::PhotographicMethod::{Reference, Universal};
+    crate::automation::enable();
+    let method = "/photographic/saturation_method";
+    for focus in 0..2 {
+        for universal in 0..2 {
+            let camera = 1 - universal;
+            let mut expected = photos();
+            expected[camera].photographic.saturation_method = Reference;
+            expected[universal].photographic.saturation_method = Universal;
+            expected[universal].photographic.perceptual.saturation = 1.;
+            let mut p = Panel::with_models(expected.clone(), [CLASSIC, QUATTRO]);
+            p.focus = focus;
+            p.show_tiles = true;
+            load(&mut p);
+            for (field, target, input) in [
+                ("/saturation", camera, "3"),
+                ("/photographic/perceptual/saturation", universal, "1.5"),
+                ("/photographic/perceptual/contrast", universal, "0.5"),
+                (
+                    "/photographic/perceptual/bands/0/saturation",
+                    universal,
+                    "0.5",
+                ),
+                (
+                    "/photographic/perceptual/bands/1/saturation",
+                    universal,
+                    "-0.5",
+                ),
+                (
+                    "/photographic/perceptual/bands/2/saturation",
+                    universal,
+                    "0.25",
+                ),
+            ] {
+                let row = observed_row(field);
+                assert_eq!(row.fields.len(), 1);
+                assert_eq!(row.fields[0].photo, path(target).to_string_lossy());
+                assert_eq!(
+                    row.range,
+                    if target == camera {
+                        [0., 2.]
+                    } else {
+                        [-1., 1.]
+                    }
+                );
+                let [left, top, right, bottom] = row.readout;
+                let pos = egui::pos2((left + right) / 2., (top + bottom) / 2.);
+                point(&mut p, pos, None);
+                assert_eq!(tile_outline(&p, target).width, 3.);
+                assert_eq!(tile_outline(&p, 1 - target).width, 1.);
+                if field == "/photographic/perceptual/saturation" {
+                    assert_eq!(row.values, Some([0.5; 2]));
+                    assert_eq!(tile_caption(&p, target), "0.50");
+                }
+                p.click(pos);
+                p.frame(vec![egui::Event::Text(input.into())]);
+                p.frame(vec![entry_key(egui::Key::Enter)]);
+                assert_eq!(p.batches, vec![vec![path(target)]]);
+                p.frame(vec![]);
+            }
+            expected[camera].saturation = 2.;
+            let controls = &mut expected[universal].photographic.perceptual;
+            controls.saturation = 2.;
+            controls.contrast = 0.5;
+            for (band, value) in controls.bands.iter_mut().zip([1., -0.5, 0.5]) {
+                band.saturation = value;
+            }
+            assert_both(&p, &expected);
+            open_mixed(&mut p, method, &["Camera", "Universal"]);
+            p.click(choice_center(&observed_choice("menu", method, "Camera")));
+            assert_eq!(p.batches, vec![vec![path(universal)]]);
+            expected[universal].photographic.saturation_method = Reference;
+            assert_both(&p, &expected);
+        }
+    }
+}
+
+#[test]
+fn saturation_skips_monochrome_and_bypassed_photos() {
+    crate::automation::enable();
+    for focus in 0..2 {
+        for excluded in 0..2 {
+            for mono in [true, false] {
+                let active = 1 - excluded;
+                let mut expected = photos();
+                for recipe in &mut expected {
+                    recipe.photographic.saturation_method =
+                        foveonic::render::PhotographicMethod::Reference;
+                }
+                if mono {
+                    expected[excluded].rendering = Rendering::Monochrome;
+                } else {
+                    expected[excluded].saturation_enabled = false;
+                }
+                let mut p = Panel::new(expected.clone());
+                p.focus = focus;
+                load(&mut p);
+                assert!(crate::automation::snapshot()
+                    .unwrap()
+                    .choices
+                    .iter()
+                    .any(|c| c.kind == "checkbox" && c.label == "Saturation"));
+                let row = observed_row("/saturation");
+                assert!(row.enabled);
+                assert_eq!(row.fields.len(), 1);
+                assert_eq!(row.fields[0].photo, path(active).to_string_lossy());
+                let [x, y, right, bottom] = row.slider;
+                let pos = egui::pos2(egui::lerp(x..=right, 0.8), (y + bottom) / 2.);
+                point(&mut p, pos, Some(true));
+                assert_eq!(p.batches, vec![vec![path(active)]]);
+                point(&mut p, pos, Some(false));
+                expected[active].saturation = p.settings(active).saturation;
+                assert!(expected[active].saturation > 1.);
+                assert_both(&p, &expected);
+                double_click(&mut p, pos, false);
+                expected[active].saturation = 1.;
+                assert_both(&p, &expected);
+                p.click(p.texts("Saturation")[0]);
+                expected[active].saturation_enabled = !mono;
+                expected[excluded].saturation_enabled = true;
+                assert_both(&p, &expected);
+                p.frame(vec![]);
+                assert_eq!(observed_row("/saturation").enabled, !mono);
+            }
+        }
+    }
+}
+
+#[test]
+fn saturation_drag_crosses_neutral_and_returns_to_each_photos_start() {
+    crate::automation::enable();
+    for focus in 0..2 {
+        for positive in 0..2 {
+            let mut recipes = photos();
+            for recipe in &mut recipes {
+                recipe.photographic.saturation_method =
+                    foveonic::render::PhotographicMethod::Universal;
+            }
+            recipes[positive].photographic.perceptual.saturation = 0.5;
+            recipes[1 - positive].photographic.perceptual.saturation = -0.25;
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            load(&mut p);
+            let row = observed_row("/photographic/perceptual/saturation");
+            assert_eq!(row.values, Some([-0.25, 0.25]));
+            let h = handles(&p, (row.slider[1] + row.slider[3]) / 2.);
+            assert_eq!(h.len(), 2);
+            let start = h[1];
+            let end = start + (start - h[0]);
+            point(&mut p, start, Some(true));
+            point(&mut p, end, None);
+            let mut expected = recipes.clone();
+            expected[positive].photographic.perceptual.saturation = 1.5;
+            expected[1 - positive].photographic.perceptual.saturation = 0.5;
+            assert_both(&p, &expected);
+            point(&mut p, start, None);
+            point(&mut p, start, Some(false));
+            assert_both(&p, &recipes);
+        }
+    }
+}
+
+#[test]
+fn monochrome_keeps_the_saturation_heading_without_offering_color_edits() {
+    crate::automation::enable();
+    let mut recipes = photos();
+    for recipe in &mut recipes {
+        recipe.rendering = Rendering::Monochrome;
+    }
+    let mut p = Panel::with_models(recipes.clone(), [CLASSIC, MERRILL]);
+    load(&mut p);
+    p.click(p.texts("Saturation")[0]);
+    assert_both(&p, &recipes);
+    let view = crate::automation::snapshot().unwrap();
+    assert!(!view
+        .choices
+        .iter()
+        .any(|c| c.kind == "checkbox" && c.label == "Saturation"));
+    assert!(!view
+        .choices
+        .iter()
+        .any(|c| c.pointer.as_deref() == Some("/photographic/saturation_method")));
+    assert!(!view
+        .controls
+        .iter()
+        .any(|c| c.pointer.as_deref() == Some("/saturation")
+            || c.pointer
+                .as_deref()
+                .is_some_and(|s| s.starts_with("/photographic/perceptual/"))));
+}
+
+#[test]
+fn rendering_buttons_use_the_available_photos_even_before_auto_is_ready() {
+    crate::automation::enable();
+    for focus in 0..2 {
+        for unreadable in [false, true] {
+            let mut original = photos();
+            original[1].rendering = Rendering::Monochrome;
+            let mut p = Panel::new(original.clone());
+            p.focus = focus;
+            p.show_tiles = true;
+            if unreadable {
+                p.records.remove(&path(1));
+            }
+            summary_only(&mut p, 1);
+            p.frame(vec![]);
+            let at = p.texts("Monochrome")[0];
+            point(&mut p, at, None);
+            assert_eq!(tile_caption(&p, 0), "Color");
+            assert_eq!(tile_outline(&p, 1).width, if unreadable { 1. } else { 3. });
+            if !unreadable {
+                assert_eq!(tile_caption(&p, 1), "Monochrome");
+            }
+            p.click(at);
+            original[0].rendering = Rendering::Monochrome;
+            assert_both(&p, &original);
+            assert_eq!(p.batches, vec![vec![path(0)]]);
+            assert!(p.saved(1).is_none());
+        }
+    }
+}
+
+#[test]
+fn dehaze_strength_and_auto_work_before_calibration_but_the_picker_waits() {
+    crate::automation::enable();
+    for focus in 0..2 {
+        let mut want = photos();
+        want[0].dehaze.amount = -10.;
+        want[1].dehaze.amount = 15.;
+        let mut panel = Panel::new(want.clone());
+        panel.focus = focus;
+        load(&mut panel);
+        summary_only(&mut panel, 1);
+        let row = observed_row("/dehaze/amount");
+        assert!(row.enabled);
+        assert_eq!(row.values, Some([-10., 15.]));
+        let [x, y, right, bottom] = row.readout;
+        panel.click(egui::pos2((x + right) / 2., (y + bottom) / 2.));
+        panel.frame(vec![
+            egui::Event::Text("17".into()),
+            entry_key(egui::Key::Enter),
+        ]);
+        for recipe in &mut want {
+            recipe.dehaze.amount = 17.;
+        }
+        assert_both(&panel, &want);
+        let swatch = button_center("Shadow tone");
+        panel.click(panel.texts("A")[0]);
+        for recipe in &mut want {
+            recipe.dehaze.shadow = None;
+        }
+        assert_both(&panel, &want);
+        assert!(!observed_button("Pick haze shadow tone").enabled);
+        panel.click(swatch);
+        let diagonals = panel.output.shapes.iter().filter(|shape| {
+            matches!(&shape.shape, egui::Shape::LineSegment { points, .. }
+                if points[0].lerp(points[1], 0.5).distance(swatch) < 1.)
+        });
+        assert_eq!(diagonals.count(), 2);
+        assert!(!egui::Popup::is_any_open(&panel.ctx));
+        assert_both(&panel, &want);
+    }
+}
+
+#[test]
+fn dehaze_mixed_auto_enables_all_then_keeps_each_estimate_or_manual_default() {
+    crate::automation::enable();
+    for auto in 0..2 {
+        for focus in 0..2 {
+            let mut want = photos();
+            want[auto].dehaze.shadow = None;
+            let rgb = [0.123456, 0.234567, 0.345678];
+            want[1 - auto].dehaze.shadow = Some(rgb);
+            let mut panel = Panel::new(want.clone());
+            panel.focus = focus;
+            panel
+                .runtime
+                .receive_estimate(&path(auto), &want[auto], Some(rgb));
+            load(&mut panel);
+            let row = observed_choice("auto", "/dehaze/shadow", "Shadow tone");
+            assert_eq!(row.checked, None);
+            assert!(row.text.iter().any(|t| t.value == "–"));
+            let button = choice_center(&row);
+            panel.click(button);
+            want[1 - auto].dehaze.shadow = None;
+            assert_eq!(panel.settings(auto).dehaze.shadow, None);
+            assert_both(&panel, &want);
+            assert!(panel.saved(auto).is_none());
+            assert_eq!(panel.saved(1 - auto), Some(&want[1 - auto]));
+            panel.frame(vec![]);
+            assert_eq!(
+                observed_choice("auto", "/dehaze/shadow", "Shadow tone").checked,
+                Some(true)
+            );
+            panel.click(button);
+            want[auto].dehaze.shadow = Some(rgb);
+            want[1 - auto].dehaze.shadow = Some([0.5; 3]);
+            assert_both(&panel, &want);
+        }
+    }
+}
+
+#[test]
+fn dehaze_shadow_feedback_distinguishes_pending_auto_and_manual() {
+    let mut recipes = photos();
+    recipes[0].dehaze.shadow = None;
+    let mut p = Panel::new(recipes.clone());
+    p.show_tiles = true;
+    load(&mut p);
+    crate::automation::enable();
+    p.frame(vec![]);
+    let button = choice_center(&observed_choice("auto", "/dehaze/shadow", "Shadow tone"));
+    point(&mut p, button, None);
+    assert_eq!(tile_caption(&p, 0), "Auto");
+    assert_eq!(tile_caption(&p, 1), "Manual");
+    point(&mut p, button_center("Shadow tone"), None);
+    assert_eq!(tile_caption(&p, 0), "Auto");
+    assert_eq!(tile_caption(&p, 1), "#BCBCBC");
+    assert_both(&p, &recipes);
+}
+
+fn observed_button(label: &str) -> crate::automation::Button {
+    crate::automation::snapshot()
+        .unwrap()
+        .buttons
+        .into_iter()
+        .find(|b| b.label == label)
+        .unwrap()
+}
+
+fn button_center(label: &str) -> egui::Pos2 {
+    let [x, y, right, bottom] = observed_button(label).rect;
+    egui::pos2((x + right) / 2., (y + bottom) / 2.)
+}
+
+#[test]
+fn dehaze_swatch_starts_at_the_estimate_and_assigns_manual_color_to_pending_photos() {
+    crate::automation::enable();
+    let rgb = [0.12234, 0.3345, 0.5567];
+    let [_, g, b] = rgb.map(egui::ecolor::gamma_u8_from_linear_f32);
+    for ready in 0..2 {
+        for focus in 0..2 {
+            let mut recipes = photos();
+            for recipe in &mut recipes {
+                recipe.dehaze.shadow = None;
+            }
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            p.runtime
+                .receive_estimate(&path(ready), &recipes[ready], Some(rgb));
+            load(&mut p);
+            p.click(button_center("Shadow tone"));
+            p.frame(vec![]);
+            assert_both(&p, &recipes);
+            assert!(p.saved(0).is_none() && p.saved(1).is_none());
+            p.click(p.texts("R ")[0]);
+            p.frame(vec![egui::Event::Text("220".into())]);
+            p.frame(vec![entry_key(egui::Key::Enter)]);
+            for recipe in &mut recipes {
+                recipe.dehaze.shadow =
+                    Some([220, g, b].map(egui::ecolor::linear_f32_from_gamma_u8));
+            }
+            assert_both(&p, &recipes);
+        }
+    }
+}
+
+#[test]
+fn dehaze_mixed_swatch_applies_the_chosen_color_at_full_precision() {
+    crate::automation::enable();
+    let field = "/dehaze/shadow";
+    let estimate = [0.125, 0.234567, 0.345678];
+    let manual = [0.54, 0.43, 0.32];
+    for auto in 0..2 {
+        for focus in 0..2 {
+            let mut recipes = photos();
+            recipes[auto].dehaze.shadow = None;
+            recipes[1 - auto].dehaze.shadow = Some(manual);
+            let mut p = Panel::new(recipes.clone());
+            p.focus = focus;
+            p.show_tiles = true;
+            p.runtime
+                .receive_estimate(&path(auto), &recipes[auto], Some(estimate));
+            load(&mut p);
+            p.click(button_center("Shadow tone"));
+            p.frame(vec![]);
+            assert!(p.texts("R ").is_empty());
+            assert_eq!(menu_options(field), ["#63859F", "#C2AF99"]);
+            let (chosen, label) = if focus == auto {
+                (manual, "#C2AF99")
+            } else {
+                (estimate, "#63859F")
+            };
+            let option = choice_center(&observed_choice("menu", field, label));
+            point(&mut p, option, None);
+            assert_eq!(tile_caption(&p, auto), "#63859F");
+            assert_eq!(tile_caption(&p, 1 - auto), "#C2AF99");
+            assert_both(&p, &recipes);
+            assert!(p.saved(0).is_none() && p.saved(1).is_none());
+            p.click(option);
+            assert_eq!(p.batches, vec![vec![path(0), path(1)]]);
+            for recipe in &mut recipes {
+                recipe.dehaze.shadow = Some(chosen);
+            }
+            assert_both(&p, &recipes);
+            p.frame(vec![]);
+            p.click(button_center("Shadow tone"));
+            p.frame(vec![]);
+            assert_eq!(p.texts("R ").len(), 1);
+            assert_both(&p, &recipes);
+        }
+    }
+}
+
+#[test]
+fn dehaze_open_swatch_does_not_follow_a_changed_selection() {
+    crate::automation::enable();
+    let mut p = Panel::new(photos());
+    load(&mut p);
+    p.click(button_center("Shadow tone"));
+    p.frame(vec![]);
+    assert_eq!(p.texts("R ").len(), 1);
+    p.runtime.editing_paths = vec![path(0)];
+    p.frame(vec![]);
+    assert!(p.texts("R ").is_empty());
+}
+
+#[test]
+fn rendering_press_does_not_move_to_the_next_selection() {
+    let original = photos();
+    let mut p = Panel::new(original.clone());
+    p.runtime.editing_paths = vec![path(0)];
+    p.frame(vec![]);
+    let at = p.texts("Monochrome")[0];
+    point(&mut p, at, Some(true));
+    p.focus = 1;
+    p.runtime.editing_paths = vec![path(1)];
+    point(&mut p, at, Some(false));
+    assert!(p.batches.is_empty());
+    assert_both(&p, &original);
+}
+
+#[test]
+fn color_range_skips_bypassed_photos_for_bands_and_all_colors() {
+    crate::automation::enable();
+    for off in 0..2 {
+        for focus in 0..2 {
+            for (band, member) in [(0, "bands/0"), (8, "master")] {
+                let mut original = photos();
+                original[off].color_editor_enabled = false;
+                let mut p = Panel::new(original.clone());
+                p.focus = focus;
+                p.show_tiles = true;
+                crate::editor::direct_color::select(&p.ctx, band);
+                load(&mut p);
+                let row = observed_row(&format!("/photographic/color_editor/{member}/lightness"));
+                let pos = egui::pos2(PANEL_SIZE.x - 150., p.texts("Lightness")[0].y);
+                point(&mut p, pos, None);
+                assert_eq!(tile_outline(&p, off).width, 1.);
+                assert_eq!(tile_outline(&p, 1 - off).width, 3.);
+                assert!(row.enabled);
+                p.click(pos);
+                let active = 1 - off;
+                let read = p.settings(active).photographic.color_editor;
+                let want = &mut original[active].photographic.color_editor;
+                let (edited, expected) = if band == 8 {
+                    (read.master, &mut want.master)
+                } else {
+                    (read.bands[band], &mut want.bands[band])
+                };
+                assert_ne!(edited.lightness, 0.);
+                expected.lightness = edited.lightness;
+                assert_both(&p, &original);
+                assert!(p.saved(off).is_none());
+                p.click(p.texts("Color Range")[0]);
+                original[off].color_editor_enabled = true;
+                assert_both(&p, &original);
+            }
+        }
+    }
+}
+
+#[test]
+fn color_range_hue_and_saturation_edit_color_only_but_lightness_edits_both_modes() {
+    crate::automation::enable();
+    for mono in 0..2 {
+        for focus in 0..2 {
+            let mut expected = photos();
+            expected[mono].rendering = Rendering::Monochrome;
+            let mut p = Panel::new(expected.clone());
+            p.focus = focus;
+            p.show_tiles = true;
+            load(&mut p);
+            for member in ["hue", "saturation", "lightness"] {
+                let row = observed_row(&format!("/photographic/color_editor/bands/0/{member}"));
+                let [left, top, right, bottom] = row.slider;
+                let at = egui::pos2(left + (right - left) * 0.8, (top + bottom) * 0.5);
+                let shared = member == "lightness";
+                point(&mut p, at, None);
+                assert_eq!(tile_outline(&p, mono).width, if shared { 3. } else { 1. });
+                assert_eq!(tile_outline(&p, 1 - mono).width, 3.);
+                assert_eq!(row.fields.len(), if shared { 2 } else { 1 });
+                p.click(at);
+                let band = p.settings(1 - mono).photographic.color_editor.bands[0];
+                let color = &mut expected[1 - mono].photographic.color_editor.bands[0];
+                match member {
+                    "hue" => {
+                        assert_ne!(band.hue, 0.);
+                        color.hue = band.hue;
+                    }
+                    "saturation" => {
+                        assert!(band.saturation > 1.);
+                        color.saturation = band.saturation;
+                    }
+                    _ => {
+                        assert_ne!(band.lightness, 0.);
+                        color.lightness = band.lightness;
+                        expected[mono].photographic.color_editor.bands[0].lightness =
+                            band.lightness;
+                    }
+                }
+                assert_both(&p, &expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn advanced_requires_a_single_photo_even_for_identical_lists() {
+    crate::automation::enable();
+    for same in [false, true] {
+        let mut expected = photos();
+        for (i, recipe) in expected.iter_mut().enumerate() {
+            let range = foveonic::render::AdvancedColorRange {
+                hue: if same || i == 0 { 100. } else { 240. },
+                ..Default::default()
+            };
+            recipe
+                .photographic
+                .color_editor
+                .advanced
+                .push(range)
+                .unwrap();
+        }
+        let mut p = Panel::new(expected.clone());
+        p.runtime.editing_paths = vec![path(0)];
+        advanced(&mut p);
+        load(&mut p);
+        assert_eq!(p.texts("+").len(), 1);
+        p.runtime.editing_paths.push(path(1));
+        load(&mut p);
+        let at = p
+            .texts("Advanced")
+            .into_iter()
+            .chain(p.texts("Adv."))
+            .next()
+            .unwrap();
+        p.click(at);
+        p.frame(vec![]);
+        assert!(p.texts("+").is_empty());
+        assert!(p.texts("−").is_empty());
+        assert!(!crate::editor::advanced_color::state(&p.ctx).advanced);
+        assert!(observed_row("/photographic/color_editor/bands/0/lightness").enabled);
+        assert_both(&p, &expected);
+    }
+}
+
+#[test]
+fn a_section_press_does_not_move_to_the_next_selection() {
+    let original = photos();
+    let mut p = Panel::new(original.clone());
+    p.runtime.editing_paths = vec![path(0)];
+    load(&mut p);
+    let at = p.texts("Tone")[0];
+    point(&mut p, at, Some(true));
+    p.focus = 1;
+    p.runtime.editing_paths = vec![path(1)];
+    point(&mut p, at, Some(false));
+    assert!(p.batches.is_empty());
+    assert_both(&p, &original);
+}
+
+#[test]
+fn an_advanced_delete_press_does_not_move_to_the_next_selection() {
+    let mut original = photos();
+    for recipe in &mut original {
+        recipe
+            .photographic
+            .color_editor
+            .advanced
+            .push(Default::default())
+            .unwrap();
+    }
+    let mut p = Panel::new(original.clone());
+    p.runtime.editing_paths = vec![path(0)];
+    advanced(&mut p);
+    load(&mut p);
+    let at = p.texts("−")[0];
+    point(&mut p, at, Some(true));
+    p.focus = 1;
+    p.runtime.editing_paths = vec![path(1)];
+    point(&mut p, at, Some(false));
+    assert!(p.batches.is_empty());
+    assert_both(&p, &original);
+}
+
+fn quick_click(p: &mut Panel, pos: egui::Pos2) {
+    click_in_one_frame(p, pos);
+    p.frame(vec![]);
+}
+
+fn click_in_one_frame(p: &mut Panel, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Default::default(),
+    };
+    p.frame(vec![
+        egui::Event::PointerMoved(pos),
+        button(true),
+        button(false),
+    ]);
+}
+
+#[test]
+fn a_basic_number_commits_to_its_original_band_on_a_quick_swatch_click() {
+    crate::automation::enable();
+    let mut p = Panel::new(photos());
+    load(&mut p);
+    let [x, y, x1, y1] = observed_row("/photographic/color_editor/bands/0/lightness").readout;
+    p.click(egui::pos2((x + x1) / 2., (y + y1) / 2.));
+    p.frame(vec![egui::Event::Text("0.4".into())]);
+    let blue = p
+        .output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_rgb(66, 105, 178) => {
+                Some(rect.rect.center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    quick_click(&mut p, blue);
+    assert!(observed_row("/photographic/color_editor/bands/5/lightness").enabled);
+    for i in 0..2 {
+        let bands = p.settings(i).photographic.color_editor.bands;
+        assert_eq!(bands[0].lightness, 0.4);
+        assert_eq!(bands[5].lightness, 0.);
+    }
+}
+
+#[test]
+fn a_range_number_commits_when_the_same_click_adds_or_switches_tabs() {
+    for destination in ["Basic", "+"] {
+        crate::automation::enable();
+        let mut original = photos();
+        original[0]
+            .photographic
+            .color_editor
+            .advanced
+            .push(Default::default())
+            .unwrap();
+        let mut p = Panel::new(original);
+        p.runtime.editing_paths = vec![path(0)];
+        advanced(&mut p);
+        load(&mut p);
+        let row = observed_row("/photographic/color_editor/advanced/0/adjustment/lightness");
+        let [x, y, x1, y1] = row.readout;
+        p.click(egui::pos2((x + x1) / 2., (y + y1) / 2.));
+        p.frame(vec![egui::Event::Text("0.4".into())]);
+        let pos = p.texts(destination)[0];
+        quick_click(&mut p, pos);
+        let list = p.settings(0).photographic.color_editor.advanced;
+        assert_eq!(list.count, if destination == "+" { 2 } else { 1 });
+        assert_eq!(list.ranges[0].adjustment.lightness, 0.4);
+    }
+}
+
+#[test]
+fn a_range_name_commits_when_a_quick_click_moves_to_basic_or_an_earlier_range() {
+    for destination in ["Basic", "Range 1"] {
+        let mut original = photos();
+        let ranges = &mut original[0].photographic.color_editor.advanced;
+        ranges.push(Default::default()).unwrap();
+        ranges.push(Default::default()).unwrap();
+        let mut p = Panel::new(original);
+        p.runtime.editing_paths = vec![path(0)];
+        advanced(&mut p);
+        load(&mut p);
+        let at = p.texts("Range 2")[0];
+        double_click(&mut p, at, false);
+        p.frame(vec![]);
+        let text = egui::Event::Text("Sky".into());
+        p.frame(vec![text]);
+        let expected = crate::editor::advanced_color::state(&p.ctx)
+            .rename
+            .unwrap()
+            .text;
+        assert!(expected.contains("Sky"));
+        let pos = p.texts(destination)[0];
+        quick_click(&mut p, pos);
+        assert_eq!(
+            p.settings(0).photographic.color_editor.advanced.ranges[1]
+                .name
+                .as_str(),
+            expected,
+            "{destination}"
+        );
+    }
+}
+
+#[test]
+fn a_fast_reset_receives_the_typed_value_first_even_when_the_header_draws_first() {
+    use crate::editor::{Action, Scope, Section};
+    crate::automation::enable();
+    let mut panel = Panel::new(photos());
+    load(&mut panel);
+    panel.click(exposure_value(&panel));
+    panel.frame(vec![egui::Event::Text("1.7".into())]);
+    click_in_one_frame(&mut panel, button_center("Reset Tone"));
+    assert!(matches!(
+        panel.actions.as_slice(),
+        [
+            Action::Fields { .. },
+            Action::Reset(Scope::Tool(Section::Tone), false)
+        ]
+    ));
+    for photo in 0..2 {
+        assert_eq!(panel.settings(photo).exposure, 1.7);
+    }
+}
+
+#[test]
+fn adaptive_limits_opens_while_photo_defaults_are_pending() {
+    crate::automation::enable();
+    let mut panel = Panel::new(photos());
+    load(&mut panel);
+    summary_only(&mut panel, 1);
+    assert!(!panel.runtime.editable_ready());
+    panel.click(button_center("Tone menu"));
+    panel.frame(vec![]);
+    panel.click(panel.texts("Adaptive limits…")[0]);
+    let mut prefs = Default::default();
+    // The modal measures its contents on the first frame.
+    for _ in 0..2 {
+        panel.output = panel
+            .ctx
+            .run_ui(Default::default(), |ui| {
+                crate::application_settings::adaptive(ui.ctx(), &mut prefs);
+            })
+            .discard_textures();
+    }
+    assert_eq!(panel.texts("Adaptive limits").len(), 1);
+}
+
+#[test]
+fn sharpening_disclosure_survives_reordering_the_editing_photos() {
+    let mut recipes = photos();
+    for recipe in &mut recipes {
+        recipe.detail.sharpening.method = foveonic::render::PhotographicMethod::Universal;
+        recipe.detail.sharpening.enabled = true;
+    }
+    let mut panel = Panel::new(recipes);
+    load(&mut panel);
+    let y = panel.texts("Sharpening")[0].y;
+    let advanced = panel
+        .texts("Advanced")
+        .into_iter()
+        .find(|p| p.y > y)
+        .unwrap();
+    let thresholds = panel.texts("Threshold").len();
+    panel.click(advanced);
+    for _ in 0..2 {
+        panel.time += 1.;
+        panel.frame(vec![]);
+        panel.frame(vec![]);
+        assert_eq!(panel.texts("Threshold").len(), thresholds + 1);
+        panel.runtime.editing_paths.reverse();
+    }
+}
+
+#[test]
+fn classic_mono_does_not_supply_a_disabled_switch_for_quattro_highlights() {
+    crate::automation::enable();
+    let mut recipes = photos();
+    recipes[0].rendering = Rendering::Monochrome;
+    recipes[0].highlight_restoration = false;
+    let mut panel = Panel::with_models(recipes, [CLASSIC, QUATTRO]);
+    load(&mut panel);
+    let observed = crate::automation::snapshot().unwrap();
+    assert!(!observed
+        .choices
+        .iter()
+        .any(|c| c.pointer.as_deref() == Some("/highlight_restoration")));
+    assert!(observed
+        .controls
+        .iter()
+        .any(|c| c.pointer.as_deref() == Some("/highlight_threshold") && c.enabled));
+}
+
+#[test]
+fn a_late_shadow_estimate_cannot_replace_the_pressed_color() {
+    crate::automation::enable();
+    let [a, b] = photos();
+    let mut recipes = [a.clone(), b, a];
+    recipes[0].dehaze.shadow = Some([0.125, 0.234567, 0.345678]);
+    recipes[1].dehaze.shadow = Some([0.54, 0.43, 0.32]);
+    recipes[2].dehaze.shadow = None;
+    let mut panel = Panel::with_models(recipes.clone(), [MERRILL; 3]);
+    load(&mut panel);
+    panel.click(button_center("Shadow tone"));
+    panel.frame(vec![]);
+    let first = choice_center(&observed_choice("menu", "/dehaze/shadow", "#63859F"));
+    point(&mut panel, first, Some(true));
+    panel
+        .runtime
+        .receive_estimate(&path(2), &recipes[2], Some([0.1; 3]));
+    point(&mut panel, first, Some(false));
+    for (index, original) in recipes.iter().enumerate() {
+        assert_eq!(panel.settings(index).dehaze.shadow, original.dehaze.shadow);
+    }
+}
+
+#[test]
+fn a_picker_press_cannot_arm_a_different_photo() {
+    crate::automation::enable();
+    for label in ["Pick white balance", "Direct color"] {
+        let mut panel = Panel::new(photos());
+        panel.runtime.editing_paths = vec![path(0)];
+        load(&mut panel);
+        let at = button_center(label);
+        point(&mut panel, at, Some(true));
+        panel.focus = 1;
+        panel.runtime.editing_paths = vec![path(1)];
+        point(&mut panel, at, Some(false));
+        assert!(!crate::editor::white_balance::active(&panel.ctx), "{label}");
+        assert!(!crate::editor::direct_color::active(&panel.ctx), "{label}");
+    }
 }

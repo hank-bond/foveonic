@@ -49,14 +49,16 @@ class ScenarioCheckTests(unittest.TestCase):
 
     def test_choice_journey_recipes_and_independent_final_evidence(self):
         cases=[{'settings':{'white_balance':wb,'tone_enabled':True,'tone':{'contrast':0.25},
+                            'white_balance_bias':{'warmth':0.25*index,'tint':-0.125*index},
                             'exposure':index,'exposure_auto':False}}
                for index,wb in enumerate(('Sunlight','Incandescent'))]
         validate_choice_recipes(cases)
-        for change in ('same', 'disabled', 'neutral', 'missing'):
+        for change in ('same', 'disabled', 'neutral', 'dial', 'missing'):
             bad=json.loads(json.dumps(cases))
             if change=='same':bad[1]['settings']['white_balance']='Sunlight'
             elif change=='disabled':bad[1]['settings']['tone_enabled']=False
             elif change=='neutral':bad[1]['settings']['tone']['contrast']=0
+            elif change=='dial':bad[1]['settings']['exposure_auto_compensation']='dial'
             else:bad[1].pop('settings')
             with self.assertRaises(ValueError):validate_choice_recipes(bad)
         with tempfile.TemporaryDirectory() as temporary:
@@ -73,7 +75,7 @@ class ScenarioCheckTests(unittest.TestCase):
             for index,case in enumerate(cases):
                 source=str(root/f'{index}.x3f')
                 start=case['settings']
-                final={**start,'white_balance':'Sunlight','tone_enabled':False}
+                final={**start,'white_balance':'Sunlight','tone_enabled':False,'exposure_auto_compensation':'dial'}
                 inputs.append({'source':f'original-{index}.x3f','staged_source':source,'settings':start})
                 initial.append({'source':source,'settings':dict(start)})
                 photos.append({'source':source,'task':index+10,'revision':4,'settings':dict(final),'scale_divisor':8})
@@ -82,7 +84,7 @@ class ScenarioCheckTests(unittest.TestCase):
                 Path(capture['file']).write_bytes(bytes(range(24)))
                 captures.append(capture)
             events=[{'observation':'mixed White Balance'},{'action':'choose Sunlight'},
-                    {'action':'disable Tone'},{'observation':'Tone unchecked and final images current'}]
+                    {'action':'choose Dial'},{'action':'disable Tone'},{'observation':'Tone unchecked and final images current'}]
             native={'passed':True,'hardware':{'adapter':'GPU'},'image_captures':captures,
                     'steps':[{'action':'initial-selection','photos':initial},{'action':'choice-journey','photos':photos}],
                     'choices':{'events':events}}
@@ -96,6 +98,18 @@ class ScenarioCheckTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0,stderr='',stdout='\n'.join(json.dumps({'event':event,'data':data}) for event,data in rows))
             with patch('image_replay.subprocess.run',side_effect=fresh):
                 self.assertTrue(all(check['outcome']=='passed' for check in compare_scenario_images(native,inputs,root/'renderer',root)))
+                events.pop(2)
+                with self.assertRaisesRegex(ValueError,'input evidence'):compare_scenario_images(native,inputs,root/'renderer',root)
+                events.insert(2,{'action':'choose Dial'})
+                photos[0]['settings']['exposure_auto_compensation']='both'
+                with self.assertRaisesRegex(ValueError,'independent expectation'):compare_scenario_images(native,inputs,root/'renderer',root)
+                photos[0]['settings']['exposure_auto_compensation']='dial'
+                captures[1]['settings']['settings']['exposure_auto_compensation']='bracket'
+                with self.assertRaisesRegex(ValueError,'captured image choices'):compare_scenario_images(native,inputs,root/'renderer',root)
+                captures[1]['settings']['settings']['exposure_auto_compensation']='dial'
+                photos[1]['settings']['white_balance_bias']={}
+                with self.assertRaisesRegex(ValueError,'independent expectation'):compare_scenario_images(native,inputs,root/'renderer',root)
+                photos[1]['settings']['white_balance_bias']=cases[1]['settings']['white_balance_bias']
                 photos[1]['settings']['white_balance']='Incandescent'
                 with self.assertRaisesRegex(ValueError,'independent expectation'):compare_scenario_images(native,inputs,root/'renderer',root)
                 photos[1]['settings']['white_balance']='Sunlight'
@@ -105,6 +119,9 @@ class ScenarioCheckTests(unittest.TestCase):
                 captures[1]['settings']['settings']['tone_enabled']=True
                 with self.assertRaisesRegex(ValueError,'captured image choices'):compare_scenario_images(native,inputs,root/'renderer',root)
                 captures[1]['settings']['settings']['tone_enabled']=False
+                initial[1]['settings']['exposure_auto_compensation']='dial'
+                with self.assertRaisesRegex(ValueError,'initial choices'):compare_scenario_images(native,inputs,root/'renderer',root)
+                initial[1]['settings'].pop('exposure_auto_compensation')
                 initial[1]['settings']['white_balance']='Sunlight'
                 with self.assertRaisesRegex(ValueError,'initial choices'):compare_scenario_images(native,inputs,root/'renderer',root)
                 initial[1]['settings']['white_balance']='Incandescent'

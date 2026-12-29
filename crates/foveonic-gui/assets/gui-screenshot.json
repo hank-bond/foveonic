@@ -23,7 +23,7 @@
       "highlights": 0.0
     },
     "highlight_restoration": true,
-    "highlight_threshold_ev": 0.71,
+    "highlight_threshold": 0.6775,
     "noise": {
       "chroma": 2,
       "color_luminance": 2,

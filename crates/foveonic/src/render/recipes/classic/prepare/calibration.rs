@@ -12,6 +12,7 @@ use crate::nodes::sensor::{
     fixed_point::{Correction, CorrectionParams},
     signed_repair,
 };
+use crate::render::controls::WHITE_BALANCE;
 
 pub(crate) fn prepare_signed_repair(metadata: &Metadata) -> Result<signed_repair::Defects> {
     let mut records = metadata
@@ -178,9 +179,19 @@ fn dark_color_gain(metadata: &Metadata) -> Result<[f64; 3]> {
 /// WB9 uses an explicit illuminant when present, otherwise a flash-derived
 /// rank-one camera mixture. Its neutral is supplied separately as unit RGB.
 pub(crate) fn monochrome_camera(metadata: &Metadata) -> Result<[f64; 9]> {
-    if let Ok(illuminant) = named(metadata, "WhiteBalanceIlluminants", "Monochrome") {
+    if let Ok(illuminant) = named(
+        metadata,
+        WHITE_BALANCE,
+        "WhiteBalanceIlluminants",
+        "Monochrome",
+    ) {
         let matrix = metadata.fixed(illuminant)?;
-        return match named(metadata, "WhiteBalanceCorrections", "Monochrome") {
+        return match named(
+            metadata,
+            WHITE_BALANCE,
+            "WhiteBalanceCorrections",
+            "Monochrome",
+        ) {
             Ok(correction) => Ok(multiply(metadata.fixed(correction)?, matrix)),
             Err(_) => Ok(matrix),
         };
@@ -212,10 +223,10 @@ pub fn prepare(metadata: &Metadata, white_balance: &str) -> Result<Prepared> {
 
 pub(crate) fn prepare_with_white_balance(
     metadata: &Metadata,
-    white_balance: &str,
+    wb: &str,
     statistics: crate::render::WhiteBalanceStats,
 ) -> Result<Prepared> {
-    let monochrome = white_balance.trim().eq_ignore_ascii_case("Monochrome");
+    let monochrome = wb.trim().eq_ignore_ascii_case("Monochrome");
     // WB9 falls back to the flash mixture rather than the cached color catalogue.
     let cached = !monochrome && scalar(metadata, "CCMatrix_Flag", 0.)? == 1.;
     if scalar(metadata, "BulbFrameCount", 0.)? > 1. {
@@ -234,11 +245,6 @@ pub(crate) fn prepare_with_white_balance(
     } else {
         "WhiteBalanceGains"
     };
-    let wb = if white_balance.eq_ignore_ascii_case("Daylight") {
-        "Sunlight"
-    } else {
-        white_balance
-    };
     // Recovered cached calibration basis. Keep its rounded coefficients.
     const CACHED_CALIBRATION_BASIS: [f64; 9] = [
         3.241, -1.5374, -0.4986, -0.9692, 1.876, 0.0416, 0.0556, -0.204, 1.057,
@@ -248,17 +254,27 @@ pub(crate) fn prepare_with_white_balance(
     } else if cached {
         let mut matrix = multiply(
             inverse(CACHED_CALIBRATION_BASIS)?,
-            metadata.fixed(named(metadata, corrections, wb)?)?,
+            metadata.fixed(named(metadata, WHITE_BALANCE, corrections, wb)?)?,
         );
-        let stored_gain: [f64; 3] = metadata.fixed(named(metadata, gains, wb)?)?;
+        let stored_gain: [f64; 3] = metadata.fixed(named(metadata, WHITE_BALANCE, gains, wb)?)?;
         for (i, value) in matrix.iter_mut().enumerate() {
             *value *= stored_gain[i % 3];
         }
         matrix
     } else {
         let mut matrix = multiply(
-            metadata.fixed(named(metadata, "WhiteBalanceCorrections", wb)?)?,
-            metadata.fixed(named(metadata, "WhiteBalanceIlluminants", wb)?)?,
+            metadata.fixed(named(
+                metadata,
+                WHITE_BALANCE,
+                "WhiteBalanceCorrections",
+                wb,
+            )?)?,
+            metadata.fixed(named(
+                metadata,
+                WHITE_BALANCE,
+                "WhiteBalanceIlluminants",
+                wb,
+            )?)?,
         );
         let blue_mix = super::super::policy::CameraPolicy::from_metadata(metadata).blue_axis_mix;
         if blue_mix != 0. {
@@ -339,18 +355,26 @@ pub(crate) fn prepare_with_white_balance(
         && (wb.eq_ignore_ascii_case("Auto") || wb.eq_ignore_ascii_case("Incandescent"));
     let alternate_matrix = if mix_matrix {
         let alternate = if cached {
-            let daylight = named(metadata, corrections, "Daylight")
-                .or_else(|_| named(metadata, corrections, "Sunlight"))?;
+            let daylight = named(metadata, WHITE_BALANCE, corrections, "Daylight")?;
             multiply(
                 inverse(CACHED_CALIBRATION_BASIS)?,
                 metadata.fixed(daylight)?,
             )
         } else {
-            let daylight = named(metadata, "WhiteBalanceCorrections", "Daylight")
-                .or_else(|_| named(metadata, "WhiteBalanceCorrections", "Sunlight"))?;
+            let daylight = named(
+                metadata,
+                WHITE_BALANCE,
+                "WhiteBalanceCorrections",
+                "Daylight",
+            )?;
             let mut alternate = multiply(
                 metadata.fixed(daylight)?,
-                metadata.fixed(named(metadata, "WhiteBalanceIlluminants", wb)?)?,
+                metadata.fixed(named(
+                    metadata,
+                    WHITE_BALANCE,
+                    "WhiteBalanceIlluminants",
+                    wb,
+                )?)?,
             );
             let alternate_white = response(alternate)?;
             let maximum = alternate_white
@@ -372,12 +396,9 @@ pub(crate) fn prepare_with_white_balance(
     let grid_name = nearest_grid
         .as_deref()
         .or_else(|| {
-            metadata
-                .lists
-                .get("SpatialGainTables")
-                .and_then(|l| l.get(wb))
+            named(metadata, WHITE_BALANCE, "SpatialGainTables", wb)
+                .ok()
                 .filter(|n| metadata.matrix(n).is_some())
-                .map(String::as_str)
         })
         .unwrap_or("SpatialGain");
     let grid = metadata

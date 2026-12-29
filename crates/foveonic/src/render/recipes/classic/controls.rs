@@ -101,7 +101,7 @@ impl Family for Classic {
                 settings.noise,
                 settings.detail.restoration,
                 settings.highlight_mode,
-                settings.highlight_threshold_ev,
+                settings.highlight_threshold,
                 settings.color_field,
             )
         };
@@ -115,7 +115,7 @@ impl Family for Classic {
         settings.noise.speckles.enabled = despeckle;
         settings.detail.restoration = Default::default();
         settings.highlight_mode = HighlightMode::Classic;
-        settings.highlight_threshold_ev = None;
+        settings.highlight_threshold = None;
         settings.color_field = ColorFieldControls::default();
         before != fitted(settings)
     }

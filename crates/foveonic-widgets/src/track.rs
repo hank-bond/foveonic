@@ -64,7 +64,13 @@ pub fn track(
         egui::vec2((rect.width() - 2. * HANDLE_RADIUS).max(1.), TRACK_HEIGHT),
     );
     // A legal amount can be outside the visible track. Only clip its position.
-    let x = |v: f64| track.left() + ((v - bounds[0]) / span).clamp(0., 1.) as f32 * track.width();
+    let x = |v: f64| {
+        if span == 0. {
+            track.center().x
+        } else {
+            track.left() + ((v - bounds[0]) / span).clamp(0., 1.) as f32 * track.width()
+        }
+    };
     let value_at = |pos_x: f32| f64::from((pos_x - track.left()) / track.width()) * span;
     let half_pixel = span / f64::from(track.width()) * 0.5;
     let snap = |delta: f64| match step {
@@ -120,8 +126,11 @@ pub fn track(
     } else if click == Click::Reset {
         Some(Gesture::Reset)
     } else if extent.is_none() {
-        // A recipe reset needs no starting amount. Relative edits do.
-        None
+        // Taking the track discards the box draft even while the amount is pending.
+        pressed.then_some(Gesture::Drag {
+            started: true,
+            offset: None,
+        })
     } else if pressed {
         ui.input(|i| {
             i.pointer

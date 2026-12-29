@@ -211,7 +211,7 @@ pub fn button(ui: &mut egui::Ui) -> bool {
                 }
             }
             ui.separator();
-            if widgets::menu_row(ui, "Reset rotation", false).clicked() {
+            if widgets::menu_option(ui, "Reset rotation", false).clicked() {
                 reset = true;
                 ui.close_kind(egui::UiKind::Menu);
             }

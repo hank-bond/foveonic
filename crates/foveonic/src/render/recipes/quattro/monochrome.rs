@@ -65,11 +65,11 @@ pub(super) fn prepare_stage1_on_grid(
 pub(super) fn prepare_stage2(
     metadata: &Metadata,
     extent: [u32; 2],
-    highlight_amount: f32,
+    highlight_threshold: f32,
     mode: &str,
 ) -> Result<crate::nodes::color::raw_color_blend::Prepared> {
     Ok(
-        super::stage2::prepare(metadata, extent, highlight_amount, "Auto", mode)?
+        super::stage2::prepare(metadata, extent, highlight_threshold, "Auto", mode)?
             .without_color_response(),
     )
 }

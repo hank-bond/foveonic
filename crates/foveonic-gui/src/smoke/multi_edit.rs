@@ -1,8 +1,9 @@
 //! Exercises bounded multi-photo selection, edits and retained image delivery.
 
-use super::{App, Smoke};
-use crate::preferences::Section;
+use super::{choices, slider, App, Smoke};
+use crate::{automation, preferences::Section};
 use eframe::egui;
+use foveonic::crop::Aspect;
 
 pub(super) const TARGETS: &[&str] = &[
     "preview",
@@ -21,7 +22,13 @@ pub(super) const TARGETS: &[&str] = &[
     "multi-option-return",
     "multi-crop",
     "multi-crop-one",
+    "multi-crop-turn",
+    "multi-crop-rotation-reset",
+    "multi-crop-square",
+    "multi-crop-reset",
     "multi-crop-done",
+    "multi-empty-crop",
+    "multi-empty-rotate",
     "multi-shift",
     "multi-space",
     // Direct Color picks first: a white-balance pick on a photo filled by one
@@ -32,7 +39,8 @@ pub(super) const TARGETS: &[&str] = &[
     "multi-choice",
 ];
 
-/// Steps that pick on an editing photo other than the active one.
+const ADAPTIVE: &str = "/photographic/base_response";
+
 /// Steps with one, two and eight editing photos and an unscrolled panel. The
 /// editing controls must sit at the same height in all of them, although the
 /// navigator and scopes above are unavailable with several photos.
@@ -43,14 +51,11 @@ const LAYOUT_TARGETS: [&str; 5] = [
     "multi-switch-b",
     "multi-option-return",
 ];
-/// Steps with Crop armed while two photos are editing targets and eight are
-/// displayed. Every displayed photo shows the tool, and a crop made on one
-/// that is not an editing target changes that photo alone.
-const CROP_TARGETS: [&str; 3] = ["multi-crop", "multi-crop-one", "multi-crop-done"];
-/// The crop the step makes on a photo outside the editing selection. It turns
-/// a landscape photograph into a portrait one, which would re-arrange the
-/// view if the arrangement did not hold while the tool is armed.
-const CROPPED_BOUNDS: [f64; 4] = [0.1, 0.1, 0.5, 0.9];
+/// The first target starts turned with an off-center unconstrained crop.
+const FIRST_CROP: [f64; 4] = [0.125, 0.25, 0.75, 0.875];
+/// Drag the right edge into a portrait crop while the tile layout is held.
+const RIGHT_EDGE: f32 = 0.4;
+/// Steps that pick on an editing photo other than the active one.
 const PICK_TARGETS: [&str; 3] = ["multi-color", "multi-white-balance", "multi-dehaze"];
 /// Image points tried in order until a pick's sample is usable, since a photo's
 /// centre can be neutral or dark.
@@ -114,6 +119,23 @@ impl App {
             return;
         }
         let target = smoke.targets[smoke.index];
+        if let Some(drag) = &mut smoke.multi_drag {
+            drag.observe(self);
+            if smoke.direct_events.is_empty() {
+                drag.check().expect("relative exposure drag");
+                smoke.multi_drag = None;
+                for (path, expected) in smoke.multi_paths.iter().zip(&mut smoke.multi_expected) {
+                    let actual = self.multi_edit.settings(path).unwrap();
+                    if self.edit_selection.contains(path) {
+                        expected.exposure = actual.exposure;
+                    }
+                    assert_eq!(actual, expected);
+                }
+                if target == "multi-remove" {
+                    self.smoke_multi_click(ctx, &mut smoke, 1, egui::Modifiers::ALT);
+                }
+            }
+        }
         let unchanged_selection_count = match target {
             "multi-replace" | "multi-switch-a" | "multi-switch-b" => Some(1),
             "multi-option" | "multi-option-a" => Some(2),
@@ -133,6 +155,49 @@ impl App {
         }
         if PICK_TARGETS.contains(&target) && !smoke.awaiting {
             self.smoke_multi_pick_outcome(ctx, &mut smoke, target);
+        }
+        if target.starts_with("multi-crop")
+            && automation::revealing()
+            && smoke.direct_events.is_empty()
+        {
+            let snapshot = automation::snapshot().unwrap();
+            let option = match target {
+                "multi-crop-rotation-reset" => "Reset rotation",
+                "multi-crop-square" => "Square",
+                "multi-crop-reset" => "Reset crop",
+                _ => unreachable!(),
+            };
+            if let Some(choice) = choices::observed(&snapshot, "menu", None, option)
+                .filter(|c| c.visible && c.enabled)
+            {
+                if target != "multi-crop-rotation-reset" {
+                    for label in ["Original", "Unconstrained", "Square"] {
+                        let row = choices::observed(&snapshot, "menu", None, label).unwrap();
+                        assert_eq!(
+                            row.checked,
+                            Some(target == "multi-crop-reset" && label == "Square"),
+                            "{target} {label}"
+                        );
+                    }
+                }
+                automation::reveal(None);
+                choices::click(&mut smoke, choice.rect);
+            }
+        }
+        if target == "multi-choice" && automation::revealing() && smoke.direct_events.is_empty() {
+            let snapshot = automation::snapshot().expect("multi smoke observes controls");
+            // egui measures a disabled popup before placing it. Clicking the dropdown again would close it.
+            let next = choices::observed(&snapshot, "menu", Some(ADAPTIVE), "Natural")
+                .or_else(|| choices::observed(&snapshot, "dropdown", Some(ADAPTIVE), ""));
+            if let Some(choice) = next.filter(|c| c.visible && c.enabled) {
+                if choice.kind == "menu" {
+                    assert_eq!(choice.checked, Some(false));
+                    automation::reveal(None);
+                } else {
+                    assert!(choice.text.iter().any(|text| text.value == "Multi"));
+                }
+                choices::click(&mut smoke, choice.rect);
+            }
         }
         let screenshot = smoke.screenshot("settled");
         if let Some(image) = screenshot {
@@ -320,14 +385,32 @@ impl App {
                 .active_image()
                 .is_some_and(|frame| self.selected.as_ref() == Some(&frame.request.path));
         }
-        if CROP_TARGETS.contains(&target) {
+        if target == "multi-crop-reset" {
+            // egui counts the preceding menu click towards a triple click across widgets.
+            let delay = self
+                .context
+                .options(|o| o.input_options.max_double_click_delay);
+            if self
+                .context
+                .input(|i| f64::from(i.pointer.time_since_last_click()))
+                < 2. * delay
+            {
+                return false;
+            }
+        }
+        if target.starts_with("multi-empty") {
+            return self.edit_selection.paths().is_empty();
+        }
+        if target.starts_with("multi-crop") {
             let framed = target != "multi-crop-done";
-            return self.edit_selection.paths().len() == 2
+            return !automation::revealing()
+                && self.edit_selection.paths().len() == 2
                 && self.viewport_selection.iter().all(|path| {
                     self.photo_layers(path)[0].is_some_and(|frame| {
                         frame.request.framing_preview == framed
                             && self.multi_edit.settings(path).is_some_and(|settings| {
                                 frame.request.settings.recipe.crop == settings.crop
+                                    && frame.request.settings.recipe.rotation == settings.rotation
                             })
                     })
                 });
@@ -380,15 +463,6 @@ impl App {
         })
     }
 
-    /// A displayed photo that is not an editing target.
-    fn smoke_multi_outside_editing(&self) -> std::path::PathBuf {
-        self.viewport_selection
-            .iter()
-            .find(|path| !self.edit_selection.contains(path))
-            .expect("a displayed photo outside the editing selection")
-            .clone()
-    }
-
     fn smoke_multi_assert(&self, smoke: &Smoke, target: &str) {
         if target == "multi-eight" {
             for path in &smoke.multi_paths {
@@ -414,30 +488,69 @@ impl App {
                 );
             }
         }
-        if target == "multi-crop-one" {
-            assert_eq!(
-                self.comparison_layout.tile_rects(),
-                smoke.multi_tiles,
-                "the arrangement holds while a framing tool is armed"
-            );
+        if target.starts_with("multi-empty") {
+            assert!(self.edit_selection.paths().is_empty());
+            let expected = if target == "multi-empty-crop" {
+                crate::photo_tools::Tool::Crop
+            } else {
+                crate::photo_tools::Tool::Rotate
+            };
+            assert_eq!(crate::photo_tools::selected(&self.context), expected);
+            for (path, recipe) in smoke.multi_paths.iter().zip(&smoke.multi_expected) {
+                assert!(self.frames(path));
+                assert_eq!(self.multi_edit.settings(path), Some(recipe));
+            }
         }
-        if CROP_TARGETS.contains(&target) {
+        if target.starts_with("multi-crop") {
+            assert_eq!(self.edit_selection.paths(), &smoke.multi_paths[..2]);
+            assert_eq!(self.selected.as_ref(), smoke.multi_paths.get(1));
             assert_eq!(self.viewport_selection.len(), 8);
-            let outside = self.smoke_multi_outside_editing();
-            for path in &self.viewport_selection {
-                assert_eq!(
-                    self.frames(path),
-                    target != "multi-crop-done",
-                    "every displayed photo shows the armed tool: {}",
-                    path.display()
-                );
-                let cropped = target == "multi-crop-one" && *path == outside;
-                assert_eq!(
-                    self.multi_edit.settings(path).unwrap().crop.bounds == CROPPED_BOUNDS,
-                    cropped,
-                    "only the photo that was cropped changed: {}",
-                    path.display()
-                );
+            if target != "multi-crop" && target != "multi-crop-done" {
+                assert_eq!(self.comparison_layout.tile_rects(), smoke.multi_tiles);
+            }
+            let outside = &smoke.multi_paths[2];
+            for (index, path) in smoke.multi_paths.iter().enumerate() {
+                assert_eq!(self.frames(path), target != "multi-crop-done");
+                let mut expected = smoke.multi_expected[index].clone();
+                let actual = self.multi_edit.settings(path).unwrap();
+                if path == outside && target != "multi-crop-done" {
+                    expected.crop.aspect = Aspect::Unconstrained;
+                    if target != "multi-crop" {
+                        let [width, _] = self.camera_extent(path).unwrap();
+                        let right = actual.crop.bounds[2];
+                        assert!((right - f64::from(RIGHT_EDGE)).abs() <= 1. / f64::from(width));
+                        expected.crop.bounds[2] = right;
+                    }
+                }
+                if index < 2 {
+                    match target {
+                        "multi-crop" | "multi-crop-one" if index == 0 => {
+                            expected.rotation.turns = 1;
+                            expected.crop.bounds = FIRST_CROP;
+                            expected.crop.aspect = Aspect::Unconstrained;
+                        }
+                        "multi-crop-turn" => {
+                            expected.rotation.turns = if index == 0 { 2 } else { 1 };
+                            if index == 0 {
+                                expected.crop.bounds = [0.125, 0.125, 0.75, 0.75];
+                                expected.crop.aspect = Aspect::Unconstrained;
+                            }
+                        }
+                        "multi-crop-rotation-reset" if index == 0 => {
+                            expected.crop.bounds = [0.25, 0.25, 0.875, 0.875];
+                            expected.crop.aspect = Aspect::Unconstrained;
+                        }
+                        "multi-crop-square" => {
+                            let [l, t, r, b] =
+                                actual.crop.pixels(self.camera_extent(path).unwrap());
+                            assert!((r - l).abs_diff(b - t) <= 1);
+                            expected.crop.aspect = Aspect::Ratio([1., 1.]);
+                            expected.crop.bounds = actual.crop.bounds;
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(actual, &expected, "{target} {}", path.display());
             }
         }
         if target.starts_with("multi-") && target != "multi-open" {
@@ -524,6 +637,18 @@ impl App {
                 "removing another target or showing Before lost its latest edits"
             );
         }
+        if target == "multi-choice" {
+            for path in &smoke.multi_paths {
+                assert_eq!(
+                    self.multi_edit
+                        .settings(path)
+                        .unwrap()
+                        .photographic
+                        .base_response,
+                    foveonic::render::BaseResponse::Natural
+                );
+            }
+        }
         if target == "multi-space" {
             assert_eq!(
                 crate::photo_tools::selected(&self.context),
@@ -533,7 +658,6 @@ impl App {
     }
 
     fn smoke_multi_enter(&mut self, ctx: &egui::Context, smoke: &mut Smoke) {
-        use crate::multi_edit_controls::{Edit, Mapping, NumberChange};
         let target = smoke.targets[smoke.index];
         match target {
             "final" => {}
@@ -568,68 +692,115 @@ impl App {
                 self.smoke_multi_click(ctx, smoke, 1, egui::Modifiers::ALT)
             }
             "multi-relative" | "multi-remove" => {
-                let delta = if target == "multi-relative" {
-                    0.25
+                let direction = if target == "multi-relative" {
+                    slider::Direction::Forward
                 } else {
-                    -0.125
+                    slider::Direction::Backward
                 };
-                let edit = Edit::Number {
-                    pointer: "/exposure".into(),
-                    change: NumberChange::Relative(delta),
-                    range: [-4., 4.],
-                    mapping: Mapping::Identity,
-                };
-                assert!(self.edit_editing(&crate::multi_edit_runtime::Change::Fields(vec![edit])));
-                for path in self.edit_selection.paths() {
-                    let index = smoke
-                        .multi_paths
-                        .iter()
-                        .position(|candidate| candidate == path)
-                        .unwrap();
-                    smoke.multi_expected[index] = self.multi_edit.settings(path).unwrap().clone();
-                }
-                self.submit_photos();
-                if target == "multi-relative" {
-                    // Viewing A preserves the two-target subset before removing B.
-                    if self.selected.as_ref() != smoke.multi_paths.first() {
-                        self.select(smoke.multi_paths[0].clone(), true);
-                    }
-                } else {
-                    self.smoke_multi_click(ctx, smoke, 1, egui::Modifiers::ALT);
-                }
+                smoke.multi_drag = Some(
+                    slider::Drag::start(
+                        self,
+                        "/exposure",
+                        6,
+                        0.1,
+                        true,
+                        slider::Pattern::Forward,
+                        direction,
+                        &mut smoke.direct_events,
+                    )
+                    .expect("Exposure is visible for both editing targets"),
+                );
             }
-            "multi-crop" => crate::photo_tools::select(ctx, crate::photo_tools::Tool::Crop),
+            "multi-crop" => {
+                let first = &smoke.multi_paths[0];
+                let outside = &smoke.multi_paths[2];
+                for path in [first, outside] {
+                    let mut recipe = self.multi_edit.settings(path).unwrap().clone();
+                    recipe.crop.aspect = Aspect::Unconstrained;
+                    if path == first {
+                        recipe.crop.bounds = FIRST_CROP;
+                        recipe.rotation.turns = 1;
+                    }
+                    self.smoke_paste(std::slice::from_ref(path), &recipe);
+                }
+                smoke
+                    .direct_events
+                    .push_back(key(egui::Key::C, egui::Modifiers::NONE));
+            }
             "multi-crop-one" => {
-                let outside = self.smoke_multi_outside_editing();
-                let settings = self.multi_edit.settings(&outside).unwrap();
-                let crop = foveonic::crop::Crop {
-                    bounds: CROPPED_BOUNDS,
-                    aspect: foveonic::crop::Aspect::Unconstrained,
-                    ..settings.crop
-                };
                 smoke.multi_tiles = self.comparison_layout.tile_rects();
-                assert!(self.edit_framing(&outside, crop, settings.rotation));
+                let outside = &smoke.multi_paths[2];
+                let view = self.viewports.view(Some(outside));
+                let start = view.image_rectangles().unwrap().1.right_center() - egui::vec2(2., 0.);
+                let end = view.position_at_uv([RIGHT_EDGE, 0.5]).unwrap();
+                smoke.direct_events.extend([
+                    vec![egui::Event::PointerMoved(start), pointer(start, true)],
+                    vec![egui::Event::PointerMoved(end)],
+                    vec![pointer(end, false)],
+                ]);
+            }
+            "multi-crop-turn" => smoke
+                .direct_events
+                .push_back(key(egui::Key::ArrowRight, egui::Modifiers::COMMAND)),
+            "multi-crop-rotation-reset" | "multi-crop-square" | "multi-crop-reset" => {
+                let label = if target == "multi-crop-rotation-reset" {
+                    "Rotate options"
+                } else {
+                    "Crop options"
+                };
+                let snapshot = automation::snapshot().unwrap();
+                let button = snapshot
+                    .buttons
+                    .iter()
+                    .find(|b| b.label == label && b.enabled)
+                    .unwrap();
+                automation::reveal(Some(label));
+                choices::click(smoke, button.rect);
             }
             "multi-crop-done" => {
-                // Later steps compare every photo with its expected settings.
-                let outside = self
-                    .viewport_selection
-                    .iter()
-                    .find(|path| {
-                        self.multi_edit
-                            .settings(path)
-                            .is_some_and(|settings| settings.crop.bounds == CROPPED_BOUNDS)
-                    })
-                    .expect("the cropped photo")
-                    .clone();
-                let settings = self.multi_edit.settings(&outside).unwrap();
-                let rotation = settings.rotation;
-                assert!(self.edit_framing(&outside, Default::default(), rotation));
-                crate::photo_tools::pointer(ctx);
+                let outside = &smoke.multi_paths[2];
+                let point = self
+                    .viewports
+                    .view(Some(outside))
+                    .position_at_uv([0.2, 0.5])
+                    .unwrap();
+                for pressed in [true, false, true, false] {
+                    smoke.direct_events.push_back(vec![
+                        egui::Event::PointerMoved(point),
+                        pointer(point, pressed),
+                    ]);
+                }
+                smoke
+                    .direct_events
+                    .push_back(key(egui::Key::V, egui::Modifiers::NONE));
             }
             "multi-before" => self.toggle_before(crate::editor::Rendition::Camera),
             "multi-current" => self.toggle_before(crate::editor::Rendition::Camera),
+            "multi-empty-crop" => {
+                for index in [0, 1] {
+                    self.smoke_multi_click(ctx, smoke, index, egui::Modifiers::ALT);
+                }
+                // The click applies at the start of the next frame, after shortcut capture.
+                smoke.direct_events.push_back(vec![]);
+                smoke
+                    .direct_events
+                    .push_back(key(egui::Key::C, egui::Modifiers::NONE));
+            }
+            "multi-empty-rotate" => {
+                smoke
+                    .direct_events
+                    .push_back(key(egui::Key::R, egui::Modifiers::NONE));
+                smoke
+                    .direct_events
+                    .push_back(key(egui::Key::ArrowLeft, egui::Modifiers::COMMAND));
+                smoke
+                    .direct_events
+                    .push_back(key(egui::Key::D, egui::Modifiers::NONE));
+            }
             "multi-shift" => {
+                smoke
+                    .direct_events
+                    .push_back(key(egui::Key::V, egui::Modifiers::NONE));
                 // Shift follows the drawn tile order, which can differ from
                 // browser order when photographs have different aspect ratios.
                 assert_eq!(smoke.multi_paths.len(), 8);
@@ -657,19 +828,11 @@ impl App {
             }
             "multi-choice" => {
                 crate::photo_tools::pointer(ctx);
-                let edit = Edit::Assign {
-                    pointer: "/photographic/base_response".into(),
-                    value: serde_json::to_value(foveonic::render::BaseResponse::Natural).unwrap(),
-                };
-                assert!(self.edit_editing(&crate::multi_edit_runtime::Change::Fields(vec![edit])));
-                for (index, path) in smoke.multi_paths.iter().enumerate() {
-                    smoke.multi_expected[index] = self.multi_edit.settings(path).unwrap().clone();
-                    assert_eq!(
-                        smoke.multi_expected[index].photographic.base_response,
-                        foveonic::render::BaseResponse::Natural
-                    );
+                for (expected, path) in smoke.multi_expected.iter_mut().zip(&smoke.multi_paths) {
+                    *expected = self.multi_edit.settings(path).unwrap().clone();
+                    expected.photographic.base_response = foveonic::render::BaseResponse::Natural;
                 }
-                self.submit_photos();
+                automation::reveal(Some(ADAPTIVE));
             }
             _ => unreachable!("unknown multi-edit smoke step"),
         }
@@ -945,6 +1108,27 @@ impl App {
         smoke.multi_sweep_started = Some(started);
         true
     }
+}
+
+fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    [true, false]
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+        .into()
 }
 
 fn space_key(pressed: bool) -> egui::Event {

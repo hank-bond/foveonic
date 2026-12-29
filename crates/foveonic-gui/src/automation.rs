@@ -11,7 +11,14 @@ pub(crate) struct Text {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub(crate) struct PhotoField {
+    pub photo: String,
+    pub pointer: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Control {
+    pub fields: Vec<PhotoField>,
     pub pointer: Option<String>,
     pub mapping: crate::multi_edit_controls::Mapping,
     pub label: String,
@@ -49,6 +56,23 @@ pub(crate) struct Choice {
     pub visible: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct MixDot {
+    pub weights: [f32; 3],
+    pub photos: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Mixer {
+    pub pointer: &'static str,
+    pub dots: Vec<MixDot>,
+    pub active: Vec<String>,
+    pub rect: [f32; 4],
+    pub enabled: bool,
+    pub visible: bool,
+    pub dragging: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Snapshot {
     pub time_seconds: f64,
@@ -59,6 +83,7 @@ pub(crate) struct Snapshot {
     pub panel: Option<[f32; 4]>,
     pub controls: Vec<Control>,
     pub buttons: Vec<Button>,
+    pub mixer: Option<Mixer>,
     pub choices: Vec<Choice>,
 }
 
@@ -103,6 +128,28 @@ pub(crate) fn panel(rect: egui::Rect) {
 
 pub(crate) fn snapshot() -> Option<Snapshot> {
     OBSERVATION.with(|slot| slot.borrow().clone())
+}
+
+pub(crate) fn mixer(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    pointer: &'static str,
+    dots: Vec<MixDot>,
+    active: Vec<String>,
+) {
+    OBSERVATION.with(|slot| {
+        if let Some(snapshot) = slot.borrow_mut().as_mut() {
+            snapshot.mixer = Some(Mixer {
+                pointer,
+                dots,
+                active,
+                rect: rectangle(response.rect),
+                enabled: response.enabled(),
+                visible: ui.clip_rect().contains(response.rect.center()),
+                dragging: response.dragged(),
+            });
+        }
+    });
 }
 
 pub(crate) fn button(label: &str, response: &egui::Response) {
@@ -217,7 +264,7 @@ pub(crate) fn choice(
 pub(crate) struct ControlInput<'a> {
     pub dragging: bool,
     pub label: &'a str,
-    pub pointer: Option<String>,
+    pub fields: Vec<PhotoField>,
     pub mapping: crate::multi_edit_controls::Mapping,
     pub slider: &'a egui::Response,
     pub readout: &'a egui::Response,
@@ -227,23 +274,24 @@ pub(crate) struct ControlInput<'a> {
     pub mixed: bool,
 }
 
-fn reveal_matches(target: Option<&str>, pointer: Option<&str>, label: &str) -> bool {
-    target.is_some_and(|target| Some(target) == pointer || target == label)
+fn reveal_matches(target: Option<&str>, fields: &[PhotoField], label: &str) -> bool {
+    target.is_some_and(|id| id == label || fields.iter().any(|field| field.pointer == id))
 }
 
 pub(crate) fn control(ui: &egui::Ui, input: ControlInput<'_>) {
     if !enabled() {
         return;
     }
+    let pointer = input
+        .fields
+        .first()
+        .map(|f| &f.pointer)
+        .filter(|id| input.fields.iter().all(|f| f.pointer == **id))
+        .cloned();
     let visible = ui.clip_rect().contains(input.slider.rect.center());
     if !visible
-        && REVEAL.with(|target| {
-            reveal_matches(
-                target.borrow().as_deref(),
-                input.pointer.as_deref(),
-                input.label,
-            )
-        })
+        && REVEAL
+            .with(|target| reveal_matches(target.borrow().as_deref(), &input.fields, input.label))
     {
         ui.scroll_to_rect_animation(
             input.slider.rect,
@@ -263,7 +311,8 @@ pub(crate) fn control(ui: &egui::Ui, input: ControlInput<'_>) {
     OBSERVATION.with(|slot| {
         if let Some(snapshot) = slot.borrow_mut().as_mut() {
             snapshot.controls.push(Control {
-                pointer: input.pointer,
+                pointer,
+                fields: input.fields,
                 mapping: input.mapping,
                 label: input.label.to_owned(),
                 slider: rectangle(input.slider.rect),
@@ -291,19 +340,15 @@ mod choice_tests {
     use crate::DiscardTextures as _;
     #[test]
     fn slider_reveal_matches_pointer_or_label_without_matching_missing_targets() {
-        assert!(reveal_matches(
-            Some("/exposure"),
-            Some("/exposure"),
-            "Exposure"
-        ));
-        assert!(reveal_matches(Some("Exposure"), None, "Exposure"));
-        assert!(!reveal_matches(Some("/exposure"), None, "Exposure"));
-        assert!(!reveal_matches(None, None, "Exposure"));
-        assert!(!reveal_matches(
-            Some("Contrast"),
-            Some("/exposure"),
-            "Exposure"
-        ));
+        let fields = ["/a", "/b"].map(|id| PhotoField {
+            photo: id.into(),
+            pointer: id.into(),
+        });
+        assert!(reveal_matches(Some("/b"), &fields, "Amount"));
+        assert!(reveal_matches(Some("Amount"), &[], "Amount"));
+        assert!(!reveal_matches(Some("/a"), &[], "Amount"));
+        assert!(!reveal_matches(None, &[], "Amount"));
+        assert!(!reveal_matches(Some("Contrast"), &fields, "Amount"));
     }
     #[test]
     fn records_checkbox_paint_and_state() {

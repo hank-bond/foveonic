@@ -117,7 +117,7 @@ fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
                 "Portrait"
             },
         );
-        settings.recipe.highlight_amount = Some(0.4);
+        settings.recipe.highlight_threshold = Some(0.4);
         let full = engine
             .render(session.source(), &settings, &mut Profile::default())
             .unwrap();

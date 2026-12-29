@@ -32,9 +32,9 @@ pub struct Adjustment {
 }
 impl Adjustment {
     pub(crate) fn validate(self) -> Result<()> {
-        if !(-1. ..=1.).contains(&self.hue)
+        if !Controls::HUE_LIGHTNESS_RANGE.contains(&self.hue)
             || !super::perceptual_grade::Controls::SATURATION_RANGE.contains(&self.saturation)
-            || !(-1. ..=1.).contains(&self.lightness)
+            || !Controls::HUE_LIGHTNESS_RANGE.contains(&self.lightness)
         {
             return Err(
                 "Color Range requires Hue/Lightness in -1..1 and Saturation in -1..2".into(),
@@ -53,6 +53,7 @@ pub struct Controls {
     pub advanced: super::advanced_color::Controls,
 }
 impl Controls {
+    pub const HUE_LIGHTNESS_RANGE: std::ops::RangeInclusive<f32> = -1. ..=1.;
     pub const LABELS: [&'static str; 9] = [
         "Red",
         "Orange",

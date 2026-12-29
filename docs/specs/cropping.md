@@ -13,6 +13,8 @@ C must activate Crop and V must return to Pointer, while respecting focused text
 
 Offer Unconstrained, Original and common aspect ratios, a crop-orientation switch, reset, and adding/removing named custom ratios. Custom ratios belong to application preferences. The selected constraint and rectangle belong to the photograph. Removing a custom preset must preserve that ratio in photographs already using it.
 
+Changing the photograph’s rotation during a crop drag cancels the unfinished drag. The new orientation keeps the committed framing even if the previous bounds covered the full frame.
+
 Save the rectangle in normalized coordinates relative to the camera's active, oriented image, with rotation providing its available interior frame. Missing crop data means the complete photograph. Cropping must compose with camera orientation, reduced previews and existing output resizing. Apply the crop before requested output resizing. Keep the original working pixels intact and reuse the existing GPU view and export samplers. All photographic formats and DNG must honor the same framing.
 
 While editing the crop, only presentation expands to the complete photograph. This transient view must not enter saved edits, browser preview caches or exports. Scope and navigator geometry must match the displayed view. Smart must retain the previous image while preparing shared framing and use a complete frame for its editing plane. Regional detail outside framing must map into the correct crop coordinates. Other on-image tools must not stay active simultaneously.

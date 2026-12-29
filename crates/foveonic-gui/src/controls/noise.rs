@@ -1,26 +1,19 @@
 //! Composes Noise and Detail from the controls offered by the editing selection.
-use super::common::{self, adjustment_row, LabelColumn, RowControls};
-use super::sections::{rows, section, Group};
+use super::common::{self, LabelColumn, RowControls};
+use super::sections::{participant_rows, section, Group};
 use crate::{
     help,
-    multi_edit_controls::{self as panel, field, Binding, Targets},
+    multi_edit_controls::{field, Adjustment, Targets},
     preferences::EditingSection,
 };
 use eframe::egui;
 use foveonic::{
     noise::TextureControls,
     render::{
-        BandingAxisControls, BandingBand, MerrillBandingControls, MerrillBandingMethod,
-        MerrillNoiseMethod, MerrillSpeckleControls, Noise, Recipe, Restoration,
-        ShadowNeutralizeControls,
+        BandingAxisControls, MerrillBandingControls, MerrillBandingMethod, MerrillSpeckleControls,
+        MerrillSpeckleMethod, Noise, Recipe, ShadowNeutralizeControls,
     },
 };
-
-fn method_count(ui: &mut egui::Ui, group: &Targets, total: usize) {
-    if group.len() < Targets::current(ui.ctx()).len() {
-        ui.weak(format!("Method · {}/{total}", group.len()));
-    }
-}
 
 pub(super) fn detail(ui: &mut egui::Ui) -> bool {
     section(
@@ -28,29 +21,25 @@ pub(super) fn detail(ui: &mut egui::Ui) -> bool {
         EditingSection::Detail,
         "Detail",
         field::DETAIL_ENABLED,
-        |s| s.detail.restoration.enabled,
-        |ui, group, total| {
+        |ui, group| {
             ui.add_enabled_ui(group.enabled(), |ui| {
                 let visible = group.visible();
                 let texture = visible.supporting(TextureControls::FINE.id);
-                let mut changed = rows(ui, &texture, total, super::merrill::texture);
-                let smooth = Binding::ByRendering {
-                    color: Restoration::COLOR_SMOOTH_CRISP.id,
-                    monochrome: Restoration::MONOCHROME_SMOOTH_CRISP.id,
-                };
-                let group = visible.filter(|t| t.offers(smooth.for_target(t)));
-                changed |= rows(ui, &group, total, |ui, _| {
-                    panel::field(ui, smooth, |ui| {
-                        let mut value = panel::first_number(ui.ctx()).unwrap_or_default() as f32;
-                        common::stepped_adjustment(
-                            ui,
-                            "Smooth / Crisp",
-                            &mut value,
-                            0. ..=1.,
-                            0.5,
-                            1. / 6.,
-                        )
-                    })
+                let mut changed = participant_rows(ui, &texture, |ui| texture_rows(ui, &texture));
+                let smooth = visible.filter(|t| field::SMOOTH_CRISP.offered_by(t));
+                changed |= participant_rows(ui, &smooth, |ui| {
+                    common::draw_adjustment(
+                        ui,
+                        Adjustment::bound(&smooth, field::SMOOTH_CRISP),
+                        "Smooth / Crisp",
+                        None,
+                        RowControls {
+                            step: Some(1. / 6.),
+                            ..Default::default()
+                        },
+                    )
+                    .1
+                    .changed
                 });
                 changed
             })
@@ -65,418 +54,280 @@ pub(super) fn show(ui: &mut egui::Ui) -> bool {
         EditingSection::Noise,
         "Noise",
         field::NOISE_ENABLED,
-        |s| s.noise.enabled,
         noise_rows,
     )
 }
 
-fn noise_rows(ui: &mut egui::Ui, group: &Group, total: usize) -> bool {
+fn noise_rows(ui: &mut egui::Ui, group: &Group) -> bool {
     let mut changed = false;
     let column = LabelColumn::new(ui);
     let visible = group.visible();
     let method = visible.supporting(Noise::METHOD.id);
     let short = !method.is_empty();
     ui.add_enabled_ui(group.enabled(), |ui| {
-        changed |= rows(ui, &method, total, |ui, s| noise_method(ui, s, column));
+        if short {
+            changed |= ui
+                .horizontal(|ui| {
+                    let label = column.label(ui, "Method");
+                    field::NOISE_METHOD.dropdown(ui, &method, "Merrill noise method", Some(label))
+                })
+                .inner;
+        }
         let color = visible.matching(|s| !s.is_monochrome());
-        let chroma = color.supporting(Noise::CHROMA.id);
-        changed |= rows(ui, &chroma, total, |ui, s| {
-            let mut changed = column.parameter(
-                ui,
-                Noise::CHROMA.id,
-                (
-                    "Chroma noise",
-                    if short { "Chroma" } else { "Chroma noise" },
-                ),
-                &mut Noise::CHROMA.read(&s.noise),
-                0..=4,
-                2,
-            );
-            changed |= column.parameter(
-                ui,
-                Noise::COLOR_LUMINANCE.id,
-                ("Luma noise", if short { "Luma" } else { "Luma noise" }),
-                &mut Noise::COLOR_LUMINANCE.read(&s.noise),
-                0..=4,
-                2,
-            );
-            changed
-        });
-        let mono = visible
-            .matching(Recipe::is_monochrome)
-            .supporting(Noise::MONOCHROME_LUMINANCE.id);
-        changed |= rows(ui, &mono, total, |ui, s| {
-            column.parameter(
-                ui,
-                Noise::MONOCHROME_LUMINANCE.id,
-                ("Mono noise", "Mono noise"),
-                &mut Noise::MONOCHROME_LUMINANCE.read(&s.noise),
-                0..=4,
-                2,
-            )
-        });
-        changed |= rows(
+        changed |= column.amount(
             ui,
-            &color.supporting(ShadowNeutralizeControls::STRENGTH.id),
-            total,
-            |ui, s| neutralize_shadows(ui, s, column),
+            &color,
+            Noise::CHROMA,
+            (
+                "Chroma noise",
+                if short { "Chroma" } else { "Chroma noise" },
+            ),
         );
+        changed |= column.amount(
+            ui,
+            &color,
+            Noise::COLOR_LUMINANCE,
+            ("Luma noise", if short { "Luma" } else { "Luma noise" }),
+        );
+        let mono = visible.matching(Recipe::is_monochrome);
+        changed |= column.amount(
+            ui,
+            &mono,
+            Noise::MONOCHROME_LUMINANCE,
+            ("Mono noise", "Mono noise"),
+        );
+        let shadows = color.supporting(ShadowNeutralizeControls::STRENGTH.id);
+        changed |= participant_rows(ui, &shadows, |ui| neutralize_shadows(ui, &shadows, column));
     });
-    let speckle = group.all.supporting(field::SPECKLES_ENABLED.id());
-    let available = speckle.filter(|t| {
+
+    // Classic can edit Speckles independently of the Noise switch.
+    let all = group.all.supporting(field::SPECKLES_ENABLED.field.id());
+    let active = all.filter(|t| {
         t.camera
             .as_ref()
             .is_some_and(|m| t.settings.speckles_active(m.record().family))
     });
-    let speckles_group = Group {
-        all: speckle,
-        active: available,
-    };
+    let available = Group { all, active };
     changed |= ui
-        .add_enabled_ui(speckles_group.enabled(), |ui| {
-            rows(ui, speckles_group.visible(), total, |ui, s| {
-                speckles(ui, s, column, total)
-            })
+        .add_enabled_ui(available.enabled(), |ui| {
+            let targets = available.visible();
+            participant_rows(ui, targets, |ui| speckles(ui, targets, column))
         })
         .inner;
-    let band = visible.supporting(field::BANDING_ENABLED.id());
+    let band = Group::for_switch(visible, &field::BANDING_ENABLED);
     changed |= ui
         .add_enabled_ui(group.enabled(), |ui| {
-            rows(ui, &band, total, |ui, s| banding(ui, s, column, total))
+            participant_rows(ui, &band.all, |ui| banding(ui, &band, column))
         })
         .inner;
     changed
 }
 
-fn choice_menu<T: Copy + PartialEq + serde::Serialize>(
-    ui: &mut egui::Ui,
-    id: &str,
-    help_key: &str,
-    pointer: &str,
-    selected: T,
-    choices: &[(T, &str)],
-) -> bool {
-    let label = choices
-        .iter()
-        .find(|(value, _)| *value == selected)
-        .unwrap()
-        .1;
-    crate::multi_edit_controls::choice(ui, pointer, selected, |ui, selected| {
-        let combo = egui::ComboBox::from_id_salt(id)
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(label);
-        let mut changed = false;
-        let response = crate::widgets::dropdown(ui, combo, |ui| {
-            for &(value, label) in choices {
-                changed |= crate::widgets::menu_value(ui, selected, value, label).changed();
-            }
-        });
-        help::control(response.response, help_key);
-        changed
-    })
-}
-
-fn noise_method(ui: &mut egui::Ui, settings: &Recipe, column: LabelColumn) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        help::control(column.label(ui, "Method"), "Merrill noise method");
-        let methods = [
-            (MerrillNoiseMethod::Reference, "Camera"),
-            (MerrillNoiseMethod::MultiscaleRows, "Multiscale: Rows"),
-            (
-                MerrillNoiseMethod::MultiscaleRowsAndColumns,
-                "Multiscale: Rows + Columns",
-            ),
-        ];
-        changed |= choice_menu(
-            ui,
-            "merrill-noise-method",
-            "Merrill noise method",
-            Noise::METHOD.id,
-            settings.noise.method,
-            &methods,
-        );
-    });
-    changed
-}
-
-fn neutralize_shadows(ui: &mut egui::Ui, settings: &Recipe, column: LabelColumn) -> bool {
-    let controls = &settings.noise.neutralize_shadows;
-    let defaults = ShadowNeutralizeControls::default();
-    let row = |ui: &mut egui::Ui,
-               input: foveonic::render::controls::Input<ShadowNeutralizeControls, f32>,
-               labels,
-               range| {
-        column.parameter(
-            ui,
-            input.id,
-            labels,
-            &mut input.read(controls),
-            range,
-            input.read(&defaults),
-        )
-    };
+fn neutralize_shadows(ui: &mut egui::Ui, targets: &Targets, column: LabelColumn) -> bool {
+    use ShadowNeutralizeControls as Shadow;
     let mut changed = false;
     crate::widgets::parameter_group(ui, |ui| {
-        changed |= row(
+        changed |= column.amount(
             ui,
-            ShadowNeutralizeControls::STRENGTH,
+            targets,
+            Shadow::STRENGTH,
             ("Neutralize shadows", "Neutralize"),
-            ShadowNeutralizeControls::STRENGTH_RANGE,
         );
-        crate::widgets::disclosure(
-            ui,
-            egui::CollapsingHeader::new("Neutral Range").id_salt("shadow-neutrality-options"),
-            |ui| {
-                changed |= row(
-                    ui,
-                    ShadowNeutralizeControls::SHADOW_EV,
-                    ("Shadow limit", "Shadow limit"),
-                    ShadowNeutralizeControls::SHADOW_EV_RANGE,
-                );
-                changed |= row(
-                    ui,
-                    ShadowNeutralizeControls::COLOR_TOLERANCE,
-                    ("Color tolerance", "Color tolerance"),
-                    ShadowNeutralizeControls::COLOR_TOLERANCE_RANGE,
-                );
-                changed |= row(
-                    ui,
-                    ShadowNeutralizeControls::HUE_WIDTH,
-                    ("Hue width", "Hue width"),
-                    ShadowNeutralizeControls::HUE_WIDTH_RANGE,
-                );
-            },
-        );
+        super::sections::disclosure(ui, "Neutral Range", |ui| {
+            for (input, label) in [
+                (Shadow::SHADOW_EV, "Shadow limit"),
+                (Shadow::COLOR_TOLERANCE, "Color tolerance"),
+                (Shadow::HUE_WIDTH, "Hue width"),
+            ] {
+                changed |= column.amount(ui, targets, input, (label, label));
+            }
+        });
     });
     changed
 }
 
-fn switch_state(ui: &egui::Ui, field: panel::Field<bool>, value: bool) -> Option<bool> {
-    (!panel::different(ui.ctx(), field.id())).then_some(value)
-}
-
-fn speckles(ui: &mut egui::Ui, settings: &Recipe, column: LabelColumn, total: usize) -> bool {
-    use foveonic::render::MerrillSpeckleMethod;
-    let all = Targets::current(ui.ctx());
-    let methods = all.supporting(MerrillSpeckleControls::METHOD.id);
-    let switch = |ui: &mut egui::Ui| {
+fn speckles(ui: &mut egui::Ui, all: &Targets, column: LabelColumn) -> bool {
+    let switch = field::SPECKLES_ENABLED;
+    let group = Group::for_switch(all, &switch);
+    let toggle = |ui: &mut egui::Ui| {
         help::control(
-            column.switch(
-                ui,
-                "Speckles",
-                field::SPECKLES_ENABLED,
-                switch_state(ui, field::SPECKLES_ENABLED, settings.noise.speckles.enabled),
-            ),
+            column.switch(ui, "Speckles", switch.field, group.switch_value()),
             "Speckles",
         )
         .changed()
     };
+    let methods = group.all.supporting(MerrillSpeckleControls::METHOD.id);
     if methods.is_empty() {
-        return switch(ui);
+        return toggle(ui);
     }
+    let methods = Group::new(methods, switch.enabled);
+    let visible = methods.visible();
     let mut changed = false;
     crate::widgets::parameter_group(ui, |ui| {
-        let group = Group::new(methods, |s| s.noise.speckles.enabled);
-        let visible = group.visible();
-        method_count(ui, visible, total);
         ui.horizontal(|ui| {
-            changed |= switch(ui);
+            changed |= toggle(ui);
             changed |= ui
-                .add_enabled_ui(group.enabled(), |ui| {
-                    visible.show(ui, |ui| {
-                        let s = &visible.first().unwrap().settings;
-                        choice_menu(
-                            ui,
-                            "speckle-method",
-                            "Speckle method",
-                            MerrillSpeckleControls::METHOD.id,
-                            s.noise.speckles.method,
-                            &[
-                                (MerrillSpeckleMethod::Reference, "Camera"),
-                                (MerrillSpeckleMethod::Compact, "Compact"),
-                            ],
-                        )
-                    })
+                .add_enabled_ui(methods.enabled(), |ui| {
+                    field::SPECKLE_METHOD.dropdown(ui, visible, "Speckle method", None)
                 })
                 .inner;
         });
-        ui.add_enabled_ui(group.enabled(), |ui| {
-            visible.show(ui, |ui| {
-                let s = &visible.first().unwrap().settings;
-                let speckles = &s.noise.speckles;
-                changed |= column.parameter(
-                    ui,
-                    MerrillSpeckleControls::THRESHOLD.id,
-                    ("Speckle threshold", "Threshold"),
-                    &mut MerrillSpeckleControls::THRESHOLD.read(speckles),
-                    speckles.threshold_range(),
-                    MerrillSpeckleControls::default().threshold,
-                );
-                let compact =
-                    visible.matching(|s| s.noise.speckles.method == MerrillSpeckleMethod::Compact);
-                changed |= rows(ui, &compact, total, |ui, s| {
-                    ui.horizontal(|ui| {
-                        help::control(column.label(ui, "Size"), "Speckle size");
-                        choice_menu(
-                            ui,
-                            "speckle-size",
-                            "Speckle size",
-                            MerrillSpeckleControls::SIZE.id,
-                            s.noise.speckles.size,
-                            &[(3, "3"), (5, "5"), (7, "7")],
-                        )
+        ui.add_enabled_ui(methods.enabled(), |ui| {
+            changed |= column.amount(
+                ui,
+                visible,
+                MerrillSpeckleControls::THRESHOLD,
+                ("Speckle threshold", "Threshold"),
+            );
+            let compact =
+                visible.matching(|s| s.noise.speckles.method == MerrillSpeckleMethod::Compact);
+            if !compact.is_empty() {
+                changed |= ui
+                    .horizontal(|ui| {
+                        let label = column.label(ui, "Size");
+                        field::SPECKLE_SIZE.dropdown(ui, &compact, "Speckle size", Some(label))
                     })
-                    .inner
-                });
-            })
+                    .inner;
+            }
         });
     });
     changed
 }
 
-fn banding(ui: &mut egui::Ui, settings: &Recipe, column: LabelColumn, total: usize) -> bool {
-    let all = Targets::current(ui.ctx());
-    let group = Group::new(all, |s| s.noise.banding.enabled);
+fn banding(ui: &mut egui::Ui, group: &Group, column: LabelColumn) -> bool {
     let visible = group.visible();
     let mut changed = false;
     crate::widgets::parameter_group(ui, |ui| {
-        method_count(ui, visible, total);
         ui.horizontal(|ui| {
             changed |= help::control(
                 column.switch(
                     ui,
                     "Banding",
-                    field::BANDING_ENABLED,
-                    switch_state(ui, field::BANDING_ENABLED, settings.noise.banding.enabled),
+                    field::BANDING_ENABLED.field,
+                    group.switch_value(),
                 ),
                 "Banding enabled",
             )
             .changed();
             changed |= ui
                 .add_enabled_ui(group.enabled(), |ui| {
-                    visible.show(ui, |ui| {
-                        let s = &visible.first().unwrap().settings;
-                        choice_menu(
-                            ui,
-                            "banding-method",
-                            "Banding method",
-                            MerrillBandingControls::METHOD.id,
-                            s.noise.banding.method,
-                            &[
-                                (MerrillBandingMethod::Reference, "Camera"),
-                                (MerrillBandingMethod::Directional, "Directional"),
-                            ],
-                        )
-                    })
+                    field::BANDING_METHOD.dropdown(ui, visible, "Banding method", None)
                 })
                 .inner;
         });
         ui.add_enabled_ui(group.enabled(), |ui| {
-            visible.show(ui, |ui| {
-                let camera =
-                    visible.matching(|s| s.noise.banding.method == MerrillBandingMethod::Reference);
-                changed |= rows(ui, &camera, total, |ui, s| {
-                    let binding = Binding::ByRendering {
-                        color: MerrillBandingControls::COLOR_AMOUNT.id,
-                        monochrome: MerrillBandingControls::MONOCHROME_AMOUNT.id,
-                    };
-                    let mut changed = panel::field(ui, binding, |ui| {
-                        let mut value = panel::first_number(ui.ctx()).unwrap_or_default() as u32;
-                        column.adjustment(
-                            ui,
-                            (
-                                if camera.iter().all(|t| t.settings.is_monochrome()) {
-                                    "Mono banding"
-                                } else {
-                                    "Banding noise"
-                                },
-                                "Column strength",
-                            ),
-                            &mut value,
-                            0..=4,
-                            2,
-                        )
+            let camera =
+                visible.matching(|s| s.noise.banding.method == MerrillBandingMethod::Reference);
+            changed |= participant_rows(ui, &camera, |ui| {
+                let mut changed = column.bound_number(
+                    ui,
+                    (
+                        if camera.iter().all(|t| t.settings.is_monochrome()) {
+                            "Mono banding"
+                        } else {
+                            "Banding noise"
+                        },
+                        "Column strength",
+                    ),
+                    Adjustment::bound(&camera, field::COLUMN_STRENGTH),
+                );
+                changed |= reference_row_offsets(ui, &camera);
+                changed
+            });
+            let directional =
+                visible.matching(|s| s.noise.banding.method == MerrillBandingMethod::Directional);
+            changed |= participant_rows(ui, &directional, |ui| {
+                let rows = MerrillBandingControls::ROWS.id;
+                let columns = MerrillBandingControls::COLUMNS.id;
+                let mut changed = false;
+                for (label, upright, quarter_turn) in [
+                    ("Horizontal bands", rows, columns),
+                    ("Vertical bands", columns, rows),
+                ] {
+                    super::sections::disclosure(ui, label, |ui| {
+                        changed |= band_axis(ui, &directional, column, upright, quarter_turn);
                     });
-                    changed |= reference_row_offsets(ui, s);
-                    changed
-                });
-                let directional = visible
-                    .matching(|s| s.noise.banding.method == MerrillBandingMethod::Directional);
-                changed |= rows(ui, &directional, total, |ui, _| {
-                    let rows = MerrillBandingControls::ROWS.id;
-                    let columns = MerrillBandingControls::COLUMNS.id;
-                    let mut changed = false;
-                    for (label, upright, quarter_turn) in [
-                        ("Horizontal bands", rows, columns),
-                        ("Vertical bands", columns, rows),
-                    ] {
-                        crate::widgets::disclosure(ui, egui::CollapsingHeader::new(label), |ui| {
-                            changed |= band_axis(ui, column, upright, quarter_turn);
-                        });
-                    }
-                    changed
-                });
-            })
+                }
+                changed
+            });
         });
     });
     changed
 }
 
-fn reference_row_offsets(ui: &mut egui::Ui, settings: &Recipe) -> bool {
+fn reference_row_offsets(ui: &mut egui::Ui, camera: &Targets) -> bool {
+    let switch = field::ROW_CORRECTION;
+    let group = Group::for_switch(camera, &switch);
     help::control(
         common::checkbox(
             ui,
             "Correct row offsets",
-            field::ROW_CORRECTION,
-            switch_state(
-                ui,
-                field::ROW_CORRECTION,
-                settings.noise.banding.row_correction,
-            ),
+            switch.field,
+            group.switch_value(),
         ),
         "Correct row offsets",
     )
     .changed()
 }
 
-fn band_axis(ui: &mut egui::Ui, column: LabelColumn, upright: &str, quarter_turn: &str) -> bool {
+fn band_axis(
+    ui: &mut egui::Ui,
+    targets: &Targets,
+    column: LabelColumn,
+    upright: &str,
+    quarter_turn: &str,
+) -> bool {
     let mut changed = false;
     for (index, label) in BandingAxisControls::LABELS.into_iter().enumerate() {
-        let binding = |field: &str| Binding::ByCaptureOrientation {
-            upright: format!("{upright}/bands/{index}/{field}"),
-            quarter_turn: format!("{quarter_turn}/bands/{index}/{field}"),
-        };
-        let default = BandingAxisControls::DEFAULT_BANDS[index];
+        let (strength, size) = field::band(upright, quarter_turn, index);
         ui.push_id(index, |ui| {
             crate::widgets::parameter_subgroup(ui, |ui| {
-                changed |= panel::field(ui, binding("strength"), |ui| {
-                    let mut value = panel::first_number(ui.ctx()).unwrap_or_default() as f32;
-                    column.adjustment(
-                        ui,
-                        ("Band strength", label),
-                        &mut value,
-                        BandingBand::STRENGTH_RANGE,
-                        default.strength,
-                    )
-                });
-                changed |= panel::field(ui, binding("size"), |ui| {
-                    let mut value = panel::first_number(ui.ctx()).unwrap_or_default() as u32;
-                    adjustment_row(
-                        ui,
-                        "Band size",
-                        &mut value,
-                        BandingBand::SIZE_RANGE,
-                        default.size,
-                        RowControls {
-                            step: Some(2.),
-                            step_origin: 1.,
-                            ..column.row_controls("Size")
-                        },
-                    )
-                });
+                changed |= column.bound_number(
+                    ui,
+                    ("Band strength", label),
+                    Adjustment::bound(targets, strength),
+                );
+                changed |= common::draw_adjustment(
+                    ui,
+                    Adjustment::bound(targets, size),
+                    "Band size",
+                    None,
+                    RowControls {
+                        step: Some(2.),
+                        step_origin: 1.,
+                        ..column.row_controls("Size")
+                    },
+                )
+                .1
+                .changed;
             });
+        });
+    }
+    changed
+}
+
+fn texture_rows(ui: &mut egui::Ui, targets: &Targets) -> bool {
+    let mut changed = false;
+    let column = common::LabelColumn::new(ui);
+    for (amount, size, name, short, size_name) in [
+        (
+            TextureControls::FINE,
+            TextureControls::FINE_SIZE,
+            "Fine detail",
+            "Fine",
+            "Fine size",
+        ),
+        (
+            TextureControls::COARSE,
+            TextureControls::COARSE_SIZE,
+            "Coarse detail",
+            "Coarse",
+            "Coarse size",
+        ),
+    ] {
+        crate::widgets::parameter_group(ui, |ui| {
+            changed |= column.amount(ui, targets, amount, (name, short));
+            changed |= column.amount(ui, targets, size, (size_name, "Size"));
         });
     }
     changed
@@ -511,7 +362,7 @@ mod tests {
                     Arc::new(target)
                 })
                 .collect();
-            multi_edit_controls::begin(ctx, targets, None);
+            multi_edit_controls::begin(ctx, targets);
             let output = ctx
                 .run_ui(
                     egui::RawInput {

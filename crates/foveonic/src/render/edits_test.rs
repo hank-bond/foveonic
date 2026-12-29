@@ -43,8 +43,7 @@ fn numeric_snapshots_leave_authored_automatic_choices_unchanged() {
 fn explicit_numeric_values_do_not_become_reset_values() {
     let mut settings = Recipe {
         exposure: -0.712345,
-        highlight_threshold_ev: Some(0.8),
-        highlight_amount: Some(0.42),
+        highlight_threshold: Some(0.8),
         ..Default::default()
     };
     settings.detail.sharpening.camera_amount = Some(0.37);
@@ -55,8 +54,7 @@ fn explicit_numeric_values_do_not_become_reset_values() {
     let numeric = numeric_settings(&settings, Some(&metadata.record), Some(&reset));
     assert_eq!(numeric, settings);
     assert_eq!(reset.detail.sharpening.camera_amount, Some(1.));
-    assert_eq!(reset.highlight_threshold_ev, Some(0.));
-    assert_eq!(reset.highlight_amount, Some(1.));
+    assert_eq!(reset.highlight_threshold, None);
     assert_eq!(reset.detail.restoration.monochrome_smooth_crisp, Some(0.5));
     assert!(reset.dehaze.shadow.is_none());
 }
@@ -89,10 +87,7 @@ fn family_defaults_overlay_capture_settings_and_other_families_keep_theirs() {
         applied.photographic.tone_method,
         PhotographicMethod::Universal
     );
-    assert_eq!(
-        applied.highlight_threshold_ev,
-        camera.highlight_threshold_ev
-    );
+    assert_eq!(applied.highlight_threshold, camera.highlight_threshold);
     assert!(defaults.configured(ProcessingFamily::Merrill));
     assert!(!defaults.configured(ProcessingFamily::Classic));
     // Defaults that choose a rendering start from that rendering's camera values.
@@ -187,7 +182,7 @@ fn recommendations_follow_camera_support_and_remain_visible_in_manual_mode() {
         recommendation("/detail/sharpening/camera_amount"),
         Some((false, Some(1.)))
     );
-    assert_eq!(recommendation("/highlight_threshold_ev"), None);
+    assert_eq!(recommendation("/highlight_threshold"), None);
     assert!(super::super::controls::find("/color_dq_gain").is_none());
 }
 

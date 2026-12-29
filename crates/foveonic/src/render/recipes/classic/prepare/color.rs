@@ -15,15 +15,12 @@ pub(crate) fn selected_camera(
     mut camera: [f64; 9],
     color_mode: &str,
 ) -> Result<[f64; 9]> {
-    if let Some(name) = metadata
-        .lists
-        .get("ColorModeCompensations")
-        .and_then(|list| {
-            list.names()
-                .find(|key| key.trim().eq_ignore_ascii_case(color_mode.trim()))
-                .and_then(|key| list.get(key))
-        })
-    {
+    if let Ok(name) = super::named(
+        metadata,
+        crate::render::controls::COLOR_MODE,
+        "ColorModeCompensations",
+        color_mode,
+    ) {
         let mode: [f64; 9] = metadata.fixed(name)?;
         if mode[0] != 0. {
             camera = multiply(camera, mode);

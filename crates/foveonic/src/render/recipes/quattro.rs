@@ -757,12 +757,13 @@ fn compose(
         &settings.recipe.white_balance
     };
 
-    let highlight_amount = if settings.parameters.processing_sections.corrections {
+    let highlight_threshold = if settings.parameters.processing_sections.corrections {
         settings
             .recipe
-            .highlight_amount
-            .or(metadata.record.choices.adjustments()?.highlight_correction)
-            .unwrap_or(1.)
+            .highlight_threshold
+            .unwrap_or(controls::default_threshold(
+                metadata.record.choices.adjustments()?,
+            ))
     } else {
         0.
     };
@@ -770,14 +771,14 @@ fn compose(
         monochrome::prepare_stage2(
             metadata,
             color_geometry.extent,
-            highlight_amount,
+            highlight_threshold,
             color_mode,
         )?
     } else {
         stage2::prepare(
             metadata,
             color_geometry.extent,
-            highlight_amount,
+            highlight_threshold,
             white_balance,
             color_mode,
         )?

@@ -1,8 +1,7 @@
 //! Applies queued editor actions, presets, resets and defaults through the existing editing session.
 
-use super::{menus::Action, Scope};
+use super::Scope;
 use crate::{
-    multi_edit_controls::{field, Edit},
     multi_edit_runtime::{Change, Runtime},
     App,
 };
@@ -13,102 +12,83 @@ use foveonic::render::{
 };
 use std::path::PathBuf;
 
+/// A panel gesture. Field edits carry the subset that participated in the gesture.
+#[derive(Clone)]
+pub enum Action {
+    Fields {
+        paths: Vec<PathBuf>,
+        edits: Vec<crate::multi_edit_controls::Edit>,
+    },
+    Reset(Scope, bool),
+    Apply(Scope, Entries),
+    Save(Scope),
+    Default(Scope),
+    ClearDefaults(foveonic::source::ProcessingFamily),
+    Delete(usize),
+    NoiseCalibration,
+}
+
 impl App {
-    pub(crate) fn apply_editor_actions(&mut self, ctx: &eframe::egui::Context) -> bool {
-        if self.editor_ui.actions.is_empty() {
-            return false;
-        }
-        // The menu edits the editing selection under the panel's rule: every photo is ready.
-        if !self.selection_loaded() || !self.multi_edit.editable_ready() {
-            self.editor_ui.actions.clear();
-            return false;
-        }
-        let (Some(metadata), Some(family)) = (self.selected_metadata(), self.selected_family())
-        else {
-            self.editor_ui.actions.clear();
-            return false;
-        };
-        let mut changed = false;
-        for action in std::mem::take(&mut self.editor_ui.actions) {
-            let settings = self
-                .selected_settings()
-                .expect("editor actions wait for loaded settings");
-            let change = match action {
-                Action::NoiseCalibration => {
-                    self.noise_calibration.open = true;
-                    None
+    pub(crate) fn apply_editor_action(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        action: Action,
+    ) -> bool {
+        match action {
+            Action::Fields { paths, edits } => {
+                ctx.request_repaint();
+                return self.edit_paths(&paths, &Change::Fields(edits));
+            }
+            Action::Reset(scope, camera) => {
+                if matches!(scope, Scope::All | Scope::Tool(super::Section::Dehaze)) {
+                    super::dehaze::exit(ctx);
                 }
-                Action::PreventSaturationClipping(enabled) => {
-                    Some(Change::Fields(vec![Edit::set(
-                        field::PREVENT_COLOR_CLIPPING,
-                        &enabled,
-                    )]))
-                }
-                Action::AdaptiveLimits => {
-                    crate::application_settings::open_adaptive(ctx);
-                    None
-                }
-                Action::ExposureAutoCompensation(choice) => Some(Change::Fields(vec![Edit::set(
-                    field::EXPOSURE_AUTO_COMPENSATION,
-                    &choice,
-                )])),
-                Action::Reset(scope, camera) => {
-                    if matches!(scope, Scope::All | Scope::Tool(super::Section::Dehaze)) {
-                        super::dehaze::exit(ctx);
-                    }
-                    changed |= self.reset_editing(scope, camera);
-                    None
-                }
-                // Each photo takes the entries its family holds in the scope.
-                Action::Apply(scope, entries) => Some(Change::Apply {
+                return self.reset_editing(scope, camera);
+            }
+            Action::Apply(scope, entries) => {
+                return self.edit_editing(&Change::Apply {
                     entries,
                     within: Some(scope),
-                }),
-                Action::Save(scope) => {
-                    let settings = settings.clone();
-                    self.editor_ui.start_save(family, scope, &settings);
-                    None
-                }
-                Action::Default(scope) => {
-                    let settings = settings.clone();
+                });
+            }
+            Action::Save(scope) | Action::Default(scope) => {
+                let [path] = self.edit_selection.paths() else {
+                    return false;
+                };
+                let (Some(settings), Some(metadata)) = (
+                    self.multi_edit.settings(path),
+                    self.multi_edit.metadata(path),
+                ) else {
+                    return false;
+                };
+                let family = metadata.record.family;
+                if matches!(action, Action::Save(_)) {
+                    self.editor_ui.start_save(family, scope, settings);
+                } else {
                     let defaults = &mut self.preferences.value.shared.editor.defaults;
                     set_default(
                         defaults.0.entry(family).or_default(),
                         scope,
-                        &settings,
+                        settings,
                         family,
                     );
-                    None
                 }
-                Action::ClearDefaults => {
-                    self.preferences
-                        .value
-                        .shared
-                        .editor
-                        .defaults
-                        .0
-                        .remove(&family);
-                    None
-                }
-                Action::Delete(index) => {
-                    self.preferences.value.shared.editor.presets.remove(index);
-                    None
-                }
-            };
-            if let Some(change) = change {
-                changed |= self.edit_editing(&change);
             }
+            Action::ClearDefaults(family) => {
+                self.preferences
+                    .value
+                    .shared
+                    .editor
+                    .defaults
+                    .0
+                    .remove(&family);
+            }
+            Action::Delete(index) => {
+                self.preferences.value.shared.editor.presets.remove(index);
+            }
+            Action::NoiseCalibration => self.noise_calibration.open = true,
         }
-        if let Some(settings) = self.selected_settings().cloned() {
-            crate::inspect::normalize(
-                &settings,
-                &mut self.output,
-                &mut self.channel,
-                Some(&metadata),
-                Some(family),
-            );
-        }
-        changed
+        false
     }
 
     /// Reset every editing photo to its own camera values or editor defaults.

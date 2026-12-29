@@ -3,7 +3,7 @@
 use super::scenarios::number_edit;
 use super::{App, Smoke};
 use crate::multi_edit_controls::NumberChange;
-use eframe::egui;
+use eframe::egui::{self, Modifiers};
 use foveonic::platform::sync::mpsc;
 use foveonic::render::Recipe;
 use serde_json::{json, Value};
@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use web_time::Instant;
 
-#[derive(Clone, Copy)]
+const SATURATION_PRESET: &str = "Half saturation";
+
 enum Phase {
     OpenBrowse,
     Browse,
@@ -25,12 +26,19 @@ enum Phase {
     ImportBack,
     NoDestination,
     CopyAndDefault,
-    CameraReset,
-    DefaultReset,
+    SaveDefault,
+    ResetToCamera,
+    CheckCameraReset,
+    CheckDefaultReset,
     Paste,
     PasteHighlighted,
     PastedHighlighted,
     ResetHighlighted,
+    CheckResetHighlighted(Vec<(f32, bool, f32)>),
+    ClickClipping { multiple: bool },
+    TurnHighlighted,
+    OpenSaturationMenu,
+    ApplyPreset,
     MenuActions,
     MenuApplied,
     InvalidPaste,
@@ -151,6 +159,9 @@ impl LifecycleJourney {
         let destination = trial.join("lifecycle-output");
         let destination = destination.as_path();
         let first = &paths[0];
+        if !smoke.direct_events.is_empty() {
+            return Ok(false);
+        }
         match self.phase {
             Phase::OpenBrowse => {
                 app.open(directory.to_owned(), crate::preferences::FolderMode::Browse);
@@ -171,10 +182,7 @@ impl LifecycleJourney {
                 self.phase = Phase::Edit;
             }
             Phase::Edit => {
-                if !smoke.direct_events.is_empty()
-                    || !Self::ready(app, first)
-                    || app.edit_selection.paths() != [first.clone()]
-                {
+                if !Self::ready(app, first) || app.edit_selection.paths() != [first.clone()] {
                     return Ok(false);
                 }
                 let baseline = expected
@@ -208,7 +216,7 @@ impl LifecycleJourney {
                 self.phase = Phase::SwitchAway;
             }
             Phase::SwitchAway => {
-                if !smoke.direct_events.is_empty() || !Self::ready(app, &paths[1]) {
+                if !Self::ready(app, &paths[1]) {
                     return Ok(false);
                 }
                 app.browser.set_actions(vec![(
@@ -218,7 +226,7 @@ impl LifecycleJourney {
                 self.phase = Phase::SwitchBack;
             }
             Phase::SwitchBack => {
-                if !smoke.direct_events.is_empty() || !Self::ready(app, first) {
+                if !Self::ready(app, first) {
                     return Ok(false);
                 }
                 self.check("browse-switch-restores-latest", Self::matches(app.smoke_recipe(), self.saved.as_ref().unwrap()), json!({"actual_exposure":app.smoke_recipe().exposure,"expected_exposure":self.saved.as_ref().unwrap().exposure}))?;
@@ -259,10 +267,7 @@ impl LifecycleJourney {
                 self.phase = Phase::Import;
             }
             Phase::Import => {
-                if !smoke.direct_events.is_empty()
-                    || !Self::ready(app, first)
-                    || app.edit_selection.paths() != [first.clone()]
-                {
+                if !Self::ready(app, first) || app.edit_selection.paths() != [first.clone()] {
                     return Ok(false);
                 }
                 self.check("import-restores-saved", Self::matches(app.smoke_recipe(), self.saved.as_ref().unwrap()), json!({"actual_exposure":app.smoke_recipe().exposure,"expected_exposure":self.saved.as_ref().unwrap().exposure}))?;
@@ -277,7 +282,7 @@ impl LifecycleJourney {
                 self.phase = Phase::ImportAway;
             }
             Phase::ImportAway => {
-                if !smoke.direct_events.is_empty() || !Self::ready(app, &paths[1]) {
+                if !Self::ready(app, &paths[1]) {
                     return Ok(false);
                 }
                 app.browser.set_actions(vec![(
@@ -287,7 +292,7 @@ impl LifecycleJourney {
                 self.phase = Phase::ImportBack;
             }
             Phase::ImportBack => {
-                if !smoke.direct_events.is_empty() || !Self::ready(app, first) {
+                if !Self::ready(app, first) {
                     return Ok(false);
                 }
                 self.check("import-switch-retains-review", Self::matches(app.smoke_recipe(), self.review.as_ref().unwrap()), json!({"actual_exposure":app.smoke_recipe().exposure,"expected_exposure":self.review.as_ref().unwrap().exposure}))?;
@@ -347,52 +352,81 @@ impl LifecycleJourney {
                     json!({"clipboard_output":copied.is_some()}),
                 )?;
                 self.clipboard = copied;
-                let scope = crate::editor::Scope::Tool(crate::editor::Section::Tone);
-                app.editor_ui
-                    .actions
-                    .push(crate::editor::Action::Default(scope));
-                app.apply_editor_actions(ctx);
-                self.phase = Phase::CameraReset;
+                click_button(smoke, "Tone menu", Modifiers::NONE)?;
+                self.phase = Phase::SaveDefault;
             }
-            Phase::CameraReset => {
+            Phase::SaveDefault => {
+                let family = app.selected_family().ok_or("missing family for default")?;
+                let title = format!(
+                    "Set as default for {}",
+                    foveonic::render::family(family).name()
+                );
+                if let Some(rect) = button_rect(&title) {
+                    super::choices::click(smoke, rect);
+                    self.phase = Phase::ResetToCamera;
+                }
+            }
+            Phase::ResetToCamera => {
+                let snapshot =
+                    crate::automation::snapshot().ok_or("missing editor observations")?;
+                let exposure = snapshot
+                    .controls
+                    .iter()
+                    .find(|c| c.pointer.as_deref() == Some("/exposure") && c.enabled && c.visible)
+                    .ok_or("missing Exposure box before reset")?;
+                super::choices::click(smoke, exposure.readout);
+                smoke
+                    .direct_events
+                    .push_back(vec![egui::Event::Text("1.7".into())]);
+                // A quick click commits the draft and resets Tone in the same frame.
+                let [x, y, right, bottom] =
+                    button_rect("Reset Tone").ok_or("missing Tone reset")?;
+                let pos = egui::pos2((x + right) * 0.5, (y + bottom) * 0.5);
+                let press = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::ALT,
+                };
+                smoke.direct_events.push_back(vec![
+                    egui::Event::PointerMoved(pos),
+                    press(true),
+                    press(false),
+                ]);
+                smoke.direct_events.push_back(vec![]);
+                self.phase = Phase::CheckCameraReset;
+            }
+            Phase::CheckCameraReset => {
+                if !Self::ready(app, first) {
+                    return Ok(false);
+                }
                 let metadata = app
                     .selected_metadata()
                     .ok_or("missing metadata for reset")?;
                 let camera = foveonic::render::camera_settings(
                     &metadata.record,
-                    Some(app.smoke_recipe().rendering),
+                    Some(self.review.as_ref().unwrap().rendering),
                 )
                 .map_err(|e| e.to_string())?;
-                app.editor_ui.actions.push(crate::editor::Action::Reset(
-                    crate::editor::Scope::Tool(crate::editor::Section::Tone),
-                    true,
-                ));
-                app.apply_editor_actions(ctx);
                 self.check("camera-reset", app.smoke_recipe().exposure == camera.exposure && app.smoke_recipe().exposure_auto == camera.exposure_auto, json!({"expected_exposure":camera.exposure,"actual_exposure":app.smoke_recipe().exposure}))?;
                 self.check(
                     "tone-camera-reset-preserves-saturation",
                     app.smoke_recipe().saturation == 0.75,
                     json!({"expected":0.75,"actual":app.smoke_recipe().saturation}),
                 )?;
-                app.submit_photos();
-                self.phase = Phase::DefaultReset;
+                click_button(smoke, "Reset Tone", Modifiers::NONE)?;
+                self.phase = Phase::CheckDefaultReset;
             }
-            Phase::DefaultReset => {
+            Phase::CheckDefaultReset => {
                 if !Self::ready(app, first) {
                     return Ok(false);
                 }
-                app.editor_ui.actions.push(crate::editor::Action::Reset(
-                    crate::editor::Scope::Tool(crate::editor::Section::Tone),
-                    false,
-                ));
-                app.apply_editor_actions(ctx);
                 self.check("user-default-reset", app.smoke_recipe().exposure == self.review.as_ref().unwrap().exposure && app.smoke_recipe().exposure_auto == self.review.as_ref().unwrap().exposure_auto, json!({"expected_exposure":self.review.as_ref().unwrap().exposure,"actual_exposure":app.smoke_recipe().exposure}))?;
                 self.check(
                     "tone-user-reset-preserves-saturation",
                     app.smoke_recipe().saturation == 0.75,
                     json!({"expected":0.75,"actual":app.smoke_recipe().saturation}),
                 )?;
-                app.submit_photos();
                 self.phase = Phase::Paste;
             }
             Phase::Paste => {
@@ -493,14 +527,13 @@ impl LifecycleJourney {
                     }
                     expected.push((camera.exposure, camera.exposure_auto, settings.saturation));
                 }
-                let scope = crate::editor::Scope::Tool(crate::editor::Section::Tone);
-                app.editor_ui
-                    .actions
-                    .push(crate::editor::Action::Reset(scope, true));
-                app.apply_editor_actions(ctx);
+                click_button(smoke, "Reset Tone", Modifiers::ALT)?;
+                self.phase = Phase::CheckResetHighlighted(expected);
+            }
+            Phase::CheckResetHighlighted(ref expected) => {
                 let photos = paths
                     .iter()
-                    .zip(&expected)
+                    .zip(expected)
                     .map(|(path, (exposure, auto, saturation))| {
                         let settings = app.multi_edit.settings(path);
                         json!({"source":path,"camera_exposure":exposure,
@@ -515,18 +548,34 @@ impl LifecycleJourney {
                     photos.iter().all(|photo| photo["reset"] == true),
                     json!({"photos":photos}),
                 )?;
-                // Menu choices and the quarter turn reach every editing photo too.
+                click_button(smoke, "Editing menu", Modifiers::NONE)?;
+                self.phase = Phase::ClickClipping { multiple: true };
+            }
+            Phase::ClickClipping { multiple } => {
+                let snapshot =
+                    crate::automation::snapshot().ok_or("missing editor observations")?;
+                let Some(item) = super::choices::observed(
+                    &snapshot,
+                    "checkbox",
+                    Some("/prevent_color_clipping"),
+                    "Prevent saturation clipping",
+                )
+                .filter(|c| c.visible && c.enabled) else {
+                    return Ok(false);
+                };
+                super::choices::click(smoke, item.rect);
+                self.phase = if multiple {
+                    Phase::TurnHighlighted
+                } else {
+                    Phase::OpenSaturationMenu
+                };
+            }
+            Phase::TurnHighlighted => {
                 let before: Vec<_> = paths
                     .iter()
                     .map(|path| app.multi_edit.settings(path).cloned().unwrap())
                     .collect();
-                let clipping = !before[0].prevent_color_clipping;
-                let compensation = foveonic::render::AutoExposureCompensation::Dial;
-                app.editor_ui.actions.extend([
-                    crate::editor::Action::PreventSaturationClipping(clipping),
-                    crate::editor::Action::ExposureAutoCompensation(compensation),
-                ]);
-                app.apply_editor_actions(ctx);
+                let clipping = !self.review.as_ref().unwrap().prevent_color_clipping;
                 app.actions.push(crate::actions::Edit::QuarterTurn(true));
                 app.dispatch_actions(ctx);
                 let photos = paths
@@ -536,17 +585,14 @@ impl LifecycleJourney {
                         let settings = app.multi_edit.settings(path).unwrap();
                         json!({"source":path,
                             "clipping":settings.prevent_color_clipping == clipping,
-                            "compensation":settings.exposure_auto_compensation == compensation,
                             "turned":settings.rotation.turns == (before.rotation.turns + 1) % 4})
                     })
                     .collect::<Vec<_>>();
                 self.check(
                     "menu-choices-and-quarter-turn-reach-every-editing-photo",
-                    photos.iter().all(|photo| {
-                        photo["clipping"] == true
-                            && photo["compensation"] == true
-                            && photo["turned"] == true
-                    }),
+                    photos
+                        .iter()
+                        .all(|photo| photo["clipping"] == true && photo["turned"] == true),
                     json!({"photos":photos}),
                 )?;
                 // Several edited photos have no one recipe to copy.
@@ -581,31 +627,41 @@ impl LifecycleJourney {
                 {
                     return Ok(false);
                 }
-                // Menu edits reach the photo through the frame's own action pass,
-                // and an edit made while Before is shown returns to Current.
                 app.toggle_before(crate::editor::Rendition::Camera);
-                let current = app.smoke_recipe().clone();
-                let mut preset = current.clone();
+                self.expected_menu = Some(app.smoke_recipe().clone());
+                click_button(smoke, "Editing menu", Modifiers::NONE)?;
+                self.phase = Phase::ClickClipping { multiple: false };
+            }
+            Phase::OpenSaturationMenu => {
+                self.check(
+                    "menu-edit-leaves-before",
+                    app.before.active == crate::editor::Rendition::Current,
+                    json!({"rendition":format!("{:?}",app.before.active)}),
+                )?;
+                let mut preset = app.smoke_recipe().clone();
                 preset.saturation_enabled = true;
                 preset.saturation = 0.5;
-                app.editor_ui.actions.extend([
-                    crate::editor::Action::PreventSaturationClipping(
-                        !current.prevent_color_clipping,
-                    ),
-                    crate::editor::Action::ExposureAutoCompensation(
-                        foveonic::render::AutoExposureCompensation::Dial,
-                    ),
-                    crate::editor::Action::Apply(
-                        crate::editor::Scope::Tool(crate::editor::Section::Saturation),
-                        crate::editor::Scope::Tool(crate::editor::Section::Saturation)
-                            .entries(&preset, foveonic::source::ProcessingFamily::Merrill),
-                    ),
-                ]);
-                self.expected_menu = Some(current);
-                self.phase = Phase::MenuApplied;
+                let scope = crate::editor::Scope::Tool(crate::editor::Section::Saturation);
+                let family = app.selected_family().ok_or("missing family for preset")?;
+                let library = &mut app.preferences.value.shared.editor;
+                library
+                    .save(
+                        SATURATION_PRESET,
+                        |id| scope.holds(id, family),
+                        scope.entries(&preset, family),
+                    )
+                    .map_err(|error| error.to_string())?;
+                click_button(smoke, "Saturation menu", Modifiers::NONE)?;
+                self.phase = Phase::ApplyPreset;
+            }
+            Phase::ApplyPreset => {
+                if let Some(rect) = button_rect(SATURATION_PRESET) {
+                    super::choices::click(smoke, rect);
+                    self.phase = Phase::MenuApplied;
+                }
             }
             Phase::MenuApplied => {
-                if !app.editor_ui.actions.is_empty() || !Self::ready(app, first) {
+                if !Self::ready(app, first) {
                     return Ok(false);
                 }
                 let before = self.expected_menu.take().unwrap();
@@ -613,19 +669,12 @@ impl LifecycleJourney {
                 self.check(
                     "menu-actions-edit-the-photo",
                     settings.prevent_color_clipping != before.prevent_color_clipping
-                        && settings.exposure_auto_compensation
-                            == foveonic::render::AutoExposureCompensation::Dial
                         && settings.saturation == 0.5
                         && settings.crop == before.crop
                         && settings.rotation == before.rotation,
                     json!({"prevent_color_clipping":settings.prevent_color_clipping,
                         "exposure_auto_compensation":format!("{:?}",settings.exposure_auto_compensation),
                         "saturation":settings.saturation}),
-                )?;
-                self.check(
-                    "menu-edit-leaves-before",
-                    app.before.active == crate::editor::Rendition::Current,
-                    json!({"rendition":format!("{:?}",app.before.active)}),
                 )?;
                 // Pasting the copied review recipe restores it for the steps after.
                 app.actions.push(crate::actions::Edit::PasteSettings(
@@ -666,7 +715,7 @@ impl LifecycleJourney {
                 self.phase = Phase::AcknowledgePaste;
             }
             Phase::AcknowledgePaste => {
-                if !smoke.direct_events.is_empty() || app.activity.is_open() {
+                if app.activity.is_open() {
                     return Ok(false);
                 }
                 self.phase = Phase::ImportDisk;
@@ -739,26 +788,10 @@ impl LifecycleJourney {
                     return Ok(false);
                 };
                 self.check("repick-enables-process-button", true, json!(button))?;
-                let [left, top, right, bottom] = button.rect;
-                let position = egui::pos2((left + right) * 0.5, (top + bottom) * 0.5);
-                for pressed in [true, false] {
-                    smoke.direct_events.push_back(vec![
-                        egui::Event::PointerMoved(position),
-                        egui::Event::PointerButton {
-                            pos: position,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ]);
-                }
-                smoke.direct_events.push_back(vec![]);
+                super::choices::click(smoke, button.rect);
                 self.phase = Phase::ProcessClicked;
             }
             Phase::ProcessClicked => {
-                if !smoke.direct_events.is_empty() {
-                    return Ok(false);
-                }
                 let progress = app.import.smoke_batch_progress();
                 self.check("process-button-click-starts-batch", (progress.running || progress.completed == 1) && progress.total == 1 && progress.errors.is_empty(), json!({"running":progress.running,"completed":progress.completed,"total":progress.total,"errors":progress.errors}))?;
                 // A later edit must not change the already submitted copy recipe.
@@ -864,7 +897,7 @@ impl LifecycleJourney {
                 self.phase = Phase::AcknowledgeOpen;
             }
             Phase::AcknowledgeOpen => {
-                if !smoke.direct_events.is_empty() || app.activity.is_open() {
+                if app.activity.is_open() {
                     return Ok(false);
                 }
                 app.open(directory.to_owned(), crate::preferences::FolderMode::Browse);
@@ -885,7 +918,7 @@ impl LifecycleJourney {
                 self.phase = Phase::Restored;
             }
             Phase::Restored => {
-                if !smoke.direct_events.is_empty() || !Self::ready(app, first) {
+                if !Self::ready(app, first) {
                     return Ok(false);
                 }
                 self.check("browse-reopen-restores-saved", Self::matches(app.smoke_recipe(), self.saved.as_ref().unwrap()), json!({"actual_exposure":app.smoke_recipe().exposure,"expected_exposure":self.saved.as_ref().unwrap().exposure}))?;
@@ -922,6 +955,22 @@ impl LifecycleJourney {
     pub(super) fn evidence(&self) -> Value {
         json!({"checks":self.checks,"damaged":self.damaged.evidence(),"actions":["open-browse","edit-exposure:+0.125","switch-away","switch-back","read-sidecar","open-import","edit-exposure:+0.25","switch-away","switch-back","process-without-destination","copy-settings","save-tone-default","reset-camera-tone","reset-user-tone","edit-and-paste","paste-to-highlighted","reset-highlighted-to-camera","menu-actions-during-before","paste-invalid","acknowledge-log","read-sidecar","pick-and-copy-original","edit-after-submission","verify-copy-and-frozen-recipe","open-damaged-raw","recover-valid-raw","open-missing-folder","acknowledge-log","open-browse","select-all"],"scope":"recipe persistence, import review, clipboard handlers, scoped resets, copied originals and file error recovery; processed image encoding is not exercised"})
     }
+}
+
+fn button_rect(label: &str) -> Option<[f32; 4]> {
+    crate::automation::snapshot()
+        .and_then(|s| {
+            s.buttons
+                .into_iter()
+                .find(|b| b.label == label && b.enabled)
+        })
+        .map(|button| button.rect)
+}
+
+fn click_button(smoke: &mut Smoke, label: &str, modifiers: Modifiers) -> Result<(), String> {
+    let rect = button_rect(label).ok_or_else(|| format!("missing enabled button {label}"))?;
+    super::choices::click_with_modifiers(smoke, rect, modifiers);
+    Ok(())
 }
 
 fn process_button() -> Option<crate::automation::Button> {

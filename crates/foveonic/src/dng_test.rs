@@ -134,9 +134,9 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     assert_eq!(after.baseline, before.baseline);
 
     let mut signal = presentation.clone();
-    signal.recipe.highlight_threshold_ev = Some(1.);
+    signal.recipe.highlight_threshold = Some(0.75);
     let changed = prepare_base(&engine, &source, &signal, &mut Profile::default()).unwrap();
-    assert_eq!(changed.settings().recipe.highlight_threshold_ev, Some(1.));
+    assert_eq!(changed.settings().recipe.highlight_threshold, Some(0.75));
     assert!(
         engine.readback_image(&changed).unwrap() != pixels,
         "recovery threshold was incorrectly deferred"

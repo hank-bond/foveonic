@@ -487,10 +487,9 @@
           "exposure": -0.6000000238418579,
           "exposure_auto": false,
           "exposure_auto_compensation": "both",
-          "highlight_amount": null,
           "highlight_mode": "color_field",
           "highlight_restoration": true,
-          "highlight_threshold_ev": 2.0,
+          "highlight_threshold": 1.0,
           "monochrome": {
             "mix": [
               0.3333333432674408,
@@ -970,6 +969,10 @@
         "exposure": -0.15,
         "exposure_auto": false,
         "white_balance": "Incandescent",
+        "white_balance_bias": {
+          "warmth": 0.25,
+          "tint": -0.125
+        },
         "tone_enabled": true,
         "tone": {
           "contrast": 0.25
@@ -1223,10 +1226,10 @@
         {
           "label": "highlight-threshold",
           "a": {
-            "highlight_threshold_ev": -0.25
+            "highlight_threshold": 0.4375
           },
           "b": {
-            "highlight_threshold_ev": -0.5
+            "highlight_threshold": 0.375
           }
         },
         {
@@ -1422,10 +1425,10 @@
         {
           "label": "highlight-threshold",
           "a": {
-            "highlight_threshold_ev": -0.25
+            "highlight_threshold": 0.4375
           },
           "b": {
-            "highlight_threshold_ev": -0.5
+            "highlight_threshold": 0.375
           }
         },
         {
@@ -1607,10 +1610,10 @@
         {
           "label": "highlight-threshold",
           "a": {
-            "highlight_threshold_ev": -0.25
+            "highlight_threshold": 0.4375
           },
           "b": {
-            "highlight_threshold_ev": -0.5
+            "highlight_threshold": 0.375
           }
         },
         {
@@ -1770,10 +1773,10 @@
         {
           "label": "highlight-threshold",
           "a": {
-            "highlight_threshold_ev": -0.25
+            "highlight_threshold": 0.4375
           },
           "b": {
-            "highlight_threshold_ev": -0.5
+            "highlight_threshold": 0.375
           }
         },
         {

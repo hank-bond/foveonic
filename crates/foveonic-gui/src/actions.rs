@@ -45,29 +45,27 @@ impl App {
                 framing_active: crate::crop_tool::active(ctx) || crate::rotate_tool::active(ctx),
             },
         ) {
-            if matches!(
-                invocation.action,
-                Action::DirectColor
-                    | Action::Crop
-                    | Action::Rotate
-                    | Action::CycleRotate
-                    | Action::RotateLeft
-                    | Action::RotateRight
-            ) && !self
-                .selected
-                .as_deref()
-                .is_some_and(|path| self.edit_selection.contains(path))
-            {
-                continue;
-            }
             match invocation.action {
                 Action::Browser(action) => browser.push((action, invocation.modifiers)),
                 Action::DirectColor => {
-                    self.exit_before();
-                    if crate::editor::advanced_color::state(ctx).advanced {
-                        crate::editor::direct_color::toggle_advanced(ctx);
-                    } else {
-                        crate::editor::direct_color::toggle(ctx);
+                    use crate::editor::{advanced_color, direct_color};
+                    let advanced = advanced_color::state(ctx).advanced;
+                    if direct_color::active(ctx) {
+                        direct_color::exit(ctx);
+                    } else if direct_color::can_pick(
+                        advanced,
+                        self.multi_edit.editable_ready(),
+                        self.edit_selection
+                            .paths()
+                            .iter()
+                            .map(|path| self.multi_edit.settings(path)),
+                    ) {
+                        self.exit_before();
+                        if advanced {
+                            direct_color::toggle_advanced(ctx);
+                        } else {
+                            direct_color::toggle(ctx);
+                        }
                     }
                 }
                 Action::ExitTool => {
@@ -130,8 +128,8 @@ impl App {
                     }
                 }
                 Edit::QuarterTurn(clockwise) => {
-                    self.exit_before();
                     if self.edit_editing(&crate::multi_edit_runtime::Change::Turn { clockwise }) {
+                        self.exit_before();
                         for path in self.edit_selection.paths() {
                             self.browser.rotate_cached(path, clockwise);
                         }
@@ -202,7 +200,7 @@ struct Clipboard {
 }
 
 /// The clipboard form's version. Another version is refused.
-const CLIPBOARD_VERSION: u32 = 2;
+const CLIPBOARD_VERSION: u32 = 3;
 
 fn clipboard_text(settings: &Recipe, family: ProcessingFamily) -> String {
     let clipboard = Clipboard {
@@ -239,6 +237,9 @@ mod tests {
         assert!(!text.contains("working_scale"));
         assert!(clipboard_entries("ordinary clipboard text").is_err());
         assert!(clipboard_entries("{\"exposure\": 1}").is_err());
+        let previous =
+            r#"{"foveonic_settings":2,"entries":{"/exposure":0.7,"/highlight_amount":0.4}}"#;
+        assert!(clipboard_entries(previous).is_err());
         for version in [1, 999] {
             let mut incompatible: serde_json::Value = serde_json::from_str(&text).unwrap();
             incompatible["foveonic_settings"] = version.into();

@@ -15,6 +15,10 @@ pub(super) struct Group {
 }
 
 impl Group {
+    pub(super) fn for_switch(selection: &Targets, switch: &panel::Switch) -> Self {
+        Self::new(selection.supporting(switch.field.id()), switch.enabled)
+    }
+
     pub(super) fn new(all: Targets, enabled: impl Fn(&Recipe) -> bool) -> Self {
         let active = all.matching(enabled);
         Self { all, active }
@@ -28,6 +32,11 @@ impl Group {
         }
     }
 
+    pub(super) fn switch_value(&self) -> Option<bool> {
+        let mixed = self.enabled() && self.active.len() < self.all.len();
+        (!mixed).then_some(self.enabled())
+    }
+
     pub(super) fn enabled(&self) -> bool {
         !self.active.is_empty()
     }
@@ -37,72 +46,49 @@ pub(super) fn section(
     ui: &mut egui::Ui,
     section: EditingSection,
     label: &str,
-    switch: panel::Field<bool>,
-    enabled: impl Fn(&Recipe) -> bool,
-    draw: impl FnOnce(&mut egui::Ui, &Group, usize) -> bool,
+    switch: panel::Switch,
+    draw: impl FnOnce(&mut egui::Ui, &Group) -> bool,
 ) -> bool {
     let selection = Targets::current(ui.ctx());
-    let group = Group::new(selection.supporting(switch.id()), enabled);
+    let group = Group::for_switch(&selection, &switch);
     if group.all.is_empty() {
         ui.disable();
-        return common::section_header(ui, section, label, None);
+        return common::section_header(ui, section, label);
     }
-    let mixed = group.enabled() && group.active.len() < group.all.len();
     group.all.show(ui, |ui| {
         let changed = common::section_switch_with(
             ui,
             section,
             label,
-            switch,
-            (!mixed).then_some(group.enabled()),
-            |ui, _| {
-                count(ui, &group.all, selection.len());
-            },
+            switch.field,
+            group.switch_value(),
+            |_, _| {},
         );
-        changed
-            | participant_rows(ui, group.visible(), selection.len(), |ui| {
-                draw(ui, &group, selection.len())
-            })
+        changed | participant_rows(ui, group.visible(), |ui| draw(ui, &group))
     })
-}
-
-fn count(ui: &mut egui::Ui, group: &Targets, total: usize) {
-    if group.len() < total {
-        ui.weak(format!("{}/{total}", group.len()));
-    }
 }
 
 /// Narrow the current selection before asking the widget for values, bounds or edits.
-pub(super) fn rows(
-    ui: &mut egui::Ui,
-    group: &Targets,
-    total: usize,
-    draw: impl FnOnce(&mut egui::Ui, &Recipe) -> bool,
-) -> bool {
-    participant_rows(ui, group, total, |ui| {
-        draw(ui, &group.first().unwrap().settings)
-    })
-}
-
 pub(super) fn participant_rows(
     ui: &mut egui::Ui,
     group: &Targets,
-    total: usize,
     draw: impl FnOnce(&mut egui::Ui) -> bool,
 ) -> bool {
     if group.is_empty() {
         return false;
     }
-    // Classic Speckles can stay active outside the enabled Noise selection.
-    let current = Targets::current(ui.ctx());
-    if group
-        .iter()
-        .map(|t| &t.path)
-        .ne(current.iter().map(|t| &t.path))
-    {
-        count(ui, group, total);
-    }
     group.show(ui, draw)
+}
+
+/// Keep expansion across photos. The enclosed controls still belong to the selection.
+pub(super) fn disclosure(ui: &mut egui::Ui, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    let id = egui::Id::unique(("editing disclosure", label));
+    let selection = ui.scope_id();
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+        crate::widgets::disclosure(ui, egui::CollapsingHeader::new(label), |ui| {
+            ui.push_id(selection, contents);
+        });
+    });
 }
 
 struct Placement {
@@ -129,55 +115,47 @@ fn reordered(
     }
 }
 
-pub(super) fn other_photos(
-    ui: &mut egui::Ui,
-    settings: &foveonic::render::Recipe,
-    order: &mut Vec<EditingSection>,
-    menus: &mut crate::editor::Menus<'_>,
-) -> bool {
-    crate::multi_edit_controls::several(ui.ctx())
-        && show(ui, settings, order, &[], menus, |_, _| false)
-}
-
 pub(super) fn show(
     ui: &mut egui::Ui,
-    settings: &foveonic::render::Recipe,
     order: &mut Vec<EditingSection>,
-    available: &[EditingSection],
-    menus: &mut crate::editor::Menus<'_>,
-    mut draw: impl FnMut(&mut egui::Ui, EditingSection) -> bool,
+    range_preview: &mut Option<usize>,
+    library: &crate::editor::Library,
 ) -> bool {
-    let mix = crate::mixer::participants(ui.ctx());
-    let mut available = available.to_vec();
-    available.extend([
-        EditingSection::Tone,
-        EditingSection::Noise,
-        EditingSection::Detail,
-        EditingSection::Sharpening,
-    ]);
-    if !mix.is_empty() {
-        available.push(EditingSection::Mix);
-    }
-    arrange(ui, order, &available, menus, |ui, section| match section {
-        EditingSection::Mix => crate::mixer::show(ui, &mix),
-        EditingSection::Tone => super::tone::show(ui),
-        EditingSection::Noise => super::noise::show(ui),
-        EditingSection::Detail => super::noise::detail(ui),
-        EditingSection::Sharpening => super::common::sharpening(ui, settings),
-        _ => {
-            if !crate::multi_edit_controls::all_defaults_ready(ui.ctx()) {
-                ui.disable();
-            }
-            draw(ui, section)
-        }
+    ui.push_id(panel::selection_id(ui.ctx()), |ui| {
+        let changed = common::rendering_controls(ui) | super::camera::color_mode(ui);
+        let mix = crate::mixer::participants(ui.ctx());
+        let available: Vec<_> = EditingSection::ALL
+            .into_iter()
+            .filter(|section| *section != EditingSection::Mix || !mix.is_empty())
+            .collect();
+        changed
+            | arrange(
+                ui,
+                order,
+                &available,
+                library,
+                |ui, section| match section {
+                    EditingSection::HighlightRecovery => super::highlights::show(ui),
+                    EditingSection::WhiteBalance => super::camera::white_balance(ui),
+                    EditingSection::Mix => crate::mixer::show(ui, &mix),
+                    EditingSection::Tone => super::tone::show(ui),
+                    EditingSection::Saturation => super::saturation::show(ui),
+                    EditingSection::Noise => super::noise::show(ui),
+                    EditingSection::Detail => super::noise::detail(ui),
+                    EditingSection::Sharpening => super::sharpening::show(ui),
+                    EditingSection::Dehaze => super::dehaze::show(ui),
+                    EditingSection::ColorEditor => super::color_editor::show(ui, range_preview),
+                },
+            )
     })
+    .inner
 }
 
 fn arrange(
     ui: &mut egui::Ui,
     order: &mut Vec<EditingSection>,
     available: &[EditingSection],
-    menus: &mut crate::editor::Menus<'_>,
+    library: &crate::editor::Library,
     mut draw: impl FnMut(&mut egui::Ui, EditingSection) -> bool,
 ) -> bool {
     let mut changed = false;
@@ -190,7 +168,12 @@ fn arrange(
         let response = ui.push_id(section, |ui| {
             ui.spacing_mut().item_spacing.y = spacing;
             let changed = draw(ui, section);
-            menus.header(ui, crate::editor::Scope::Tool(section), ui.min_rect());
+            crate::editor::header(
+                ui,
+                crate::editor::Scope::Tool(section),
+                ui.min_rect(),
+                library,
+            );
             changed
         });
         ui.spacing_mut().item_spacing.y = spacing;

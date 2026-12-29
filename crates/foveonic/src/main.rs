@@ -470,6 +470,56 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_white_balance_override_replaces_only_the_pick_when_accepted() {
+        use foveonic::{
+            render::{camera_settings, WhiteBalanceBias},
+            sidecar,
+            source::{Metadata, ProcessingFamily},
+        };
+        let mut record = Metadata::synthetic(
+            ProcessingFamily::Merrill,
+            [1, 1],
+            [
+                ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+                ("WB_DESC".into(), "Sunlight".into()),
+                ("CM_DESC".into(), "Standard".into()),
+            ]
+            .into(),
+        )
+        .record;
+        record.offers.white_balances = vec!["Sunlight".into(), "Shade".into()];
+        let mut saved = camera_settings(&record, None).unwrap();
+        saved.white_balance = "Sunlight".into();
+        saved.white_balance_bias = WhiteBalanceBias {
+            neutral: Some([1.1, 1., 0.7]),
+            warmth: 0.3,
+            tint: -0.2,
+        };
+        let reopened = sidecar::decode(&sidecar::encode(&saved).unwrap()).unwrap();
+        let open = |args: &[&str]| {
+            let (export, rest) = parse_export_options(args.iter().map(OsString::from)).unwrap();
+            let editing = options::parse(&rest).unwrap();
+            shared_settings::Library::default()
+                .recipe_for(&export.recipe, &record, Some(&reopened), &editing.entries)
+                .unwrap()
+        };
+        let (untouched, skipped) = open(&["--recipe", "sidecar"]);
+        assert!(skipped.is_empty());
+        assert_eq!(untouched, saved);
+        let (rejected, skipped) = open(&["--recipe", "sidecar", "--wb", "Underwater"]);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(rejected, saved);
+        for option in ["Sunlight", "Shade"] {
+            let (edited, skipped) = open(&["--recipe", "sidecar", "--wb", option]);
+            assert!(skipped.is_empty());
+            let mut expected = saved.clone();
+            expected.white_balance = option.into();
+            expected.white_balance_bias.neutral = None;
+            assert_eq!(edited, expected);
+        }
+    }
+
+    #[test]
     fn output_and_render_options_leave_editing_options_and_inputs_intact() {
         let args = [
             "--format",
@@ -705,7 +755,6 @@ mod script_command_lines {
         &["--contrast", "0.5"],
         &["--shadows", "-1"],
         &["--highlights", "1"],
-        &["--highlight-amount", "0.5"],
         &["--highlight-threshold", "1"],
         &["--highlight-threshold", "auto"],
         &["--highlight-mode", "classic"],

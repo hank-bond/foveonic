@@ -232,26 +232,23 @@ pub(crate) fn paint_tile_frame(
     summary: Option<&foveonic::source::MetadataSummary>,
 ) {
     let selection = ui.visuals().selection;
+    let feedback = if target {
+        crate::multi_edit_controls::feedback(ui.ctx(), path, photos, summary)
+    } else {
+        Default::default()
+    };
     let stroke = if target {
-        egui::Stroke::new(3., selection.stroke.color)
+        egui::Stroke::new(
+            if feedback.subdued { 1. } else { 3. },
+            selection.stroke.color,
+        )
     } else {
         egui::Stroke::new(1., egui::Color32::WHITE)
     };
     ui.painter()
         .rect_stroke(rect, 2., stroke, egui::StrokeKind::Inside);
     let mut font = egui::TextStyle::Body.resolve(ui.style());
-    let feedback = if target {
-        crate::multi_edit_controls::feedback(ui.ctx(), path, photos, summary).or_else(|| {
-            let photo = photos
-                .settings(path)
-                .filter(|_| crate::mixer::highlighted(ui.ctx(), path))?;
-            let [r, g, b] = photo.monochrome.mix.map(|v| v * 100.);
-            Some(format!("R{r:.0}% G{g:.0}% B{b:.0}%"))
-        })
-    } else {
-        None
-    };
-    let text = if let Some(label) = feedback {
+    let text = if let Some(label) = feedback.caption {
         ui.painter()
             .rect_filled(caption.shrink(3.), 0., selection.bg_fill);
         let width = ui

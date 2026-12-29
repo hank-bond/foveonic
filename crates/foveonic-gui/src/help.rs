@@ -101,7 +101,7 @@ pub(crate) fn automatic(label: &str) -> Option<&'static str> {
             "Auto cancels the exposure compensation you dialed in on the camera, so each photo starts as metered. Choose what it cancels (Bracket, Dial or Both) under Auto exposure source in Tone’s menu. Auto is unavailable when the photo does not record that compensation."
         }
         "Highlight correction" => {
-            "Auto uses the camera’s own starting point, which is 0 on the slider. Use the checkbox to turn correction off without losing your setting."
+            "Auto uses each photo’s camera setting. On Merrill this is 0.5. Quattro follows the value stored in the photo, or 1 if none was recorded."
         }
         "Sharpen" => {
             "Auto uses the camera’s default sharpening for this photo."
@@ -279,7 +279,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Sets this range's neighborhood width in native sensor pixels. Larger values reach wider stripes. Zoom and export size do not change these units. Fine and Coarse sizes stay ordered."
         }
         "Smooth / Crisp" => {
-            "Balances smoother rendering against crisper texture. It selects the camera's linked detail-restoration, local-contrast and sharpening settings. The middle position is the normal starting point. Color and luminance noise remain separate controls."
+            "Balances smoother rendering against crisper texture. It selects the camera's linked detail-restoration, local-contrast and sharpening settings. Type auto to use the recorded setting for monochrome photos. This leaves color photos unchanged. Color and monochrome keep separate values."
         }
         "Fine detail" => {
             "Restores the smallest brightness textures after noise cleanup, including hair edges and pores. 0 suppresses this texture, 1 restores it at unit strength, and higher values enhance it. Coarse detail controls broader texture separately. Noise and real texture can occupy the same scale."
@@ -305,7 +305,10 @@ pub fn editing(label: &str) -> Option<&'static str> {
         "Correct row offsets" => crate::help_examples::text("row-banding"),
         "Highlight correction" => crate::help_examples::text("highlight-correction"),
         "Highlight method" => {
-            "Classic uses the existing highlight correction and its camera-relative threshold. Color Field: Local uses 64 local brightness sweeps. Color Field: Global solves the full brightness system for smoother gradients at higher cost. Both share the same color reconstruction and tuning. Both use full-sensor recovery and the supported 8px color grid. Your Classic threshold and shared color-field selectivity strength are retained. The Highlights row below edits the selected method's parameter."
+            "Camera uses the camera’s own highlight recovery. Threshold adjusts Camera on Merrill and Quattro. On Merrill you can also choose Color Field and adjust Selectivity. Switching methods preserves each method’s settings."
+        }
+        "Global solve" => {
+            "Solve brightness across the full image. This takes longer and can improve smooth gradients. Leave unchecked for the faster local solve. Both preview and export use the selected solver."
         }
         "Color-field highlights" => {
             "Controls which mixed color evidence can steer highlight reconstruction. The default, 0, keeps the original behavior. Increase the strength toward 1 to reject more inconsistent evidence and reduce color bleeding. Strong settings can also discard real color variation in flowers, fabric or skin. This does not add a neutral tint or change brightness reconstruction. Local and Global share the strength. Double-click restores this photo’s default strength."
@@ -945,14 +948,12 @@ mod tests {
         let recovery = editing("Highlight correction").unwrap();
         assert!(editing("Highlights").unwrap().contains("tone curve"));
         assert_ne!(editing("Highlights"), editing("Highlight correction"));
-        assert!(recovery.contains("+1 starts correction one stop later"));
-        assert!(recovery.contains("Move it right to only correct brighter"));
-        assert!(recovery.contains("flat patches"));
-        assert!(recovery.contains("0 matches Auto, not Off"));
-        assert!(recovery.contains("Highlights tone slider"));
+        assert!(recovery.contains("0.5 matches Auto"));
+        assert!(recovery.contains("Higher values preserve color longer"));
+        assert!(recovery.contains("Zero is the earliest correction"));
         assert!(automatic("Highlight correction")
             .unwrap()
-            .contains("checkbox"));
+            .contains("Quattro"));
         for mode in [Scope::Histogram, Scope::Parade, Scope::Waveform] {
             assert!(!scope(mode).is_empty());
         }

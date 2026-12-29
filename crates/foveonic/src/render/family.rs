@@ -1,6 +1,9 @@
 //! Declares what the editor, shared rendering and the disk cache ask of a camera family.
 
-use super::{Recipe, Rendering, AS_SHOT};
+use super::{
+    controls::{COLOR_MODE, WHITE_BALANCE},
+    Recipe, Rendering, AS_SHOT,
+};
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};
 
 /// The camera's normal color look.
@@ -44,7 +47,7 @@ pub trait Family {
     fn default_color_mode(&self, metadata: &Metadata) -> String {
         let record = &metadata.record;
         match record.choices.color_mode.value() {
-            Ok(mode) if super::controls::camera_offers("/color_mode", record, mode) => mode.clone(),
+            Ok(mode) if super::controls::camera_offers(COLOR_MODE, record, mode) => mode.clone(),
             _ => STANDARD_COLOR_MODE.into(),
         }
     }
@@ -119,7 +122,7 @@ pub fn standard_replaces_recorded_color_mode(record: &MetadataSummary) -> bool {
         .choices
         .color_mode
         .value()
-        .is_ok_and(|mode| super::controls::camera_offers("/color_mode", record, mode))
+        .is_ok_and(|mode| super::controls::camera_offers(COLOR_MODE, record, mode))
 }
 
 /// The first camera option `settings` render with that the photo's camera
@@ -132,12 +135,12 @@ pub(super) fn unoffered_choice(
     let family = family(record.family);
     [
         (
-            "/white_balance",
+            WHITE_BALANCE,
             &settings.white_balance,
             family.white_balance_active(settings),
         ),
         (
-            "/color_mode",
+            COLOR_MODE,
             &settings.color_mode,
             family.color_mode_active(settings),
         ),

@@ -96,15 +96,17 @@ fn scalar(metadata: &Metadata, name: &str, default: f64) -> Result<f64> {
         Ok(default)
     }
 }
-fn named<'a>(metadata: &'a Metadata, catalogue: &str, name: &str) -> Result<&'a str> {
+fn named<'a>(
+    metadata: &'a Metadata,
+    control: &str,
+    catalogue: &str,
+    name: &str,
+) -> Result<&'a str> {
+    use crate::render::controls;
     metadata
         .lists
         .get(catalogue)
-        .and_then(|list| {
-            list.names()
-                .find(|key| key.trim().eq_ignore_ascii_case(name.trim()))
-                .and_then(|key| list.get(key))
-        })
+        .and_then(|list| controls::metadata_key(control, list, name).and_then(|key| list.get(key)))
         .map(String::as_str)
         .ok_or_else(|| format!("missing {catalogue} preset {name}").into())
 }

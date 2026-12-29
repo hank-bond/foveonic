@@ -1,112 +1,54 @@
 //! Composes the Advanced range wheel and saved adjustment list with shared controls.
 
-use super::common::LabelColumn;
+use super::common::{self, LabelColumn};
 use crate::{
     editor::{advanced_color as tool, direct_color},
-    multi_edit_controls::field,
+    multi_edit_controls::{self as panel, field, Adjustment, Targets},
     widgets,
 };
 use eframe::egui;
-use foveonic::render::{AdvancedColorRange, Recipe, MAX_COLOR_RANGES};
+#[cfg(test)]
+use foveonic::render::Recipe;
+use foveonic::render::{AdvancedColorRange, MAX_COLOR_RANGES};
 
 pub(super) fn show(
     ui: &mut egui::Ui,
-    settings: &Recipe,
+    targets: &Targets,
+    ranges: &foveonic::render::AdvancedColorControls,
     range_preview: &mut Option<usize>,
+    can_pick: bool,
 ) -> bool {
     let mut s = tool::state(ui.ctx());
     let mut changed = false;
-    let mono = settings.is_monochrome();
-    let mut ranges = settings.photographic.color_editor.advanced;
-    s.selected = s.selected.min(ranges.count.saturating_sub(1));
-    let selected = ranges.count > 0;
-    let pointer = format!("/photographic/color_editor/advanced/{}", s.selected);
-    if selected {
-        let before = ranges.ranges[s.selected];
-        let edited = crate::multi_edit_controls::field(ui, format!("{pointer}/hue"), |ui| {
-            ui.add_enabled_ui(crate::multi_edit_controls::numeric_ready(ui.ctx()), |ui| {
-                super::color_wheel::show(ui, &mut ranges.ranges[s.selected])
-            })
-            .inner
-        });
-        if edited {
-            let after = ranges.ranges[s.selected];
-            if before.hue != after.hue {
-                crate::multi_edit_controls::assign(ui.ctx(), format!("{pointer}/hue"), after.hue);
+    let count = ranges.count;
+    s.selected = s.selected.min(count.saturating_sub(1));
+    if let Some(mut after) = ranges.entries().get(s.selected).copied() {
+        let wheel = ui.push_id(s.selected, |ui| super::color_wheel::show(ui, &mut after));
+        panel::hover_participants(&wheel.response);
+        if wheel.inner {
+            field::RangeEdit::Selection {
+                hue: after.hue,
+                width: after.width,
+                saturation: after.saturation,
             }
-            if before.width != after.width {
-                crate::multi_edit_controls::assign(
-                    ui.ctx(),
-                    format!("{pointer}/width"),
-                    after.width,
-                );
-            }
-            if before.saturation != after.saturation {
-                crate::multi_edit_controls::assign(
-                    ui.ctx(),
-                    format!("{pointer}/saturation"),
-                    after.saturation,
-                );
-            }
+            .apply(ui.ctx(), targets, s.selected);
+            changed = true;
         }
-        changed |= edited;
     } else {
         super::color_wheel::empty(ui);
     }
-    let mut placeholder = AdvancedColorRange::default();
-    let r = if selected {
-        &mut ranges.ranges[s.selected]
-    } else {
-        &mut placeholder
-    };
-    ui.add_enabled_ui(selected, |ui| {
+    ui.add_enabled_ui(count > 0, |ui| {
         let column = LabelColumn::new(ui);
-        changed |= crate::multi_edit_controls::field(ui, format!("{pointer}/smoothness"), |ui| {
-            column.adjustment(
-                ui,
-                ("Advanced Smoothness", "Smoothness"),
-                &mut r.smoothness,
-                0. ..=1.,
-                0.2,
-            )
-        });
-        ui.add_enabled_ui(!mono, |ui| {
-            changed |=
-                crate::multi_edit_controls::field(ui, format!("{pointer}/adjustment/hue"), |ui| {
-                    column.adjustment(
-                        ui,
-                        ("Advanced Hue", "Hue"),
-                        &mut r.adjustment.hue,
-                        -1. ..=1.,
-                        0.,
-                    )
-                });
-            changed |= crate::multi_edit_controls::mapped_field(
-                ui,
-                format!("{pointer}/adjustment/saturation"),
-                crate::multi_edit_controls::Mapping::Saturation,
-                |ui| {
-                    column.saturation_adjustment(
-                        ui,
-                        ("Advanced Saturation", "Saturation"),
-                        &mut r.adjustment.saturation,
-                    )
-                },
-            );
-        });
-        changed |= crate::multi_edit_controls::field(
+        changed |= common::draw_adjustment(
             ui,
-            format!("{pointer}/adjustment/lightness"),
-            |ui| {
-                column.adjustment(
-                    ui,
-                    ("Advanced Lightness", "Lightness"),
-                    &mut r.adjustment.lightness,
-                    -1. ..=1.,
-                    0.,
-                )
-            },
-        );
+            Adjustment::bound(targets, field::smoothness(s.selected)),
+            "Advanced Smoothness",
+            Some(f64::from(AdvancedColorRange::default().smoothness)),
+            column.row_controls("Smoothness"),
+        )
+        .1
+        .changed;
+        changed |= super::color_editor::hsl(ui, targets, field::ColorRange::Advanced(s.selected));
     });
     ui.separator();
     egui::ScrollArea::vertical()
@@ -114,66 +56,33 @@ pub(super) fn show(
         .max_height(140.)
         .show(ui, |ui| {
             ui.set_min_height(widgets::control_height(ui));
-            if ranges.count == 0 {
+            if count == 0 {
                 ui.weak("Pick a color in the photograph to create a range.");
             }
-            for i in 0..ranges.count {
+            for (i, range) in ranges.entries().iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = widgets::MEDIUM_CONTROL_GAP;
-                    changed |= crate::multi_edit_controls::field(
-                        ui,
-                        format!("/photographic/color_editor/advanced/{i}/hue"),
-                        |ui| {
-                            ui.add_enabled_ui(
-                                crate::multi_edit_controls::numeric_ready(ui.ctx()),
-                                |ui| {
-                                    crate::multi_edit_controls::choice(
-                                        ui,
-                                        format!("/photographic/color_editor/advanced/{i}/enabled"),
-                                        ranges.ranges[i].enabled,
-                                        |ui, enabled| {
-                                            widgets::checkbox_sized(
-                                                ui,
-                                                enabled,
-                                                "",
-                                                widgets::ControlSize::Medium,
-                                            )
-                                            .on_hover_text("Enable this edit")
-                                            .changed()
-                                        },
-                                    )
-                                },
-                            )
-                            .inner
-                        },
-                    );
+                    let mut checked = range.enabled;
+                    let response =
+                        widgets::checkbox_sized(ui, &mut checked, "", widgets::ControlSize::Medium)
+                            .on_hover_text("Enable this edit");
+                    panel::hover_participants(&response);
+                    if response.changed() {
+                        field::RangeEdit::Enabled(checked).apply(ui.ctx(), targets, i);
+                        changed = true;
+                    }
                     let eye = preview_eye(ui, range_preview, i);
                     changed |= eye.changed();
                     if eye.clicked() {
                         s.selected = i;
                     }
-                    let color: egui::Color32 =
-                        egui::ecolor::Hsva::new(ranges.ranges[i].hue / 360., 0.65, 0.8, 1.).into();
+                    let color = egui::ecolor::Hsva::new(range.hue / 360., 0.65, 0.8, 1.).into();
                     widgets::swatch(ui, color, widgets::ControlSize::Medium);
-                    let before_name = ranges.ranges[i].name;
-                    crate::multi_edit_controls::field(
-                        ui,
-                        format!("/photographic/color_editor/advanced/{i}/hue"),
-                        |ui| {
-                            ui.add_enabled_ui(
-                                crate::multi_edit_controls::numeric_ready(ui.ctx()),
-                                |ui| {
-                                    let _ = range_name(ui, &mut s, i, &mut ranges.ranges[i]);
-                                },
-                            );
-                        },
-                    );
-                    if ranges.ranges[i].name != before_name {
-                        crate::multi_edit_controls::assign(
-                            ui.ctx(),
-                            format!("/photographic/color_editor/advanced/{i}/name"),
-                            ranges.ranges[i].name.as_str(),
-                        );
+                    let mut display = *range;
+                    let response = range_name(ui, &mut s, i, &mut display);
+                    panel::hover_participants(&response);
+                    if display.name != range.name {
+                        field::RangeEdit::Name(display.name.as_str()).apply(ui.ctx(), targets, i);
                     }
                 });
             }
@@ -181,8 +90,16 @@ pub(super) fn show(
     widgets::centered_control_row(ui, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let active = direct_color::advanced_active(ui.ctx());
-            let button =
-                widgets::icon_button(ui, "Pick color range", active, widgets::ControlSize::Large);
+            let button = ui
+                .add_enabled_ui(can_pick, |ui| {
+                    widgets::icon_button(
+                        ui,
+                        "Pick color range",
+                        active,
+                        widgets::ControlSize::Large,
+                    )
+                })
+                .inner;
             widgets::eyedropper_icon(ui, &button, active);
             if button
                 .on_hover_text(
@@ -193,7 +110,7 @@ pub(super) fn show(
                 direct_color::toggle_advanced(ui.ctx());
             }
             let remove = ui
-                .add_enabled_ui(ranges.count > 0 && !crate::multi_edit_controls::different(ui.ctx(), "/photographic/color_editor/advanced"), |ui| {
+                .add_enabled_ui(count > 0, |ui| {
                     widgets::icon_button(
                         ui,
                         "Delete color range",
@@ -209,12 +126,10 @@ pub(super) fn show(
                 egui::TextStyle::Body.resolve(ui.style()),
                 ui.visuals().text_color(),
             );
-            let remove = remove.on_disabled_hover_text("Add and remove ranges together when the selected photographs have the same existing range list.");
             if remove.clicked() {
                 direct_color::exit(ui.ctx());
                 let removed = s.selected;
-                ranges.remove(removed);
-                crate::multi_edit_controls::set(ui.ctx(), field::COLOR_RANGES, &ranges);
+                field::remove_range(ui.ctx(), removed);
                 *range_preview = range_preview.and_then(|i| {
                     if i == removed {
                         None
@@ -223,11 +138,11 @@ pub(super) fn show(
                     }
                 });
                 s.rename = None;
-                s.selected = s.selected.min(ranges.count.saturating_sub(1));
+                s.selected = s.selected.min(count.saturating_sub(2));
                 changed = true;
             }
             let add = ui
-                .add_enabled_ui(ranges.count < MAX_COLOR_RANGES && !crate::multi_edit_controls::different(ui.ctx(), "/photographic/color_editor/advanced"), |ui| {
+                .add_enabled_ui(count < MAX_COLOR_RANGES, |ui| {
                     widgets::icon_button(ui, "Add color range", false, widgets::ControlSize::Large)
                 })
                 .inner;
@@ -238,17 +153,16 @@ pub(super) fn show(
                 egui::TextStyle::Body.resolve(ui.style()),
                 ui.visuals().text_color(),
             );
-            let add = add.on_disabled_hover_text("Add and remove ranges together when the selected photographs have the same existing range list.");
             if add.clicked() {
                 direct_color::exit(ui.ctx());
                 s.rename = None;
-                s.selected = ranges.push(AdvancedColorRange::default()).unwrap();
-                crate::multi_edit_controls::set(ui.ctx(), field::COLOR_RANGES, &ranges);
+                s.selected = count;
+                field::add_range(ui.ctx());
                 changed = true;
             }
         });
     });
-    let preview = range_preview.filter(|i| *i < ranges.count);
+    let preview = range_preview.filter(|i| *i < count);
     changed |= preview != *range_preview;
     *range_preview = preview;
 
@@ -282,7 +196,9 @@ fn range_name(
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.rename = None;
         } else if !first_frame
-            && (response.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            && (response.lost_focus()
+                || response.clicked_elsewhere()
+                || ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
             let rename = state.rename.take().unwrap();
             // This is metadata only. The existing sidecar change detector saves
@@ -306,7 +222,6 @@ fn range_name(
     if response.clicked() {
         direct_color::exit(ui.ctx());
         state.selected = index;
-        state.rename = None;
     }
     if response.double_clicked() {
         state.rename = Some(tool::Rename {

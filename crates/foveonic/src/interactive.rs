@@ -172,17 +172,13 @@ impl RenderRequest {
             "highlight-restoration"
         );
         changed!(
-            self.recipe.highlight_threshold_ev.map(f32::to_bits)
-                != next.recipe.highlight_threshold_ev.map(f32::to_bits),
+            self.recipe.highlight_threshold.map(f32::to_bits)
+                != next.recipe.highlight_threshold.map(f32::to_bits),
             "highlight-threshold"
         );
         changed!(
             self.recipe.highlight_mode != next.recipe.highlight_mode,
             "highlight-mode"
-        );
-        changed!(
-            self.recipe.highlight_amount != next.recipe.highlight_amount,
-            "highlight-amount"
         );
         changed!(
             self.recipe.color_field != next.recipe.color_field,

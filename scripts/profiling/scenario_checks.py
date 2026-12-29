@@ -36,6 +36,8 @@ def validate_choice_recipes(cases):
                 or not isinstance(tone, dict) or type(tone.get('contrast')) not in (int, float)
                 or tone['contrast'] != 0.25):
             raise ValueError('choice-journey needs Sunlight/Incandescent and enabled Tone with contrast 0.25')
+        if settings.get('exposure_auto_compensation') == 'dial':
+            raise ValueError('choice-journey needs a source other than Dial on each photo')
         balances.append(balance)
     if len(balances) < 2 or set(balances) != {'Sunlight', 'Incandescent'}:
         raise ValueError('choice-journey needs mixed Sunlight and Incandescent recipes')
@@ -64,21 +66,32 @@ def check_exposures(expected, inputs, photos):
 
 
 
+def same_white_balance_bias(left, right):
+    a, b = left.get('white_balance_bias', {}), right.get('white_balance_bias', {})
+    return (a.get('neutral') is None and b.get('neutral') is None
+            and all(same_numeric(a.get(key, 0), b.get(key, 0)) for key in ('warmth', 'tint')))
+
+
 def check_choices(choices, inputs, initial, photos, declared):
     validate_choice_recipes(inputs)
     observed = choices.get('events', [])
     if (not any(event.get('observation') == 'mixed White Balance' for event in observed)
             or not any(event.get('action') == 'choose Sunlight' for event in observed)
+            or not any(event.get('action') == 'choose Dial' for event in observed)
             or not any(event.get('action') == 'disable Tone' for event in observed)
             or not any(event.get('observation') == 'Tone unchecked and final images current' for event in observed)):
         raise ValueError('choice journey lacks checked dropdown and checkbox input evidence')
     for source, record in declared.items():
         start, final, recipe = initial[source], photos[source]['settings'], record['settings']
         if (start.get('white_balance') != recipe['white_balance']
+                or not same_white_balance_bias(start, recipe)
+                or start.get('exposure_auto_compensation', 'both') != recipe.get('exposure_auto_compensation', 'both')
                 or start.get('tone_enabled') is not True
                 or start.get('tone', {}).get('contrast') != 0.25):
             raise ValueError('initial choices do not match the declared recipe')
         if (final.get('white_balance') != 'Sunlight' or final.get('tone_enabled') is not False
+                or not same_white_balance_bias(final, recipe)
+                or final.get('exposure_auto_compensation') != 'dial'
                 or final.get('tone', {}).get('contrast') != 0.25
                 or not same_numeric(final.get('exposure'), recipe.get('exposure'))):
             raise ValueError('final choices or exposure differ from the independent expectation')
@@ -131,6 +144,8 @@ def check_captured_settings(photo, effective, pointer, choices):
     if not same_numeric(pointer_value(effective, pointer), pointer_value(photo['settings'], pointer)):
         raise ValueError('captured image settings do not match the checked edited property and scale')
     if choices and (effective.get('white_balance') != 'Sunlight'
+                    or not same_white_balance_bias(effective, photo['settings'])
+                    or effective.get('exposure_auto_compensation') != 'dial'
                     or effective.get('tone_enabled') is not False
                     or effective.get('tone', {}).get('contrast') != 0.25):
         raise ValueError('captured image choices differ from the independent expectation')

@@ -9,7 +9,7 @@ from file_hash import digest
 
 # The app and the renderer read the originals this lists as shot in the camera's monochrome mode.
 MONOCHROME_CAPTURES = 'FOVEONIC_TEST_MONOCHROME_CAPTURES'
-SIDECAR_VERSION = 2
+SIDECAR_VERSION = 3
 
 
 def sidecar_path(source):

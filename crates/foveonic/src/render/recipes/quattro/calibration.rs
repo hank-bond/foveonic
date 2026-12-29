@@ -235,24 +235,12 @@ pub(super) fn phase_gain(
     )
 }
 
-/// Resolves an edit choice against the actual camera catalogue. Daylight and
-/// Sunlight name the same preset in the application and CAMF respectively.
 pub(super) fn balance_alias<'a>(
     list: &'a crate::source::PropertyList,
     selected: &str,
 ) -> Result<&'a str> {
-    list.names()
-        .find(|name| name.eq_ignore_ascii_case(selected))
-        .or_else(|| {
-            let synonym = if selected.eq_ignore_ascii_case("Daylight") {
-                "Sunlight"
-            } else if selected.eq_ignore_ascii_case("Sunlight") {
-                "Daylight"
-            } else {
-                return None;
-            };
-            list.names().find(|name| name.eq_ignore_ascii_case(synonym))
-        })
+    use crate::render::controls;
+    controls::metadata_key(controls::WHITE_BALANCE, list, selected)
         .ok_or_else(|| format!("missing selected white balance {selected}").into())
 }
 

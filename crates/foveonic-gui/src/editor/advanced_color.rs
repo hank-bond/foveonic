@@ -16,9 +16,17 @@ pub struct Rename {
     pub focus: bool,
 }
 
-pub fn sync_photo(ctx: &egui::Context, photo: Option<&std::path::Path>) {
+pub fn sync_selection(ctx: &egui::Context, paths: &[std::path::PathBuf]) {
+    let photo = match paths {
+        [path] => Some(path.as_path()),
+        _ => None,
+    };
     let mut s = state(ctx);
-    if s.photo.as_deref() != photo {
+    if photo.is_none() && s.advanced {
+        super::direct_color::exit(ctx);
+        s = State::default();
+        store(ctx, s);
+    } else if s.photo.as_deref() != photo {
         s.photo = photo.map(ToOwned::to_owned);
         s.rename = None;
         store(ctx, s);

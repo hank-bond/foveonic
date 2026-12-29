@@ -123,6 +123,8 @@ def validate_group(job, report, binary_hash, renderer_hash):
         if not row['passed']:
             raise ValueError('worker case failed')
         case = expected[key]
+        count = len(case['recipes'])
+        sources = fixture['sources'][:count]
         case_dir = Path(job['directory']) / '--'.join(key)
         if Path(row['directory']).resolve() != case_dir.resolve():
             raise ValueError('worker case escaped its declared evidence directory')
@@ -143,7 +145,7 @@ def validate_group(job, report, binary_hash, renderer_hash):
             actual_pairs = [{key: image[key] for key in ('trial', 'source', 'step', 'geometry', 'files')}
                             for image in retained['images']]
             if (retained['state'] != 'complete' or retained['regression_sha256'] != digest(case_dir / 'regression.json')
-                    or len(expected_pairs) != len(fixture['sources']) or actual_pairs != expected_pairs
+                    or len(expected_pairs) != count or actual_pairs != expected_pairs
                     or set(retained['removed']) != {f['path'] for image in expected_pairs for f in image['files']}):
                 raise ValueError('verified sample retention is incomplete or does not describe this case')
         if not result['passed'] or result['timing_valid'] or len(result['trials']) != 1:
@@ -169,7 +171,7 @@ def validate_group(job, report, binary_hash, renderer_hash):
             manifest_path = (trial_directory / 'fresh-batch.json' if '--'.join(key) in guard_cases
                              else session_directory / 'fresh-batch.json')
             expected_artifacts = {manifest_path,
-                                  *(trial_directory / f'fresh-{i:02}-terminal.json' for i in range(len(fixture['sources'])))}
+                                  *(trial_directory / f'fresh-{i:02}-terminal.json' for i in range(count))}
             batch_artifacts = artifacts['fresh_verification_batch']
             if (len(batch_artifacts) != len(expected_artifacts)
                     or {Path(a['path']).resolve() for a in batch_artifacts} != {p.resolve() for p in expected_artifacts}
@@ -185,9 +187,9 @@ def validate_group(job, report, binary_hash, renderer_hash):
                 or scenario['editing_section'] != case['section']
                 or launch.get('correctness_cohort') != job['cohort_identity']):
             raise ValueError('case launch does not match its declaration')
-        if len(launch['inputs']) != len(fixture['sources']) or len(case['recipes']) != len(fixture['sources']):
+        if len(launch['inputs']) != count:
             raise ValueError('case source count differs from its declaration')
-        for item, source, recipe, source_hash in zip(launch['inputs'], fixture['sources'], case['recipes'], job['source_hashes'], strict=True):
+        for item, source, recipe, source_hash in zip(launch['inputs'], sources, case['recipes'], job['source_hashes'][:count], strict=True):
             if (Path(item['source']).resolve() != Path(source).resolve() or item['settings'] != recipe
                     or item['sha256'] != source_hash):
                 raise ValueError('case source or starting recipe differs from its declaration')
@@ -203,7 +205,7 @@ def validate_group(job, report, binary_hash, renderer_hash):
         checks = trial['test_result']['assertions']
         names = {x['name'] for x in checks}
         if (trial['test_result']['outcome'] != 'passed' or any(x['outcome'] != 'passed' for x in checks)
-                or sum(x['name'] == 'image_samples' for x in checks) != len(fixture['sources'])
+                or sum(x['name'] == 'image_samples' for x in checks) != count
                 or not {'slider_session_identity', 'slider_session_process_exit', 'slider_session_scenario'} <= names):
             raise ValueError('native/session/image assertions are missing or failed')
     return rows

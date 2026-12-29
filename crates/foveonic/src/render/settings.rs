@@ -108,10 +108,8 @@ pub struct Recipe {
     pub photographic: PhotographicControls,
     /// Restore clipped-layer color from original camera saturation maps, independently of tone highlights.
     pub highlight_restoration: bool,
-    /// Normalized bright-color correction amount. None follows the file or recipe default.
-    pub highlight_amount: Option<f32>,
-    /// Camera threshold offset in stops. None selects Auto. Positive values delay neutralization.
-    pub highlight_threshold_ev: Option<f32>,
+    /// Higher values delay highlight neutralization. None follows the camera.
+    pub highlight_threshold: Option<f32>,
     pub highlight_mode: HighlightMode,
     pub color_field: ColorFieldControls,
 }
@@ -191,8 +189,7 @@ impl Default for Recipe {
             saturation: 1.,
             photographic: PhotographicControls::default(),
             highlight_restoration: true,
-            highlight_amount: None,
-            highlight_threshold_ev: None,
+            highlight_threshold: None,
             highlight_mode: HighlightMode::Classic,
             color_field: ColorFieldControls::default(),
             crop: Default::default(),
@@ -450,29 +447,33 @@ impl Recipe {
         let controls = self.layer_controls();
         controls.merrill_effects().needs_tiles().then_some(controls)
     }
-    /// Name the presets As Shot stands for in this photograph. A white balance the file did
-    /// not record stays As Shot, so outputs that do not use it still render;
-    /// `validate_for_camera` reports it when the rendering uses it.
+    /// Resolve shared choices and As Shot to the keys calibration actually uses.
+    /// A missing recorded balance stays As Shot for outputs that do not use it.
     pub(crate) fn with_camera_choices(
         &self,
         metadata: &crate::source::Metadata,
     ) -> std::borrow::Cow<'_, Self> {
-        if self.white_balance != AS_SHOT && self.color_mode != AS_SHOT {
-            return std::borrow::Cow::Borrowed(self);
-        }
-        let Ok(family) = super::family_of(metadata) else {
-            return std::borrow::Cow::Borrowed(self);
-        };
-        let mut resolved = self.clone();
-        if resolved.white_balance == AS_SHOT {
+        use super::controls::{camera_key, COLOR_MODE, WHITE_BALANCE};
+        let record = &metadata.record;
+        let family = super::family(record.family);
+        let mut resolved = std::borrow::Cow::Borrowed(self);
+        if self.white_balance == AS_SHOT {
             if let Ok(name) = family.default_white_balance(metadata) {
-                resolved.white_balance = name;
+                resolved.to_mut().white_balance = name;
+            }
+        } else if let Some(key) = camera_key(WHITE_BALANCE, record, &self.white_balance) {
+            if key != self.white_balance {
+                resolved.to_mut().white_balance = key.to_owned();
             }
         }
-        if resolved.color_mode == AS_SHOT {
-            resolved.color_mode = family.default_color_mode(metadata);
+        if self.color_mode == AS_SHOT {
+            resolved.to_mut().color_mode = family.default_color_mode(metadata);
+        } else if let Some(key) = camera_key(COLOR_MODE, record, &self.color_mode) {
+            if key != self.color_mode {
+                resolved.to_mut().color_mode = key.to_owned();
+            }
         }
-        std::borrow::Cow::Owned(resolved)
+        resolved
     }
 
     pub(super) fn validate_exposure(ev: f32) -> Result<()> {
@@ -524,12 +525,11 @@ impl Recipe {
             return Err("camera sharpening must be between 0 and 4".into());
         }
         if self
-            .highlight_amount
+            .highlight_threshold
             .is_some_and(|v| !(0. ..=1.).contains(&v))
         {
-            return Err("highlight correction amount must be in 0..1".into());
+            return Err("highlight threshold must be in 0..1".into());
         }
-        crate::nodes::sensor::highlight::validate_threshold(self.highlight_threshold_ev)?;
         self.crop.validate()?;
         self.rotation.validate()?;
         Ok(())

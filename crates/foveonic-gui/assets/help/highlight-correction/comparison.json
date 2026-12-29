@@ -1,8 +1,8 @@
 {
   "id": "highlight-correction",
   "title": "Highlights",
-  "description": "Corrects false color in over-exposed areas where one or more Sensor Layers clip. Auto is the cameras starting point, but can wash out real color or turn smooth shading into flat patches. The slider decides which brightness level to start running the correction on.  Move it right to only correct brighter (and thus fewer) pixels, and left to correct darker (and more) pixels. \n\nThe value shifts the camera's starting point in stops: +1 starts correction one stop later. 0 matches Auto, not Off. Use the checkbox to turn it off. This is separate from the Highlights tone slider.",
-  "note": "Same crop at Exposure −0.5 EV. +0.8 suits this photo, not every highlight.",
+  "description": "Controls how bright a highlight must be before the camera starts reducing its color. Lower values correct more false color but can wash out real color. Higher values preserve color longer. Auto follows each photo’s camera setting. On Merrill, 0.5 matches Auto. Zero is the earliest correction. Use the Highlights switch where available to turn recovery off. The Tone slider adjusts brightness separately.",
+  "note": "Same crop at Exposure −0.5 EV. Threshold 0.7 suits this photo.",
   "source": "sunlit-red-flower.x3f",
   "crop": [1150, 2094, 2293, 3124],
   "image_size": [400, 360],
@@ -30,10 +30,10 @@
     },
     {
       "id": "plus-0.8",
-      "label": "+0.8",
+      "label": "0.7",
       "caption": "Flower color is largely preserved and leaf color looks more natural.",
       "image": "plus-0.8.png",
-      "args": ["--highlight-restoration", "--highlight-threshold", "0.8"]
+      "args": ["--highlight-restoration", "--highlight-threshold", "0.7"]
     }
   ]
 }

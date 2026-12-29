@@ -279,7 +279,7 @@ pub fn capture(
             .find(|b| b.matches(*key, *modifiers) && available.allows(b.action))
         {
             Some(binding)
-                if focused == Some(crate::mixer::id())
+                if crate::mixer::response(ctx).is_some_and(|r| r.has_focus())
                     && modifiers.is_none()
                     && matches!(binding.action, Action::Browser(BrowserAction::Arrow(_))) =>
             {

@@ -713,14 +713,14 @@
   },
   {
     "name": "highlight-threshold",
-    "pointer": "/highlight_threshold_ev",
+    "pointer": "/highlight_threshold",
     "section": "HighlightRecovery",
     "recipes": [
       {
-        "highlight_threshold_ev": -0.1
+        "highlight_threshold": 0.475
       },
       {
-        "highlight_threshold_ev": 0.1
+        "highlight_threshold": 0.525
       }
     ],
     "families": [
@@ -733,14 +733,14 @@
   },
   {
     "name": "highlight-recovery",
-    "pointer": "/highlight_amount",
+    "pointer": "/highlight_threshold",
     "section": "HighlightRecovery",
     "recipes": [
       {
-        "highlight_amount": 0.2
+        "highlight_threshold": 0.2
       },
       {
-        "highlight_amount": 0.4
+        "highlight_threshold": 0.4
       }
     ],
     "families": [
@@ -2373,23 +2373,13 @@
             ]
           }
         }
-      },
-      {
-        "photographic": {
-          "color_editor": {
-            "advanced": [
-              {
-                "smoothness": 0.2
-              }
-            ]
-          }
-        }
       }
     ],
     "processing_qualities": [
       "quality",
       "speed"
-    ]
+    ],
+    "initial_values": "equal"
   },
   {
     "name": "advanced-color-adjustment-hue",
@@ -2408,25 +2398,13 @@
             ]
           }
         }
-      },
-      {
-        "photographic": {
-          "color_editor": {
-            "advanced": [
-              {
-                "adjustment": {
-                  "hue": 0.1
-                }
-              }
-            ]
-          }
-        }
       }
     ],
     "processing_qualities": [
       "quality",
       "speed"
-    ]
+    ],
+    "initial_values": "equal"
   },
   {
     "name": "advanced-color-adjustment-saturation",
@@ -2445,25 +2423,13 @@
             ]
           }
         }
-      },
-      {
-        "photographic": {
-          "color_editor": {
-            "advanced": [
-              {
-                "adjustment": {
-                  "saturation": 0.1
-                }
-              }
-            ]
-          }
-        }
       }
     ],
     "processing_qualities": [
       "quality",
       "speed"
-    ]
+    ],
+    "initial_values": "equal"
   },
   {
     "name": "advanced-color-adjustment-lightness",
@@ -2482,25 +2448,13 @@
             ]
           }
         }
-      },
-      {
-        "photographic": {
-          "color_editor": {
-            "advanced": [
-              {
-                "adjustment": {
-                  "lightness": 0.1
-                }
-              }
-            ]
-          }
-        }
       }
     ],
     "processing_qualities": [
       "quality",
       "speed"
-    ]
+    ],
+    "initial_values": "equal"
   },
   {
     "name": "banding-rows-0-strength",

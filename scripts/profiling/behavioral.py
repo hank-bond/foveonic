@@ -104,8 +104,9 @@ def validate(fixtures, cases):
             raise ValueError(f'{name}: specify per-photo recipes')
         if any(family not in FAMILIES for family in case.get('families', FAMILIES)):
             raise ValueError(f'{name}: unsupported camera family')
+        single = len(case['recipes']) == 1 and case.get('initial_values') == 'equal'
         for fixture in fixtures:
-            if fixture['family'] in case.get('families', FAMILIES) and len(case['recipes']) != len(fixture['sources']):
+            if fixture['family'] in case.get('families', FAMILIES) and not single and len(case['recipes']) != len(fixture['sources']):
                 raise ValueError(f"{fixture['name']}/{name}: recipes must match the source count")
         names.add(name)
 
@@ -276,7 +277,8 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         name = case_id(fixture, case, theme)
         out = root/name
         inputs = root/(name+'-inputs.json')
-        inputs.write_text(json.dumps([{'source':source,'settings':recipe} for source,recipe in zip(fixture['sources'],recipes)],indent=2)+'\n')
+        sources = fixture['sources'][:len(recipes)]
+        inputs.write_text(json.dumps([{'source':source,'settings':recipe} for source,recipe in zip(sources,recipes,strict=True)],indent=2)+'\n')
         cmd = [sys.executable, str(Path(__file__).with_name('scenarios.py')), '--binary',str(binary),
                '--cases',str(inputs), '--directory',str(out), '--scenario','slider-drag',
                '--control-pointer',case['pointer'], '--editing-section',case['section'],

@@ -113,7 +113,7 @@ class PrepareInputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             source, definitions = self.fixture(root)
-            sidecar = source / 'foveonic/v2/camera.x3f.json'
+            sidecar = source / 'foveonic/v3/camera.x3f.json'
             sidecar.parent.mkdir(parents=True)
             sidecar.write_text('{"recipe":{"exposure":99}}')
             before = copy.deepcopy(definitions)

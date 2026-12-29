@@ -12,7 +12,7 @@ const ROOT = "/chosen";
 const PHOTO = /\.x3f$/i;
 // An unreadable record must stay distinct from a missing one. Otherwise
 // the engine could open older edits and replace the file it could not read.
-async function choose(name, entries, directory = null) {
+async function choose(name, entries, { directory = null, loose = false }) {
   const folder = `${ROOT}/${name}`;
   const records = new Map();
   const photos = new Map();
@@ -22,7 +22,9 @@ async function choose(name, entries, directory = null) {
     else if (PHOTO.test(file.name)) photos.set(key, file);
     else if (isRecord(path)) {
       try {
-        records.set(key, await file.text());
+        const text = await file.text();
+        const target = loose ? `${folder}/${pickedPath(file.name, text)}` : key;
+        records.set(target, text);
       } catch (error) {
         records.set(key, new Error(`Could not read ${path}: ${error}`));
       }
@@ -93,7 +95,7 @@ window.foveonicOpenDirectory = async (directory) => {
   document.getElementById("reopen").hidden = true;
   await writesFinished(`${ROOT}/${directory.name}`);
   const writable = (await directory.queryPermission?.({ mode: "readwrite" })) === "granted";
-  await choose(directory.name, await photosWithin(directory), writable ? directory : null);
+  await choose(directory.name, await photosWithin(directory), { directory: writable ? directory : null });
   await remember(directory).catch((error) => console.warn("could not remember the folder", error));
 };
 
@@ -150,7 +152,7 @@ async function present(directory) {
 }
 
 // Browsers without a folder picker, and test drivers, supply files through this input.
-document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files].map((file) => [pickedPath(file.name), file])));
+document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files].map((file) => [pickedPath(file.name), file]), { loose: true }));
 
 // The interface, the engine and every task share this thread. Gaps between
 // animation frames show how long they kept the page from responding.

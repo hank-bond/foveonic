@@ -63,6 +63,16 @@ def version_one_recipe(recipe, family):
     # In v1 an absent reconstruction group means off or capture-dependent settings.
     # An explicit group has the same defaults as Noise and Detail in v2.
     old.update(reconstruction={}, corrections_enabled=True, repair='camera', color_dq_gain=None)
+    if 'highlight_threshold' in old:
+        threshold = old.pop('highlight_threshold')
+        old['highlight_amount'] = old['highlight_threshold_ev'] = None
+        if threshold is not None:
+            if not family:
+                raise ValueError('manual recovery requires the comparison case family')
+            if family.lower() in ('quattro', 'tiger'):
+                old['highlight_amount'] = threshold
+            elif family.lower() == 'merrill':
+                old['highlight_threshold_ev'] = threshold * 4 - 2
     noise = old.pop('noise', {})
     banding = noise.pop('banding', {})
     speckles = noise.pop('speckles', {})

@@ -45,7 +45,7 @@ pub(super) fn menu(
     dialog: &mut Option<Dialog>,
 ) -> Option<Action> {
     let mut action = None;
-    if widgets::menu_row(ui, "Reset crop", false).clicked() {
+    if widgets::menu_option(ui, "Reset crop", false).clicked() {
         action = Some(Action::Reset);
         ui.close_kind(egui::UiKind::Menu);
     }

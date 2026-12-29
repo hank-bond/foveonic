@@ -4,9 +4,9 @@ summary: "Audit the photographic editor from control declarations through gestur
 
 # Editing widget migration
 
-**Current handoff.** Exposure and the shared Tone numbers use the [first integrated row](#first-integrated-row). The [track and draft](#track-and-draft) behaviour is settled. After owner testing, continue with the other four trial cases. The inventory below records the starting state. The whole editor remains in migration.
+**Current handoff.** The photographic editor, including [framing and shortcuts](#order-and-decisions), now uses the editing selection. Exposure and the shared Tone numbers landed in `4e0a6061`. The rest is in the working tree on `work/architecture-editing`. The [inventory](#migration-inventory) describes the starting point. Keep the [Color Field trials](#color-field-across-cameras) separate from the widget migration.
 
-The goal is that one photograph, several equal photographs and a mixed selection all use the same widget contract. Processing defines applicable controls, their fields, valid values and automatic inputs. The editor binds them to the intended photos. Widgets express gestures. The [shared writer](../crates/foveonic/src/render/controls.rs) validates the resulting assignments for each photograph. Use the [family contract](../docs/specs/family-controls.md), [editing behavior](../docs/specs/multi-edit.md#editing-behavior) and [reset and menu rules](../docs/specs/editor-workflow.md) as acceptance criteria.
+The goal is that one photograph, several equal photographs and a mixed selection all use the same widget contract. Processing defines applicable controls, their fields, valid values and automatic inputs. The editor binds them to the intended photos. Widgets express gestures. The [shared writer](../crates/foveonic/src/render/controls.rs) validates the resulting assignments for each photograph. Use the [family contract](../docs/specs/family-controls.md), [editor interactions](../docs/specs/editor-interactions.md), [multi-photo behavior](../docs/specs/multi-edit.md#participation-and-feedback) and [reset and menu rules](../docs/specs/editor-workflow.md) as acceptance criteria.
 
 ## What failed
 
@@ -29,21 +29,21 @@ In a separate survey, combine Classic, Merrill and Quattro with color and monoch
 
 ## Migration inventory
 
-The compiled [control table](../crates/foveonic/src/render/controls.rs) currently has **79 saved IDs and 178 family offerings**. Classic offers 48, Merrill 76 and Quattro 54. The [section rules](../crates/foveonic-gui/src/editor/sections.rs) cover 74 IDs across ten sections. Five more are outside them. An ID can have many child widgets or be one part of a compound choice. These counts identify the audited revision. Future coverage should derive the list from the table.
+The compiled [control table](../crates/foveonic/src/render/controls.rs) started with **79 saved IDs and 178 family offerings**. Classic offered 48, Merrill 76 and Quattro 54. The [section rules](../crates/foveonic-gui/src/editor/sections.rs) cover 74 IDs across ten sections. Five more are outside them. An ID can have many child widgets or be one part of a compound choice. These counts identify the audited revision. Future coverage should derive the list from the table.
 
 | Surface | IDs / offerings | What must go through the binding |
 | --- | ---: | --- |
 | [Top controls](../crates/foveonic-gui/src/controls/common.rs) and [editor menu](../crates/foveonic-gui/src/editor/menus.rs) | 3 / 9 | Rendering buttons, camera color mode, clipping protection. Derive offered choices and mixed state per selection. Remove focused metadata and blanket defaults as their authority. |
-| [White balance](../crates/foveonic-gui/src/controls/common.rs) | 4 / 12 | Preset, warmth, tint and picked neutral. Custom depends on the neutral too. Resolve the preset and its bias reset together, including removal of a picked neutral. Scope the mode, bias and picker independently. |
-| [Tone](../crates/foveonic-gui/src/controls/tone.rs) | 15 / 45 | Enable, Exposure amount, Auto and source, method, base response, shared Contrast, Camera Shadows and Highlights, four HDR ranges, Brightness and Clarity. Keep current grouped targeting. Replace first values, raw paths and the separate source-menu route. |
+| [White balance](../crates/foveonic-gui/src/controls/common.rs) | 4 / 12 | Preset, warmth, tint and picked neutral. Custom depends on the neutral too. Selecting a preset clears a picked neutral and preserves Warmth and Tint. Scope the mode, bias and picker independently. |
+| [Tone](../crates/foveonic-gui/src/controls/tone.rs) | 15 / 45 | Enable, Exposure amount, Auto and source, method, base response, shared Contrast, Camera Shadows and Highlights, four HDR ranges, Brightness and Clarity. See [integrated Tone choices](#integrated-tone-choices) for the migration and checks. |
 | [Saturation](../crates/foveonic-gui/src/controls/saturation.rs) | 8 / 24 | Enable, method, Camera amount, Universal amount, contrast and three bands. Respect rendering and active method. Use the same conversion for display, input, limits and feedback. |
 | [Color Range](../crates/foveonic-gui/src/controls/color_editor.rs) | 4 / 12 | Enable, eight Basic bands, All Colors and the [Advanced list](../crates/foveonic-gui/src/controls/advanced_color.rs). Cover HSL, [wheel](../crates/foveonic-gui/src/controls/color_wheel.rs), width, saturation bounds, smoothness, names, enable, add, remove, pick and per-member reset. Keep the selected tab, band, rename draft and preview eye local. |
 | [Mix](../crates/foveonic-gui/src/mixer.rs) | 1 / 2 | Three weights as one value. Preserve per-dot membership, empty-space drag, single click, nudges, snapping, reset and tile feedback. Bind the intended subset at press. |
 | [Noise](../crates/foveonic-gui/src/controls/noise.rs) | 20 / 26 | Enable, method, chroma, color and mono luma, four shadow-neutralization settings, Speckles enable/method/threshold/size, Banding enable/method, row correction, color and mono strengths and both directional curves. Cover every Fine and Coarse field, size dependencies, capture orientation and independent Classic Speckles. |
 | [Detail](../crates/foveonic-gui/src/controls/noise.rs) | 7 / 8 | Enable, Merrill Fine and Coarse amounts and sizes, both Quattro Smooth/Crisp fields. Keep one displayed row with two per-photo bindings and Auto on the monochrome field only. |
-| [Sharpening](../crates/foveonic-gui/src/controls/common.rs) | 7 / 21 | Enable, method, camera amount with Auto, Universal amount, radius, threshold and halo suppression. Remove separate grouping and first-camera limits. Preserve disabled values. |
+| [Sharpening](../crates/foveonic-gui/src/controls/sharpening.rs) | 7 / 21 | Enable, method, camera amount with Auto, Universal amount, radius, threshold and halo suppression. Remove separate grouping and first-camera limits. Preserve disabled values. |
 | [Dehaze](../crates/foveonic-gui/src/controls/dehaze.rs) | 2 / 6 | Strength and shadow color, including graph estimate, manual color, swatch, popup, Auto and picker. A focused swatch may preview one photo. It must never decide the group toggle. Keep pending, fallback and estimate distinct. |
-| Highlight recovery | 6 / 7 | [Classic](../crates/foveonic-gui/src/controls/classic.rs) and [Merrill](../crates/foveonic-gui/src/controls/merrill.rs) switch, Merrill threshold, mode, Color Field approach and selectivity, [Quattro](../crates/foveonic-gui/src/controls/quattro.rs) amount. Compare the effective compound option. Preserve inactive preferences and resolve defaults in processing. |
+| [Highlight recovery](../crates/foveonic-gui/src/controls/highlights.rs) | 6 / 7 | Classic and Merrill switch, Merrill threshold, mode, Color Field approach and selectivity, Quattro amount. Compare the effective compound option. Preserve inactive preferences and resolve defaults in processing. |
 | [Framing](../crates/foveonic-gui/src/framing.rs) | 2 / 6 | Crop and rotation travel together. Preserve the addressed photo for direct manipulation and the editing selection for shortcut turns. Retain geometry validation and per-photo coordinate conversion. |
 
 ## Paths outside the rows
@@ -84,7 +84,7 @@ Try module privacy first. Compile examples that attempt to use a raw path, make 
 
 ## How to prove the migration
 
-The current [panel coverage test](../crates/foveonic-gui/src/controls/tests.rs) combines observed controls with quoted source strings. In its drawing phase, 12 configurations across the three families and two renderings exposed bindings matching **111 of 178** family offerings, counting an exact field or any descendant once per family. The remaining 67 span 24 IDs, including alternate methods, popup choices, tools and framing. Other tests can cover them. The [slider inventory](../scripts/profiling/slider_cases.json) has 89 cases and 82 distinct paths covering 48 parent IDs by the same matching rule. Neither count establishes end-to-end gesture coverage.
+At the start of the migration the [panel coverage test](../crates/foveonic-gui/src/controls/tests.rs) combined observed controls with quoted source strings. In its drawing phase, 12 configurations across the three families and two renderings exposed bindings matching **111 of 178** family offerings, counting an exact field or any descendant once per family. The remaining 67 span 24 IDs, including alternate methods, popup choices, tools and framing. Other tests can cover them. The [slider inventory](../scripts/profiling/slider_cases.json) has 89 cases and 82 distinct paths covering 48 parent IDs by the same matching rule. Neither count establishes end-to-end gesture coverage.
 
 - Derive expected offerings from the compiled table. Exercise each route under its real enabling conditions. Count actual observations with identity, participants and enabled actions. For a compound route, verify each member it reads or writes. A string literal, serializer or sibling field cannot earn credit. Newly declared controls must have an exercised route or a documented scope decision.
 - Test empty, single, equal and divergent selections. Vary focus independently of order, rendering, family, method, bypass, option support and late metadata or graph feedback. Check closed and open menus, badges, hover, live feedback and automation against the same participants. Include equal effective numbers with different Auto states.
@@ -133,7 +133,7 @@ The prototypes still used the old field writer inside the editor and simple stri
 
 ## First integrated row
 
-The [widget crate](../crates/foveonic-widgets/src/lib.rs) owns Tone ordering and the [shared numeric gestures](../crates/foveonic-widgets/src/number.rs). The [editor](../crates/foveonic-gui/src/controls/tone.rs) binds each numeric Tone row to an ordered participating group and a typed amount. Exposure declares its Auto switch alongside its amount. The row reads its limits from processing and uses the existing per-photo assignment path. This removed the temporary first values from the neighboring numeric Tone rows as well. The two dropdowns and the separate Auto compensation source menu still use the earlier choice path.
+The [widget crate](../crates/foveonic-widgets/src/lib.rs) owns Tone ordering and the [shared numeric gestures](../crates/foveonic-widgets/src/number.rs). The [editor](../crates/foveonic-gui/src/controls/tone.rs) binds each numeric Tone row to an ordered participating group and a typed amount. Exposure declares its Auto switch alongside its amount. The row reads its limits from processing and uses the existing per-photo assignment path. This removed the temporary first values from the neighboring numeric Tone rows as well. The [next slice](#integrated-tone-choices) covers both dropdowns and the header menu.
 
 The common number box and track now share gesture handling for the other adjustments too. Their callers still require migration. In particular, a widget cannot fix a wrong group supplied by a family panel. The [panel checks](../crates/foveonic-gui/src/participation_test.rs) cover the recipes, the per-photo caption during hover and drag, and the observed range. Automation reports both endpoints or no amount. A compile-fail example rejects raw field paths, and the [dependency test](../crates/foveonic-gui/src/widgets_numeric_test.rs) checks the actual Cargo dependencies. These checks cannot detect two valid numeric fields accidentally exchanged in the editor.
 
@@ -151,7 +151,7 @@ The [number box](../crates/foveonic-widgets/src/number.rs) and [track](../crates
 
 **Checks.** The Mac change gate passed 62 of 63 jobs on `0af090c1`. The one failure was the Sharpen sequence above. After the fix and independent review, the workspace (including 868 GUI tests), native keyboard, multi-edit, editor and slider matrix all passed on `8ebc7837`. Workspace Clippy, formatting and documentation checks passed. Two-photo drag measured 150.1 ms against cached main’s 150.4 ms. Initial selection was 345.1 versus 346.6 ms and peak memory 1167.9 versus 1166.8 MiB. All were within noise. These were local test snapshots. No Linux, Windows or screen-reader run.
 
-**Follow up with pending values.** The trial with one manual Sharpen amount and one pending Auto amount highlighted only the known tile. The [hover requirement](../docs/specs/multi-edit.md#editing-behavior) applies to both participants. Check the pending box’s reset route alongside the track when addressing this. The text-entry change leaves both outside its scope.
+**Pending values.** The trial with one manual Sharpen amount and one pending Auto amount highlighted only the known tile. The [Sharpening migration](#sharpening-and-saturation) covers this on the number box as well as the track.
 
 ### Track and draft
 
@@ -163,10 +163,250 @@ Independent review exposed three timing cases. A quick press and release can tak
 
 **Checks.** The final independent review confirmed both the box and the track keep the completed action when events share a frame. All 63 Mac change gate jobs passed on local test snapshot `68186144`, including 873 regular GUI tests, native scenarios, the slider matrix, browser and GPU checks. Workspace Clippy, formatting and documentation checks passed. Against cached main (`e80bf3bc`), two-photo drag measured 151.2 versus 150.4 ms, initial selection 347.2 versus 346.6 ms and peak memory 1167.7 versus 1166.8 MiB. All differences were within noise. No Linux, Windows or screen-reader run.
 
+## Choice trials
+
+**Goal.** The closed value, menu marks, observation and delivery must describe the same operation. Compare each complete resulting recipe with editing that photo alone. Vary focus independently of order. Use the [panel harness](../crates/foveonic-gui/src/multi_edit_panel_test.rs) and drive the dropdown, then its actual popup rows. Supply the focused source to the old header just as the application does. The harness normally supplies the default and consumes field batches only. It cannot establish delivery through the old application action.
+
+On `4e0a6061`, open Tone method with Camera and Universal selected. The closed dropdown says Multi and the popup marks the first method. With Bracket and Dial, the source menu marks the supplied source. With two Sunlight recipes, give A +0.3 Warmth and B a picked neutral. Choose Sunlight. Alone, A preserves Warmth and B clears the pick. Together, focusing A keeps both values and focusing B clears both.
+
+| Disposable trial | Evidence |
+| --- | --- |
+| A. Suppress checkmarks using the current mixed flag, include the neutral in the comparison and send the source through the current choice helper | Fixed those three presentations. With different camera offers only the intersection remained available. The source summary included a bypassed photo. |
+| B. Bind a typed choice to participants and restrict the whole assignment to supporters of the option | With synthetic Merrill and Classic offers, selecting Shade reached only the camera offering it. The source followed enabled Tone photos. Independent review caught an incorrect expectation in the white balance test. Clearing bias for every supporter erased A's Warmth. Sorting the union also changed single-camera order. |
+| C. Compare each supporter's effective mode before assigning and preserve camera order when accumulating choices | The mixed Sunlight edit matched both single-photo recipes in either focus and queued B alone. Adaptive also needed the binding. A mixed section switch reported false until observation used its mixed state. Quattro Smooth / Crisp used the existing numeric path with its field resolved by rendering, without a first amount. All 14 focused checks passed, including existing numeric and switch regressions. |
+
+**Independent Warmth and Tint trial.** A started at Sunlight with +0.3 Warmth. B started at Shade with +0.5 Warmth and −0.2 Tint. Repeat with a picked neutral on B. Choosing Sunlight in trial C reset B's offsets. Clearing only the existing picked-neutral field preserved both photos’ offsets, cleared the pick and queued only B in either focus. The [processing node](../crates/foveonic/src/nodes/finish/white_balance.rs) already combines those inputs separately. Choosing a preset and sampling a new neutral are separate gestures. This trial changed only the preset path. A second test showed that all-bypassed Tone still offered clickable sources. Disabling the source rows as a group kept the menu accessible. Both new cases failed first, then all 16 focused checks passed in the disposable panel. Independent review identified two existing expectations of a full bias reset in the [loading layout test](../crates/foveonic-gui/src/controls/tests.rs) and [panel test](../crates/foveonic-gui/src/multi_edit_panel_test.rs). They were outside these trials. Update those tests to expect independent offsets when integrating the preset change. A successful [eyedropper pick](../docs/specs/white-balance-picker.md) still zeroes the offsets.
+
+A stronger all-bypassed check failed because both disabled recipes had Both saved and no option was marked. Using the [section group](../crates/foveonic-gui/src/controls/sections.rs) for visibility and enablement retained the disabled checkmark. All 16 passed again. Share the Tone group definition with the header in production.
+
+## Integrated Tone choices
+
+The [Tone section](../crates/foveonic-gui/src/controls/tone.rs) supplies the enabled photos to Method and Auto exposure source. Adaptive takes only the Universal subset. When everyone bypasses Tone, the group shows the saved values disabled. A [typed choice](../crates/foveonic-gui/src/multi_edit_controls.rs) uses the same participants for its label, selection mark, per-photo feedback and assignment. It skips writes to photos already at the chosen value. A test compares the fixed options with the processing declarations for all three families. Section switch observations preserve the difference between off and mixed.
+
+Before migration, a mixed Method menu marked one photo's value. Auto source went through a separate header action. The [panel tests](../crates/foveonic-gui/src/participation_test.rs) also reproduced an open menu following a selection change and a pending calibration blocking source changes. Header identity now follows the selection. Reset and preset actions still wait for defaults.
+
+Independent review found two more reproducible failures. An unreadable photo with focus hid the source menu for a readable sibling. The menu now offers the Tone controls before looking up the family for default actions. Hover captions also showed the previous method on the frame that committed a choice. A closing click now ends that hover.
+
+The [native choice journey](../crates/foveonic-gui/src/smoke/choices.rs) chooses Dial through pointer input. The [independent checks](../scripts/profiling/scenario_checks.py) require evidence of the click and the source in every final recipe and capture. The [eight-photo scenario](../crates/foveonic-gui/src/smoke/multi_edit.rs) exercises Adaptive through the dropdown. These replace direct assignments in the scenarios.
+
+**Checks.** The Mac change gate passed 62 of 63 jobs on `14414c3f`. The eight-photo scenario clicked the dropdown again while egui measured the open popup. A disposable trace showed the disabled Natural option above the row, then its enabled position below the row. The driver now waits for the observed option to become interactive. Only the native test driver changed. Independent re-review, the eight-photo scenario, the choice journey and workspace tests (880 GUI tests) passed on `83fbf9e7`. The full gate was not repeated. The other platforms remain untested in this slice.
+
+Two Mac comparisons against main `e80bf3bc` placed two-photo dragging within noise (153.2 to 150.9 ms and 152.5 to 149.8 ms). Peak memory went from 1166.3 to 1169.3 MiB. Initial selection took 23.1 ms longer in the first run and 1.0 ms longer in the repeat. These compare the whole branch with main.
+
+## Integrated camera choices
+
+[White Balance and Color mode](../crates/foveonic-gui/src/controls/camera.rs) use the [same binding](../crates/foveonic-gui/src/edit_choices.rs) as fixed Tone choices. The [processor](../crates/foveonic/src/render/controls.rs) supplies each photo’s valid names. The GUI combines them by saved value. Order by family group, earliest camera position and then spelling. Camera order survives identical lists. A heading describes a group of choices. Two models in the same family can still offer different options.
+
+The GUI used to clear the pick and both offsets. The CLI kept the pick even when explicitly choosing the anchor again. The [shared writer](../crates/foveonic/src/render/controls.rs) now clears only the pick for an accepted preset assignment without an accompanying neutral. The [CLI test](../crates/foveonic/src/main.rs) exercises a saved pair, an accepted override and a rejected override. Two different picks agree on Custom. A camera option called Custom has a distinct label. As Shot remains one choice across different recorded presets.
+
+[Panel tests](../crates/foveonic-gui/src/participation_test.rs) vary focus, selection order, offered names, rendering and picked neutrals. Mode includes Merrill monochrome. The offsets only edit color photos. Independent review exposed a picker that could arm before every target could receive the sample, a repeated participation count, an option denominator that excluded inactive targets and a no-op reported as a change. The sampler waits for all targets. Menu options keep the picker armed on a no-op and use shared menu headings. The first version counted against the whole selection. Owner testing led to replacing those counts with tile emphasis. Clicking an inert heading also dismissed the menu in the first version. The dropdown now stays open until a choice, Escape or an outside click. A panel with only As Shot available can still replace a pick. The [native choice journey](../crates/foveonic-gui/src/smoke/choices.rs) now exercises nonzero Warmth and Tint on the photo switching presets.
+
+**Checks.** All 63 Mac change-gate jobs passed on `0cfc6cce`. The generated Incandescent recipe carried +0.25 Warmth and −0.125 Tint. A follow-up panel test reproduced the heading dismissal. With that fix on `fbf69212`, independent review found no outstanding issue. The workspace and six affected native jobs passed again, including the choice journey, multi-edit, White Balance and all three base response cases. All 889 enabled GUI tests, 18 focused Python checks, workspace Clippy, formatting and documentation checks passed. Mixed model menus use panel fixtures. The native journey tests shared choices.
+
+Two Mac comparisons of the whole branch with main `e80bf3bc` put two-photo dragging within the suite’s noise threshold (148.1 to 152.2 ms and 150.7 to 148.9 ms). Peak memory changed by less than 1 MiB. Initial selection took 17.8 and 11.6 ms longer. Both fell below the 20 ms threshold. Watch that trend in later comparisons. These timings do not isolate the menu change.
+
+## Tile emphasis
+
+The editor now uses [one set of participants](../crates/foveonic-gui/src/multi_edit_controls.rs) for feedback in the current drawing pass. A [tile](../crates/foveonic-gui/src/comparison_view.rs) outside the active group keeps a thin blue selection outline. Mixer dots use the same mechanism. A missing caption does not remove a participant. Participation fractions and the plumbing for their denominators are gone. A partial [menu option](../crates/foveonic-gui/src/edit_choices.rs) gets one heading even when several families support it.
+
+The [panel tests](../crates/foveonic-gui/src/participation_test.rs) reproduced a partial option incorrectly appearing at the top level and selected nonparticipants staying thick blue. They check painted strokes and captions on hover, during drag and after leaving, including a two-family option inside a three-family selection, a single family and an unselected tile. Independent review caught two more cases where emphasis disappeared, over the method label and while holding a menu row down. Both failed before the fixes and passed on review.
+
+All eight focused Mac jobs passed on the integrated UI, including the workspace, mixed edits, camera menus and slider gestures. A concurrent trial build interrupted the first slider run. The change gate’s slider matrix passed in isolation. Against main on the same Mac, two-photo selection changed from 338.4 to 338.3 ms, dragging from 150.7 to 151.9 ms and peak memory from 1167.2 to 1166.2 MiB. All three were within noise.
+
+## Camera option identity trial
+
+The Classic samples dp2-dpreview and sd15 spell Vivid with a trailing space. An isolated trial used 31 original X3Fs and every offered assignment, including As Shot. There were 218 color mode and 286 white balance cases. No two options on one camera collapsed to the same name.
+
+| Trial | Result |
+| --- | --- |
+| Trim menu text only | The shared writer rejected Vivid on both Classic samples. |
+| Rename the offered camera keys | Two previously valid saved spellings failed the offer check. A lookup by exact key also changed. This does not demonstrate a pixel difference. |
+| Compare shared names and resolve writes to each camera’s own key | All 504 assignments matched the native recipe, passed camera validation and survived generated sidecar encode, decode and reopen byte for byte. All five photos without Vivid still rejected it. |
+
+Selecting Vivid once in the trial panel gave one checked row on reopening across Classic, Merrill and Quattro. The trial rotated focus through all three photos for each Classic sample. A debug scan of every option against every photo took about 0.3 ms per control with resolution and 0.09 ms with exact matching. This measures a full scan, outside the UI.
+
+**Integrated.** [Camera options](../crates/foveonic/src/render/controls.rs) own one function for shared names. File readers and families supply the recorded names or decode numeric codes. The processor resolves choices against each photo’s list and preserves exact calibration keys. Eighteen files recorded Daylight in `WB_DESC` for Sunlight. No file offered Sunshine. Extend the same function only for demonstrated equivalences.
+
+The [panel](../crates/foveonic-gui/src/participation_test.rs) and [writer](../crates/foveonic/src/render/controls_test.rs) reproduced the duplicate and mismatched keys before the change. Review also identified that a valid direct recipe could still deliver Daylight to a Merrill lookup requiring Sunlight. A failing test confirmed the discrepancy. [Recipe resolution](../crates/foveonic/src/render/settings.rs) now uses the same camera key as the writer. Classic resolves each calibration table against its own keys, including spatial gain.
+
+The integrated mapping passed independent review, workspace tests, four native Mac checks and the Metal test of offered and unsupported choices on Classic, Merrill and Quattro originals. Against main, two-photo selection took 3.6 ms longer, dragging took 0.6 ms longer and peak memory increased 2.4 MiB, all within noise. The owner has the test build for mixed-camera feedback.
+
+## Integrated Highlight Recovery
+
+Owner testing found a disabled section in a mixed selection. The focused family picked the layout and the old gate required agreement across all photos. Recovery was the last difference between the three family panels. [One panel](../crates/foveonic-gui/src/controls.rs) now composes the section from the selection. Rendering, saturation, color editor and dehaze still need their own passes.
+
+The [panel tests](../crates/foveonic-gui/src/participation_test.rs) exercise color and monochrome Classic, Merrill and Quattro with each photo in focus. The old panel hid the Quattro amount with Classic focused. The old Merrill menu also wrote the inactive Color Field approach when selecting Classic. A typed menu option can now write only the fields it changes. Independent review caught missing switch captions. The failing hover test showed the filename where the photo’s value belonged. Bound switches now share that feedback.
+
+A second review found the recovery grip remained available when no camera supported the section. The pointer test reproduced it and now checks both available and unavailable headings. The integrated change passed independent review, workspace tests, Clippy and seven native Mac jobs. The slider gate exercised the Merrill threshold and Quattro amount. The four-photo mixed case runs in the egui panel tests. Against main, two-photo selection took 3.5 ms less, dragging took 2.1 ms less and peak memory increased 4.7 MiB. All three changes were within measurement noise.
+
+## Shared highlight threshold
+
+Merrill Classic and Quattro both delay neutralization as the value rises. Use one control from 0 to 1 with camera-defined Auto. Preserve both algorithms and the full manual range. Merrill maps 0.5 to its camera threshold and 0.75 to one stop higher. Quattro keeps its original value. Color Field uses Selectivity. A numeric match does not guarantee the same color response. Defer visual alignment pending real photos and the separate Quattro Color Field trial.
+
+The combined-panel test first failed because Quattro stayed dim when hovering the Merrill threshold. The shared row now passes with Color Field and bypassed photos present. Command-click returns each camera’s own Auto value. The previous build at `407318e1` produced the sidecar version 2 and settings version 3 fixtures. Convert both file formats, including unreleased builds. If an older preset holds conflicting values, keep both using the [preset conversion rule](../docs/specs/saved-file-migrations.md#steps). This leaves one shared control and one value in every current preset.
+
+Independent review led to failing cases for nested read-only folders, stale clipboards, duplicate imports, preset name collisions and equal choices after conversion to the control’s precision. The corrected tests pass. The previous reader accepted duplicate keys inside unknown JSON objects. The version 2 migration rejects duplicate keys anywhere in the recipe. No released writer creates such files.
+
+Release workspace and renderer tests, seven native Mac jobs, two focused original-file Metal tests, the Chrome browser check, workspace Clippy and the node and browser lints passed at `37db39c1`. Python ran 662 tests with one skip. This was a focused run, with the complete change gate still due before integration. Comparing two-photo editing with main showed no measurable regression. Initial selection took 8.2 ms longer, dragging took 2.6 ms less and peak memory decreased 13.4 MiB. All three differences were within the comparison’s noise limits.
+
+The first Quattro trial found 740 cells on the pinned DP2 where a blue sample reached 99% of the provisional ceiling while the mean stayed below it. One rendered patch agreed with the full DP2 output. See the [follow-up trials](#color-field-across-cameras) for the remaining camera responsibilities.
+
+## Mixed-method layout
+
+Owner testing at `02ca2afc` showed that a menu reading Local above Quattro’s Threshold still looked like it governed both photos. Use [the effective method of every active photo](../docs/specs/multi-edit.md#participation-and-feedback) for the menu and the methods using each row for its heading. Use the method names alone in Tone, Sharpening and Highlight Recovery. Local and Global share the same Color Field group.
+
+The mixed test first failed because the menu ignored fixed methods. Including them exposed a second failure. The shared field check disabled the menu whenever a single photo lacked the writable field. A choice now binds the whole displayed group for observation, then uses each option’s supporters for hover and edits. Fixed cameras support their existing method alone.
+
+Independent review exposed two distinctions. The family audit caught a fixed method being reported as editable. Record writes at the editable binding and keep display identity available to automation. When every photo bypasses recovery, the disabled menu previews what enabling the switch would activate. The regression test pairs monochrome Classic with disabled Merrill Local. The saved-method test also verifies that Camera retains the stored value `classic`.
+
+At `51ffa2cc`, the follow-up review, 904 regular GUI tests, GUI Clippy and six native Mac checks passed. The 97 ignored tests were outside this run. Against main, two-photo selection took 2.4 ms longer, dragging took 0.5 ms less and peak memory decreased 7.2 MiB. All differences were within measurement noise. Ready for owner testing.
+
+## Global solve checkbox
+
+Keep the method menu at Camera and Color Field. Bind Global solve directly to the existing two solver choices. A separate checkbox lets the owner compare the solvers while collecting more photographs. It also removes the combined menu option and its special writer. Each choice now sets one typed field. Switching methods preserves the other settings. The saved format, camera defaults, CLI and processing stay unchanged.
+
+Five panel tests failed first on the combined menu. After independent review, a mixed Camera, Local and Global test checks that only the changed photo gets a sidecar request. The export planning test carries Local from Speed to Quality. At `f63b322d`, all 905 regular GUI tests, GUI Clippy, the focused export test and six native Mac checks passed. The 97 ignored GUI tests were outside the run. Against main, two-photo selection took 16.0 ms longer, dragging took 4.7 ms longer and peak memory fell 0.3 MiB. All differences were below the comparison thresholds. This measures editing performance, not solver quality. Ready for owner testing.
+
+## Color Field across cameras
+
+**Decision.** Defer selecting the solver by [processing quality](../docs/specs/processing-quality.md). The owner has seen ties or improvements with Global, but the synthetic Quattro H trial below favored Local in some cases. Review photographic results before revisiting this. Linking quality to the solver could change the export of a saved Local edit.
+
+**Boundary.** Families can use adapter nodes. Supply calibrated layers, immutable evidence of channel clipping, the camera’s neutral and color transform, and repair provenance to one reconstruction implementation. Keep camera-specific protection and downstream processing in the family. Test whether preparing parameters suffices before adding an image pass. No new scheduler or graph concept emerged in the trials.
+
+**Metal trials.** On one Merrill original, changing only quality with a fixed saved Local preference gave the same highlight layers as fresh explicit solver choices. Switching back reproduced the earlier results. This exercised the processing node, not a saved-format or export change.
+
+[Classic](../docs/specs/classic-rendering.md) ran the existing typed Color Field node between red detail, where present, and despeckling. The prototype passed original sensor layers, calibration and repair outputs, and provisional gains and saturation limits. It supplied a zero black level for signed codes. The output for Quality after Speed matched fresh Quality, and Speed repeated exactly on SD9, SD10, SD14, SD15, DP1, DP1s and DP2. Verify physical limits, black offsets, and repair records before adopting the adapter. SD9 and SD10 lack the raw saturation field used on later bodies.
+
+For five Classic originals we deliberately clipped amplified raw samples in memory. Compare with the same amplification without the clip, after identical camera preparation. For each affected cell, take the largest absolute channel error as a percentage of that channel’s provisional ceiling, then average those errors. Lower is closer to the known signal. This measures layer accuracy, not photographic preference.
+
+| One clipped channel | Cells | Clipped input | Camera | Local using calibrated evidence | Local using raw evidence |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DP1s at 2.6× | 2,421 | 11.99 | 56.41 | 50.72 | 6.88 |
+| SD15 at 1.4× | 471 | 2.22 | 22.40 | 13.98 | 18.16 |
+| SD14 at 1.35× | 59,066 | 1.83 | 1.83 | 1.83 | 2.14 |
+
+Using the larger of raw and calibrated evidence carried over the DP1s error. Neither input consistently won. The DP2 also showed large differences between evidence choices. The SD9 test had only 37 single-channel clips.
+
+[Quattro](../docs/specs/quattro-rendering.md) and [Tiger](../docs/specs/tiger-rendering.md) used isolated solver calls and substituted the result before the remaining camera stages. The DP2 Quattro Local trial reproduced the earlier final difference count. All 78 recovered cells over 32,000 were outside the active photograph, including 23 above 65,535. Check how the margins affect neighboring pixels before adopting the calibration. Its four-sample blue average can hide individual clips. Preserve the individual evidence until we know how to weight it.
+
+The sd Quattro H original had no qualifying clips. On a 4× synthetic lift with channel caps, 2,488,373 active cells clipped in one channel. Compared with a scaled copy of the unlifted pre-recovery signal, Camera scored 9.84, Local using peak blue 3.86, Global 4.94, and Local after Camera 12.96. At 2× the scores were 2.30, 1.62, 1.64 and 3.58. Test Color Field as an alternative to camera recovery. The 4× Local and Global solver calls with readback took 367 and 972 ms in single debug runs. They differed by more than 0.10 in at least one channel at 30,462 final pixels. These are stress cases, not production timings or proof of visual quality.
+
+The Tiger trial kept green protection, separate blue processing and channel-relative neutralization. Removing camera channel inference and its recovery flags produced identical final RGB with the same Local result at strength 1 on the original and both lifts. At 1 the mask cannot raise neutralization. At 0, omitting flags changed 7,619,023 final pixels by more than 0.01 on the 4× lift. Auto can differ from 1. A hidden manual Threshold must never influence Color Field.
+
+### Quattro and Tiger adapter trials
+
+All four Quattro-family X3Fs in the [raw.pixls.us inventory](https://raw.pixls.us/json/getrepository.php) matched existing test files by SHA256. The additional sd Quattro entry is a DNG. The [DP2 photograph](https://raw.pixls.us/getfile.php/5540/nice/Sigma%20-%20SIGMA%20dp2%20Quattro%20-%203:2.X3F) has 38,517 active cells where only green reaches 16,383. In 28,123, red and the highest blue sample are both between 2,848 and 15,348. The large bright regions are mostly pale background and openings between leaves. The DP0 has five cells with one or two channels at that ceiling. Neither sd sample reached its camera recovery limits. Among the four Classic files from raw.pixls.us with recorded raw saturation, only SD14 crossed its limits, at twelve cells. SD9 and SD10 lack those limits. Independent review prompted a separate check of the DPReview Classic DP2. Its backlit leaves have 2,671 active cells reaching the recorded limit in just one layer and 7,320 in two. Start the next Classic review there.
+
+The separate ISO 800 DP3 from our test set has 164,361 green-only cells at 16,383. Of 83,948 cells with a blue sample at 16,383, 7,766 have a mean below the solver’s full rejection point of 15,908. Using the camera highlight limit of 16,048 for both tests instead gives 42,454 missed crossings. Keep these counts separate. The DP2 has only two misses by the first measure.
+
+At −3 EV, compare Camera, Local, Global and Local with averaged blue in native crops. Rank 250 × 168 windows by the summed spread between the signed sRGB channel differences of Camera and Local. Even the largest color differences on DP2 and the ISO 800 DP3 were in nearly neutral areas. Use these shots to inspect transitions. They tell us little about retaining saturated colors.
+
+**Evidence.** All seven Quattro originals ran with Local using the highest, second highest and mean of the four original blue samples for reliability. The calibrated numerical input stayed the same. With a synthetic cap at 65% of the camera limits, score only newly clipped cells where every original sample was below 95% of its limit. On DP2 with red and green clipped, the average worst channel error as a percentage of the synthetic limit was 30.52 before recovery, 13.65 with maximum, 14.48 with second highest and 14.93 with mean. On DP1 with only blue clipped, input scored 2.75 and all three trials exceeded 9.8. Review caught that the DP1 optical correction must feed recovery but stay out of the repair comparison. These figures use the corrected run.
+
+Replacing all recovered margins with the incoming values after the solve changed 343 DP2 and 8,208 ISO 800 DP3 final pixels above 0.001 at −2 EV. Replacing only the 78 extreme DP2 margin cells changed none above that tolerance. This tests downstream effects only. Preserve the margins for now.
+
+**Tiger.** Compare the same amplified blossom scene through camera preparation with and without artificial clipping. At 2×, mean blue gave the lowest single-channel error (1.42 versus 1.62 with maximum and 2.30 with Camera). At 4×, it scored 11.90 versus 3.86 and 9.84. The mean loses important evidence under heavy clipping. Keep individual blue samples available to the family.
+
+With the uncapped render at strength 1 as the 4× target, mean maximum absolute final RGB error fell from 0.01888 for Camera to 0.01529 for Local with maximum blue. Pixels with error above 0.10 rose from 133,006 to 374,651. Blending back the healthy channels lowered average error again to 0.01424 but raised that count to 535,683. Earlier neutralization scored 0.02881. Bypassing neutralization scored 0.01542. Changing the uncapped target to bypass neutralization reversed the small difference between bypass and strength 1. Neither comparison establishes photographic preference.
+
+**Matched Tiger comparison.** In the same 4× experiment, keeping Local’s reconstructed RGB and supplying the uncapped high-resolution blue plane at extraction reduced the count above 0.10 from 374,651 to 208,921. The green tint in the sky near the buds remained. Giving the clipped pipeline the uncapped RGB at recovery instead left 7,586 such errors. Supplying both left 175. Green protection still saw clipped inputs. These interventions overlap. They locate the remaining error without assigning independent shares to the two branches.
+
+Merrill derives its recovery matrix and gains for the selected white balance. Tiger’s trial uses the camera Auto calibration with channel scaling. Switching just the solver to Sunlight gains and matrix together increased the count to 453,776. Global with the original calibration scored 479,630. Local at maximum Selectivity scored 1,026,153. None establishes a general calibration difference from Merrill. The [blue prediction trial](#predicting-clipped-blue) isolates one source of color evidence from reconstruction of the separate blue plane. Retain the unclipped target alongside Camera and Color Field. The local viewer compares both a sky gradient where Local is closer and the buds where Camera is closer.
+
+### Predicting clipped blue
+
+On the 4× blossom trial all four blue samples clipped in the sky near the buds. At output (3670, 1830), the ratio of mean blue to mean green over the corresponding 5×5 sensor cells was 1.106 uncapped, 0.873 clipped, 0.956 Local and 1.137 Camera. Disabling the spatial correction left that Camera result unchanged. [Tiger](../crates/foveonic/src/nodes/sensor/dynamic_range.wgsl) fit green/blue from red/green across 9,608 bright unclipped 16×16 cells. [Merrill](../crates/foveonic/src/nodes/sensor/highlight.wgsl) looks up mean blue/green by red’s share of red plus green.
+
+**Isolated trials.** Adding a fitted observation inside the color solve reduced large errors but hurt the cloud. After the solve, use recovered green and the fitted ratio to predict blue. Blend upward with a smoothstep weight over 0 to 0.14 positive log disagreement, subject to clipping reliability. Count final pixels whose largest absolute channel error exceeds 0.10 against the uncapped target.
+
+| Same Tiger scene | 2× | 4× |
+| --- | ---: | ---: |
+| Local | 347 | 374,654 |
+| Camera fallback coefficients with ramp | 254 | 270,317 |
+| Fixed 5% blue lift | 253 | 69,320 |
+| Fitted ramp with 5% lift | 87 | 89,237 |
+| Fitted ramp and amount | 58 | 40,847 |
+
+These Metal runs use the same scene that informed the ramp. Test transfer separately. Eight Merrill and six ordinary Quattro originals were capped at 35% and 65% of white. A CPU replay using Local’s measured sensor outputs approximated near-clip weights and lacked repair flags. For Merrill turquoise at 35%, mean absolute blue error rose from 3.53% to 3.93% of the cap with blue lost and red and green below 95% of the cap. With exactly one of four blue samples lost, leaving the input blue unchanged beat Local and the ramp in all ten nonempty ordinary Quattro cases and both Tiger lifts. Two or three lost samples gave different results. These are sensor errors. Check the final image before adopting a rule. Keep the predictor experimental. Next isolate partial blue loss from full loss.
+
+**Next decision.** Find real clipped colored subjects, especially on sd Quattro H. Review the DP1 and SD15 regressions before choosing calibration, evidence and neutralization. Check reduced and regional renders, LOW, monochrome, cache transitions, DNG, exports and integrated performance before enabling another family. These are isolated diagnostic runs. No processing or GUI change.
+
+## Paired amounts
+
+[Processing](../crates/foveonic/src/render/controls.rs) pairs the fields by photographic purpose and resolves the active field for each recipe. [The editor](../crates/foveonic-gui/src/multi_edit_controls.rs) binds the same typed amount to one or many photos. The manual row covers both modes. Its Auto action uses only supporting participants. The observation records each photo’s active field and reports a common pointer only when all agree.
+
+[Panel checks](../crates/foveonic-gui/src/participation_test.rs) reproduced a modifier-click moving Smooth / Crisp, a capture-derived value that was visible but could not be selected as Auto, and color tiles emphasized during a monochrome-only gesture. They also caught stepped entry losing its upper limit with a mixed selection. Snap typed steps to a position on the track. Keep validation of continuous Auto entries with the writer. Test both focus and mode orders, inactive fields, reset, mixed observation and capture-only operation. The native scripted drag still expects one shared pointer. Use the panel tests for mixed-field coverage until that driver migrates.
+
+## Noise and Detail
+
+[Noise and Detail](../crates/foveonic-gui/src/controls/noise.rs) use typed amounts, switches and choices. The last caller of the section helper that supplied the first recipe is gone. Processing supplies the shadow ranges, Speckles choices and directional band limits. Bind each directional amount to the axis for that photo’s capture orientation. Classic shares the Speckles switch and can use it with Noise off. Only Merrill offers the method and its adjustments.
+
+[Panel tests](../crates/foveonic-gui/src/participation_test.rs) found the following failures.
+
+- With different Noise methods the closed menu showed Multi while the popup checked the first method. Check all four menus with focus and order reversed, including the changed photo set. Check the observed fields and written recipes for color-only Neutral Range and shared texture edits.
+- Entering 0.1 at a mixed Speckles threshold gave Compact 0.1 despite its 0.2 minimum. Entering 45 for two Fine sizes could invalidate the narrower axis. Apply the nearest slider position within each photo’s limits. Preserve exact entry for continuous Auto controls so the writer can reject an invalid value without disabling Auto.
+- With Fine 3 and Coarse 5, the Fine track divided by zero and drew two invalid handles. Show one centered handle when only one value is possible.
+- Typing Coarse 45 then pressing Fine before leaving the box could submit Fine 101 and Coarse 45 together. Both were lost. Commit the draft before the new gesture, independently of draw order. Exercise both directions through the panel and writer.
+- Separating draft commits exposed a duplicate write in the old camera Sharpening row. After rejecting 5 the second write still changed Auto to manual 0.3. The automatic binding now sends the whole gesture. Verify one batch, unchanged Auto and no save on rejection.
+
+The [native drag driver](../crates/foveonic-gui/src/smoke/slider.rs) checks the observed participants in order and handles single-position tracks before computing travel. The panel tests exercise these cases directly.
+
+## Sharpening and Saturation
+
+The Sharpening popup checked the first photo’s method even when the closed menu read Multi. Saturation followed the focused rendering mode and could change a bypassed photo. Both sections now [group the rows](../crates/foveonic-gui/src/controls/common.rs) with the same choice that reads the method for the menu. The section arranger no longer takes a focused recipe. Filter Saturation to color before binding the section switch. The Universal amounts use the same conversion for display, drag, feedback and assignment. Whole-section presets and resets keep their existing scope.
+
+Independent review found that waiting for a camera Auto value disabled the whole number box. The [panel tests](../crates/foveonic-gui/src/participation_test.rs) reproduced missing hover values and ignored manual entry. A box can accept a number or reset without knowing the previous amount. Relative edits still wait for every starting value. Pressing the pending track used to commit unfinished text. Report the press without displacement to discard that draft. Check one pending Auto photo alongside a manual photo and verify both recipes after each gesture.
+
+**Checks.** Three older panel tests expected a disabled Saturation amount in Monochrome. They now expect the disabled heading and just the Sharpening amount. Independent re-review found no open issues. On Mac, 923 GUI tests, five widget tests, 74 focused processing tests, ten Metal tests and the original-file cancellation check passed. Clippy passed. The integrated native scenarios and timing comparison remain due for the combined migration.
+
+## Remaining photographic controls
+
+The panel no longer takes a focused recipe. The selection supplies every section, including Rendering, the clipping switch in the Editing menu, Mix, Dehaze and Color Range. The focused photo can supply a camera notice. A pending automatic value does not block manual controls. The typed field scopes the interaction to its participants. A fixed Camera method can still be visible on a family that cannot change it.
+
+Basic Hue and Saturation use enabled color photos. Lightness includes enabled monochrome photos. The [on-image drag](../docs/specs/multi-edit.md) follows the clicked rendering and changes each target from its own starting amounts. Advanced editing and picking are single-photo only. A list index identifies no common subject color. Matching by definition would require a rule for duplicate ranges and adds little to this workflow. Keep saved ranges, including their names and adjustments, when switching to Basic.
+
+Independent review and pointer tests reproduced presses crossing selections, stale picks overwriting newer edits on another recipient, a fast click missing the picker, and a new range replacing a number committed by the same click. All pickers check the sampled photo and recipients before applying a result. An active drag tracks its own changes. Adding and removing ranges operate on the current list through the shared writer. The previous coverage scan counted a formatted root in Advanced as evidence of unrelated controls. The check now observes the two framing fields by turning a cropped photo.
+
+Fast tab and swatch clicks now commit the draft to the original field. A white balance press is cancelled if the selection changes, even if it changes back before release. Independent review found no further blocker in these cases. The native journeys initially looked for anonymous Tone and clipping checkboxes. They now use the control IDs alongside the visible labels.
+
+On Mac, 951 GUI tests passed with 97 ignored. Focused checks passed for 95 processing tests, ten Metal color tests and an original-file picker test. All ten native jobs passed across two runs, including both lifecycle journeys, the mixed choices journey and the slider change gate. The debug package passed signature, icon and archive checks. Against main `e80bf3bc`, two-photo initial selection changed from 342.9 to 352.4 ms, slider drag from 152.4 to 150.9 ms and peak memory from 1168.1 to 1165.8 MiB. All were within noise. This comparison covers the combined branch changes.
+
 ## Order and decisions
 
-1. **Prove the other trial controls in the application.** After owner testing, cover Tone method, the section switch, white balance and Quattro Smooth / Crisp. Include the Auto exposure source in the menu work. Resolve a choice from all participants even while the popup is open.
-2. **Migrate each route end to end.** Carry the same binding through layout, paint, input, feedback, observation and delivery. Migrate the remaining shared rows and menus, then structured Color Range, Mix, pickers and framing. Include shortcut and delayed entry points in the slice owning the operation. Delete each superseded route as its callers move.
-3. **Close the inventory.** Reconcile all offerings and member gestures, repeat the order and focus matrix and run the integrated checks. Keep the work open if any route still depends on an arbitrary recipe.
+The editing selection determines who receives a turn, ratio change or reset. A direct drag belongs to the indicated photo. Crop and rotate shortcuts can enter their tools with an empty editing selection, just like the toolbar. A turn with no recipients leaves Before alone.
 
-Confirm a few semantics before changing behavior. Check which mode-specific rows stay visible disabled under the [workspace rules](../docs/specs/gui-workspace.md). Preserve the [direct Color Range rule](../docs/specs/multi-edit.md) that the clicked photo determines the channels and the drag reaches every editing target, including mono. Clarify whether the panel’s Hue gesture should share that scope. Verify Advanced neutral reset on different ranges at the same position against the [reset tests](../crates/foveonic-gui/src/adjustment_reset_test.rs). Keep these decisions with their control or operation owner.
+Independent review reproduced a stale crop on a Merrill original. Turning the photograph with a handle held let the release overwrite the new crop. The gesture now remembers the orientation at press alongside the crop bounds and discards the draft if either changes. The same original passed after the fix. A square-photo regression test covers a turn that changes neither the dimensions nor the initial bounds.
+
+The [coverage test](../crates/foveonic-gui/src/controls/tests.rs) used to count control names found in source. Removing that credit exposed 53 family and control combinations missing from the observations. The test now exercises both rendering modes, alternate methods, menu options and Advanced. It checks enabled bindings and the actual recipe fields changed by a turn or a white balance pick. This establishes reachability for each offering. Separate gesture tests check recipients, saved recipes and interactions between inputs.
+
+The native multi-edit check now drives Exposure, the crop handles, mixed ratio menu, resets and turn shortcuts through the UI. A separate Mac probe varied both order and focus for Merrill and Quattro framing. The four Advanced slider comparisons now use one photo apiece. Reusing the same app for a pair, one photo and another pair exposed a race that could reset the Advanced tab during loading. Select that tab once the requested photos have settled. All four comparisons passed in the reused session.
+
+**Order and focus.** The original panel survey found a focus-dependent difference for every pair. The repeat on the integrated sources found none in 60 panels. For all 15 pairs of Classic, Merrill and Quattro in color or monochrome, reverse the editing order and vary focus independently. Compare the observed labels, fields, enabled states, numeric recipients and values, mixed states and choice checkmarks. The survey used synthetic camera records and closed menus. Keep the gesture tests for behavior that only appears during an interaction.
+
+**Checks.** Independent re-review found no outstanding blocker. On Mac, 953 GUI tests passed with 97 ignored. All 100 profiling tests and 12 focused native jobs passed. All 63 Mac change-gate jobs passed on test snapshot `d8e648af`, including the GPU, original-file and native scenarios. The debug bundle passed signature, icon and archive checks.
+
+Against main `e80bf3bc` on the same Mac, two-photo initial selection went from 343.8 to 345.9 ms, slider drag from 149.2 to 149.9 ms and peak memory from 1169.7 to 1171.2 MiB. All were within noise. This comparison covers the full branch and working changes.
+
+## Editor delivery trials
+
+Full Neon review covered 166 changed paths. The closed-panel survey missed interactions with pending inputs, committed text and open disclosures. A fast Tone reset after typing 1.7 EV produced two effects in one frame. The app ran the menu reset before the number box committed its text. Adaptive limits was clickable while defaults were pending, but the menu dispatcher discarded the request. Both reproduced in an isolated Mac app harness with Metal and a Merrill original, using the real editing section, pointer events and app action handlers. The harness withheld defaults for the second case.
+
+| Trial | Result |
+| --- | --- |
+| Drain field batches before the separate menu queue | The panel reset probe ended at 0 EV. Correctness still depends on the caller draining two queues in the right order. The shared defaults check still blocks unrelated window actions. |
+| Collect one ordered list of editor actions, with committed drafts first. Open Adaptive limits directly in the GUI. | The Mac harness ended at 0 EV and opened the window. The existing per-photo writer handled the edits. A preset supplies entries, each photo supplies its own reset values, and saving a preset reads the recipe after the draft commits. |
+| Run that list in widget draw order | The fast reset passed, but a directional band edit produced sizes 101 and 103 instead of 43 and 45. A draft can change another control's valid range before the next gesture, whichever widget draws first. |
+
+Removing the selection ID on the outer panel kept Advanced open across selection order changes. Individual fields, number gestures and menus still identify their targets. The reorder trial passed 959 GUI tests including six probes. The ordered list passed 958 with one fixture failure. The fixture reused an already drained panel for a second gesture. Beginning a fresh panel fixed it and all 13 focused checks passed. Independent review confirmed that the normal frame validates inspection in the viewport before submission. The trials did not verify every smoke caller or preset path.
+
+**Decision.** A manual [Dehaze](../docs/specs/dehaze.md) adjustment sets the whole RGB color. Previously, focusing a pending photo hid the picker. With two different colors, typing red 220 silently copied the focused green and blue. Show distinct available colors in a stable order. Pick one explicitly when they differ. Keep Auto off as a separate gesture that freezes each photo's own estimate.
+
+**Integration.** The panel delivers one ordered sequence of actions, committed drafts first. The app applies them synchronously using the live recipes. Adaptive limits opens directly. The menus use the same editing targets as the controls. Name the family when clearing defaults and offer calibration when any target uses it. Disclosures belong to the panel, while an active gesture belongs to its targets. The native lifecycle checks now click the actual default, reset and preset controls.
+
+**Review.** Pressing a mixed swatch row while another estimate arrived could select the new color at the old position. Pressing the white balance picker, switching photos and releasing could arm the picker on the new selection. Both reproduced with pointer events. Rows now identify the exact RGB. The panel keeps selection identity for gestures and scopes expansion separately for the four disclosures. Both regressions and the disclosure check passed. The reviewer rechecked both fixes. The Tone menu test now observes a single drain.
+
+**Verification.** In the isolated Metal app, typing 1.7 EV and immediately resetting returned to 0 EV. Adaptive limits opened with defaults pending. The first native run passed eight jobs. Both lifecycle tests looked for a button while its popup was still measuring. They now wait for the enabled item and check the recipe after the click reaches the panel. Both passed, including the fast reset on a typed amount. These journeys seed a named preset and click to apply it. They do not type a name into the Save dialog.
+
+All 63 Mac change-gate jobs passed on snapshot `e87e6240`, including 961 GUI unit tests with 97 ignored by the unit runner. The gate runs its own GPU, original-file and native selections. Clippy passed for the GUI, processing and widget crates. The debug package passed signature, icon and ZIP checks. Against the coordinator's cached main `e80bf3bc` on the same Mac, two-photo selection changed from 343.8 to 334.1 ms, slider drag from 149.2 to 148.9 ms and peak memory from 1169.7 to 1166.4 MiB. All three were within noise. The comparison includes the full branch and working changes.
+
+**Next.** Owner testing and review of the working changes. Keep cross-camera Color Field calibration separate.

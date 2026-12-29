@@ -646,7 +646,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
         .unwrap()
         .into();
     compare(&engine, &mut session, &settings, "white balance");
-    settings.recipe.highlight_threshold_ev = Some(-1.);
+    settings.recipe.highlight_threshold = Some(0.25);
     compare(&engine, &mut session, &settings, "highlight threshold");
     settings.recipe.highlight_restoration = false;
     compare(&engine, &mut session, &settings, "highlights disabled");

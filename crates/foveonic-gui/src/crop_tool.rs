@@ -150,6 +150,7 @@ pub fn photo(
     path: &Path,
     image: egui::Rect,
     extent: [u32; 2],
+    rotation: foveonic::rotation::Rotation,
     crop: &mut Crop,
 ) -> bool {
     let mut s = state(ui.ctx());
@@ -158,7 +159,10 @@ pub fn photo(
     }
     let owns = s.owner.as_deref() == Some(path);
     let mut drag = if owns { s.drag.take() } else { None };
-    if drag.as_ref().is_some_and(|drag| drag.original != *crop) {
+    if drag
+        .as_ref()
+        .is_some_and(|drag| drag.original != *crop || drag.rotation != rotation)
+    {
         drag = None;
     }
     let position = ui.input(|i| i.pointer.interact_pos());
@@ -177,7 +181,7 @@ pub fn photo(
                 && image.contains(position)
                 && ui.input(|i| i.pointer.primary_pressed())
             {
-                drag = Some(gesture::Drag::new(*crop, extent, handle, native));
+                drag = Some(gesture::Drag::new(*crop, rotation, extent, handle, native));
             }
             if let Some(drag) = &mut drag {
                 if drag.moved || ui.input(|i| i.pointer.is_decidedly_dragging()) {
@@ -235,6 +239,7 @@ mod tests {
         let mut s = state(&ctx);
         s.drag = Some(gesture::Drag::new(
             Crop::default(),
+            Default::default(),
             [600, 400],
             gesture::Handle::Move,
             egui::Pos2::ZERO,
@@ -253,6 +258,7 @@ mod tests {
     fn two_photo_frame(
         ctx: &egui::Context,
         crops: &mut [Crop; 2],
+        rotation: foveonic::rotation::Rotation,
         time: &mut f64,
         events: Vec<egui::Event>,
     ) -> ([bool; 2], [egui::Rect; 2]) {
@@ -285,6 +291,7 @@ mod tests {
                                     Path::new(name),
                                     image,
                                     [300, 300],
+                                    rotation,
                                     &mut crops[index],
                                 );
                             }
@@ -310,7 +317,7 @@ mod tests {
         ];
         let before = crops[0];
         let mut time = 0.;
-        let (_, images) = two_photo_frame(&ctx, &mut crops, &mut time, vec![]);
+        let (_, images) = two_photo_frame(&ctx, &mut crops, Default::default(), &mut time, vec![]);
         // The second photo's top-left corner, dragged inward.
         let start = images[1].min + egui::vec2(2., 2.);
         let end = start + egui::vec2(90., 90.);
@@ -325,19 +332,75 @@ mod tests {
                 },
             ]
         };
-        two_photo_frame(&ctx, &mut crops, &mut time, press(start, true));
         two_photo_frame(
             &ctx,
             &mut crops,
+            Default::default(),
+            &mut time,
+            press(start, true),
+        );
+        two_photo_frame(
+            &ctx,
+            &mut crops,
+            Default::default(),
             &mut time,
             vec![egui::Event::PointerMoved(end)],
         );
         assert_eq!(displayed(&ctx, Path::new("a.x3f"), before), (before, false));
         assert!(displayed(&ctx, Path::new("b.x3f"), crops[1]).1);
-        let (changed, _) = two_photo_frame(&ctx, &mut crops, &mut time, press(end, false));
+        let (changed, _) = two_photo_frame(
+            &ctx,
+            &mut crops,
+            Default::default(),
+            &mut time,
+            press(end, false),
+        );
         assert_eq!(changed, [false, true]);
         assert_eq!(crops[0], before);
         assert!(crops[1].bounds[0] > 0.2 && crops[1].bounds[1] > 0.2);
+    }
+
+    #[test]
+    fn turning_a_full_photo_during_a_crop_drag_discards_the_old_draft() {
+        let ctx = egui::Context::default();
+        toggle(&ctx);
+        let mut crops = [Crop::default(); 2];
+        let mut rotation = foveonic::rotation::Rotation::default();
+        let mut time = 0.;
+        let (_, images) = two_photo_frame(&ctx, &mut crops, rotation, &mut time, vec![]);
+        let start = images[1].right_center() - egui::vec2(2., 0.);
+        let end = images[1].center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        two_photo_frame(
+            &ctx,
+            &mut crops,
+            rotation,
+            &mut time,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        two_photo_frame(
+            &ctx,
+            &mut crops,
+            rotation,
+            &mut time,
+            vec![egui::Event::PointerMoved(end)],
+        );
+        assert!(!displayed(&ctx, Path::new("b.x3f"), crops[1]).0.is_full());
+        rotation.turn(true, &mut crops[1]);
+        let (changed, _) = two_photo_frame(
+            &ctx,
+            &mut crops,
+            rotation,
+            &mut time,
+            vec![button(end, false)],
+        );
+        assert_eq!(changed, [false, false]);
+        assert_eq!(crops[1], Crop::default());
     }
 
     #[test]

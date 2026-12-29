@@ -4,7 +4,7 @@ summary: "Editing widgets lay out named controls and turn user input into gestur
 
 # Editing widgets
 
-Keep this crate independent of the application and processor. The [editor](../foveonic-gui/src/multi_edit_controls.rs) supplies display values and applies gestures to photographs. Keep layout calls on the typed control interface. The [widget plan](../../plans/editing-widgets.md) tracks the remaining migration.
+Follow [Editor interactions](../../docs/specs/editor-interactions.md) for control behavior. Keep this crate independent of the application and processor. The [editor](../foveonic-gui/src/multi_edit_controls.rs) supplies display values and applies gestures to photographs. Keep layout calls on the typed control interface. The [widget plan](../../plans/editing-widgets.md) tracks the remaining migration.
 
 <!-- INDEX:START -->
 

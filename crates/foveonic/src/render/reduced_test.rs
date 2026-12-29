@@ -245,7 +245,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
                     && session.metadata().record.family == crate::source::ProcessingFamily::Merrill
                 {
                     if settings.recipe.highlight_mode == super::super::HighlightMode::Classic {
-                        settings.recipe.highlight_threshold_ev = Some(-1.);
+                        settings.recipe.highlight_threshold = Some(0.25);
                     } else {
                         settings.recipe.color_field.selectivity = 0.8;
                     }

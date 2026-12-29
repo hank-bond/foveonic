@@ -46,36 +46,40 @@ const folder = new Directory();
 const out = {};
 
 const photo = (name, size, lastModified) => ({ name, size, lastModified });
-records.chooseFolder("/chosen/card", folder, new Map([["/chosen/card/foveonic/v2/a.x3f.json", "card recipe"]]),
+records.chooseFolder("/chosen/card", folder, new Map([["/chosen/card/foveonic/v3/a.x3f.json", "card recipe"]]),
                      new Map([["/chosen/card/a.x3f", photo("a.x3f", 1, 1)]]));
-storage.setItem("foveonic:/chosen/card/foveonic/v2/a.x3f.json", "stale page copy");
-out.writableRead = records.readRecord("/chosen/card/foveonic/v2/a.x3f.json", storage);
-await records.writeRecord("/chosen/card/foveonic/v2/a.x3f.json", "edited", storage);
+storage.setItem("foveonic:/chosen/card/foveonic/v3/a.x3f.json", "stale page copy");
+out.writableRead = records.readRecord("/chosen/card/foveonic/v3/a.x3f.json", storage);
+await records.writeRecord("/chosen/card/foveonic/v3/a.x3f.json", "edited", storage);
 records.writeRecord("/chosen/card/foveonic/ratings.json", "first", storage);
 records.writeRecord("/chosen/card/foveonic/ratings.json", "second", storage);
 await records.writesFinished("/chosen/card");
 // Unordered writes would still be closing.
 await new Promise((done) => setTimeout(done, 50));
-out.writableFile = folder.entries.get("foveonic").entries.get("v2").entries.get("a.x3f.json");
+out.writableFile = folder.entries.get("foveonic").entries.get("v3").entries.get("a.x3f.json");
 out.writableRatings = folder.entries.get("foveonic").entries.get("ratings.json");
-out.writableReread = records.readRecord("/chosen/card/foveonic/v2/a.x3f.json", storage);
-out.writablePageCopy = storage.getItem("foveonic:/chosen/card/foveonic/v2/a.x3f.json");
+out.writableReread = records.readRecord("/chosen/card/foveonic/v3/a.x3f.json", storage);
+out.writablePageCopy = storage.getItem("foveonic:/chosen/card/foveonic/v3/a.x3f.json");
 
 // Photos picked one by one share a folder, and cameras reuse names, so kept
 // edits follow each photo's name, size and modification time.
 const first = photo("b.x3f", 100, 1);
 const second = photo("b.x3f", 200, 2);
 const earlier = "/chosen/files/foveonic/b.x3f.foveonic.json";
-const recipe = "/chosen/files/foveonic/v2/b.x3f.json";
+const recipe = "/chosen/files/foveonic/v3/b.x3f.json";
 storage.setItem("foveonic:recipe:b.x3f:100:1", "earlier edit");
 const ratings = "/chosen/files/foveonic/ratings.json";
 const rated = (stars) => JSON.stringify({ format: "foveonic-ratings", version: 1, ratings: stars === null ? {} : { "b.x3f": stars } });
 records.chooseFolder("/chosen/files", null, new Map([[`/chosen/files/${records.pickedPath("b.x3f.json")}`, "picked recipe"]]),
                      new Map([["/chosen/files/b.x3f", first]]));
 out.pickedRead = records.readRecord(recipe, storage);
+out.previousPath = records.pickedPath("b.x3f.json", '{"version":2}');
+const previous = "/chosen/files/" + out.previousPath;
+storage.setItem("foveonic:recipe.v2:b.x3f:100:1", "previous");
 records.writeRecord(recipe, "first edit", storage);
 records.writeRecord(ratings, rated(4), storage);
 out.pickedReread = records.readRecord(recipe, storage);
+out.previous = records.readRecord(previous, storage);
 out.earlier = records.readRecord(earlier, storage);
 out.pickedRatings = records.readRecord(ratings, storage);
 records.chooseFolder("/chosen/files", null, new Map([[recipe, "second photo's recipe"]]), new Map([["/chosen/files/b.x3f", second]]));
@@ -107,17 +111,17 @@ records.chooseFolder("/chosen/pair", null, new Map([[pairRatings, malformed]]), 
 out.malformedRatings = records.readRecord(pairRatings, storage);
 
 records.chooseFolder("/chosen/card", null, new Map(), new Map());
-out.choosingAgainForgets = records.readRecord("/chosen/card/foveonic/v2/a.x3f.json", new Storage());
+out.choosingAgainForgets = records.readRecord("/chosen/card/foveonic/v3/a.x3f.json", new Storage());
 
 const lost = new Directory();
 lost.failing = true;
 const errors = [];
 console.error = (message) => errors.push(message);
 records.chooseFolder("/chosen/lost", lost, new Map(), new Map([["/chosen/lost/c.x3f", photo("c.x3f", 3, 3)]]));
-await records.writeRecord("/chosen/lost/foveonic/v2/c.x3f.json", "first edit", storage);
-records.writeRecord("/chosen/lost/foveonic/v2/c.x3f.json", "second edit", storage);
-out.failedWriteKept = storage.getItem("foveonic:recipe.v2:c.x3f:3:3");
-out.failedWriteRead = records.readRecord("/chosen/lost/foveonic/v2/c.x3f.json", storage);
+await records.writeRecord("/chosen/lost/foveonic/v3/c.x3f.json", "first edit", storage);
+records.writeRecord("/chosen/lost/foveonic/v3/c.x3f.json", "second edit", storage);
+out.failedWriteKept = storage.getItem("foveonic:recipe.v3:c.x3f:3:3");
+out.failedWriteRead = records.readRecord("/chosen/lost/foveonic/v3/c.x3f.json", storage);
 out.failedWriteReported = errors.length;
 const lostRatings = new Directory();
 lostRatings.failing = true;
@@ -148,7 +152,7 @@ await import(process.argv[1]);
 const { readRecord, writeRecord } = await import(process.argv[2]);
 const storage = { getItem: () => null };
 const folder = "/chosen/card/foveonic";
-const path = folder + "/v2/a.x3f.json";
+const path = folder + "/v3/a.x3f.json";
 const old = folder + "/a.x3f.foveonic.json";
 const file = (name, text, fail = false) => ({
   name, kind: "file", async getFile() {
@@ -159,13 +163,13 @@ const file = (name, text, fail = false) => ({
 const directory = (name, ...entries) => ({ name, kind: "directory", values: () => entries });
 const out = {};
 for (const failure of ["text", "getFile", "listing", "partial", "none"]) {
-  const v2 = directory("v2", file("a.x3f.json", async () => {
+  const v3 = directory("v3", file("a.x3f.json", async () => {
     if (failure === "text") throw new Error("cannot read the file");
     return "current";
   }, failure === "getFile"));
-  if (failure === "listing") v2.values = async function* () { throw new Error("cannot list the folder"); };
+  if (failure === "listing") v3.values = async function* () { throw new Error("cannot list the folder"); };
   const earlier = file("a.x3f.foveonic.json", async () => "earlier");
-  const sidecars = directory("foveonic", earlier, v2);
+  const sidecars = directory("foveonic", earlier, v3);
   if (failure === "partial") sidecars.values = async function* () { yield earlier; throw new Error("listing stopped"); };
   const card = directory("card", file("a.x3f"), sidecars);
   card.queryPermission = async () => "granted";
@@ -182,6 +186,13 @@ for (const failure of ["text", "getFile", "listing", "partial", "none"]) {
   catch (error) { result.write = "refused"; }
   out[failure] = { ...result, writes };
 }
+const nested = directory("card", directory("DCIM", file("b.x3f"), directory("foveonic",
+  directory("v2", file("b.x3f.json", async () => '{"version":2}')),
+  file("ratings.json", async () => "ratings"))));
+nested.queryPermission = async () => "denied";
+await window.foveonicOpenDirectory(nested);
+out.nested = [readRecord("/chosen/card/DCIM/foveonic/v2/b.x3f.json", storage),
+              readRecord("/chosen/card/DCIM/foveonic/ratings.json", storage)];
 console.log(JSON.stringify(out));
 """
 
@@ -212,6 +223,7 @@ class RecordsTests(unittest.TestCase):
                                   (page / "app.js").as_uri(), RECORDS.as_uri()],
                                  capture_output=True, text=True, check=True)
         out = json.loads(run.stdout)
+        self.assertEqual(out["nested"], ['{"version":2}', "ratings"])
         for failure in ["text", "getFile", "listing", "partial"]:
             with self.subTest(failure=failure):
                 self.assertEqual(out[failure], {"earlier": "earlier", "read": "refused", "write": "refused", "writes": []})
@@ -228,6 +240,8 @@ class RecordsTests(unittest.TestCase):
 
     def test_a_read_only_pick_is_read_until_page_storage_keeps_an_edit(self):
         self.assertEqual(self.out["pickedRead"], "picked recipe")
+        self.assertEqual(self.out["previousPath"], "foveonic/v2/b.x3f.json")
+        self.assertEqual(self.out["previous"], "previous")
         self.assertEqual(self.out["earlier"], "earlier edit")
         self.assertEqual(self.out["pickedReread"], "first edit")
         self.assertEqual(json.loads(self.out["pickedRatings"])["ratings"], {"b.x3f": 4})
@@ -269,7 +283,7 @@ class RecordsTests(unittest.TestCase):
 
     def test_picked_records_go_where_the_engine_looks(self):
         self.assertEqual(self.out["pickedNames"],
-                         ["foveonic/b.X3F.foveonic.json", "foveonic/v2/b.X3F.json", "foveonic/ratings.json", "b.X3F", "notes.json"])
+                         ["foveonic/b.X3F.foveonic.json", "foveonic/v3/b.X3F.json", "foveonic/ratings.json", "b.X3F", "notes.json"])
 
 
 if __name__ == "__main__":

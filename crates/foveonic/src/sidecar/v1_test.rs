@@ -28,7 +28,9 @@ fn recipe(family: ProcessingFamily, settings: Value) -> Recipe {
         "format": "foveonic-editing", "version": 1, "settings": settings,
     }))
     .unwrap();
-    convert(&bytes, &record(family)).unwrap()
+    sidecar::Earlier::V1
+        .convert(&bytes, Some(&record(family)))
+        .unwrap()
 }
 
 #[test]
@@ -95,6 +97,18 @@ fn every_saved_field_arrives_except_the_declared_moves_and_retirements() {
             .remove("sharpening"),
         Some(json!({}))
     );
+    assert_eq!(
+        expected.as_object_mut().unwrap().remove("highlight_amount"),
+        Some(Value::Null)
+    );
+    assert_eq!(
+        expected
+            .as_object_mut()
+            .unwrap()
+            .remove("highlight_threshold_ev"),
+        Some(Value::Null)
+    );
+    expected["highlight_threshold"] = Value::Null;
     assert_eq!(saved["recipe"], expected);
 }
 
@@ -234,7 +248,7 @@ fn even_a_malformed_or_unreadable_current_file_supersedes_the_earlier_one() {
     assert_eq!(fs::read(&current).unwrap(), b"invalid");
     fs::write(
         &current,
-        br#"{"format":"foveonic-editing","version":2,"recipe":{}}"#,
+        br#"{"format":"foveonic-editing","version":3,"recipe":{}}"#,
     )
     .unwrap();
     assert_eq!(

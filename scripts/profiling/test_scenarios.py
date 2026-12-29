@@ -121,8 +121,8 @@ class ScenarioTests(unittest.TestCase):
                 inputs.append({'source':str(source),'staged_source':str(source),'settings':{'exposure_auto':False,'exposure':value}})
                 photos.append({'source':str(source),'initial_exposure':initial,'expected_exposure':expected,
                                'old_presented_revision':4,'old_task_revision':4})
-                sidecar=root/'foveonic'/'v2'/(source.name+'.json');sidecar.parent.mkdir(parents=True, exist_ok=True)
-                sidecar.write_text(json.dumps({'format':'foveonic-editing','version':2,'recipe':{'exposure_auto':False,'exposure':expected}}))
+                sidecar=root/'foveonic'/'v3'/(source.name+'.json');sidecar.parent.mkdir(parents=True, exist_ok=True)
+                sidecar.write_text(json.dumps({'format':'foveonic-editing','version':3,'recipe':{'exposure_auto':False,'exposure':expected}}))
             pending={'delta':0.25,'requested_revision_before':4,'requested_revision_after':5,'photos':photos}
             native={'shutdown_pending':pending}
             self.assertTrue(all(row['outcome']=='passed' for row in shutdown_assertions(native,inputs)))
@@ -131,7 +131,7 @@ class ScenarioTests(unittest.TestCase):
             pending['requested_revision_after']=5;photos[0]['expected_exposure']=99
             self.assertEqual(shutdown_assertions(native,inputs)[0]['outcome'],'failed')
             photos[0]['expected_exposure']=0.35
-            (root/'foveonic'/'v2'/'0.x3f.json').unlink()
+            (root/'foveonic'/'v3'/'0.x3f.json').unlink()
             self.assertEqual(shutdown_assertions(native,inputs)[1]['outcome'],'failed')
 
     @unittest.skipUnless(importlib.util.find_spec('PIL'), 'export decoding needs Pillow from the shared test environment')

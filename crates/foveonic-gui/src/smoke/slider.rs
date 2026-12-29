@@ -1,4 +1,4 @@
-//! Drives and records a real multi-photo slider gesture in a native scenario.
+//! Drives and records a real slider gesture in a native scenario.
 
 use crate::{automation, App};
 use eframe::egui;
@@ -43,7 +43,7 @@ fn maintained_slider_recipes_use_the_application_sidecar_contract() {
         let section = serde_json::from_value(case["section"].clone()).unwrap();
         for recipe in case["recipes"].as_array().unwrap() {
             let bytes = serde_json::to_vec(&serde_json::json!({
-                "format":"foveonic-editing", "version":2, "recipe":recipe
+                "format":"foveonic-editing", "version":foveonic::sidecar::VERSION, "recipe":recipe
             }))
             .unwrap();
             let recipe = foveonic::sidecar::decode(&bytes)
@@ -133,22 +133,32 @@ impl Drag {
         if !control.visible {
             return Err(format!("{pointer} is outside the visible editing panel"));
         }
+        // Native image comparisons declare one field for every selected photo.
+        // The panel tests cover gestures spanning different fields or subsets.
         let paths = app.edit_selection.paths().to_vec();
+        if !control
+            .fields
+            .iter()
+            .map(|f| f.photo.as_str())
+            .eq(paths.iter().map(|path| path.to_string_lossy()))
+        {
+            return Err(format!(
+                "{pointer} participants differ from the editing selection"
+            ));
+        }
         let initial: Vec<f64> = values(app, &paths, pointer)
             .into_iter()
             .collect::<Option<_>>()
             .ok_or_else(|| {
                 format!("{pointer} is not a numeric setting for every selected photo")
             })?;
-        if initial.len() < 2 {
-            return Err(format!(
-                "{pointer} requires at least two selected photos; got {initial:?}"
-            ));
-        }
-        let mixed = initial.iter().any(|v| (*v - initial[0]).abs() > 1e-9);
+        let first = initial
+            .first()
+            .ok_or("no selected photos for slider drag")?;
+        let mixed = initial.iter().any(|v| (*v - first).abs() > 1e-9);
         if mixed != expected_mixed {
             return Err(format!(
-                "{pointer} requires at least two photos with {} starting values; got {initial:?}",
+                "{pointer} requires {} starting values; got {initial:?}",
                 if expected_mixed { "different" } else { "equal" }
             ));
         }
@@ -161,6 +171,9 @@ impl Drag {
         }
         let [left, top, right, bottom] = control.slider;
         let (track_width, span) = track(control);
+        if span <= 0. {
+            return Err(format!("{pointer} has no draggable range"));
+        }
         let travel = f64::from(direction.sign() * (right - left) * fraction / track_width) * span;
         if initial.iter().any(|value| {
             !(control.range[0] - 1e-6..=control.range[1] + 1e-6)
@@ -471,6 +484,7 @@ mod tests {
 
     fn control(x: f32, dragging: bool) -> automation::Control {
         automation::Control {
+            fields: Vec::new(),
             pointer: Some("/exposure".into()),
             mapping: Mapping::Identity,
             label: "Exposure".into(),

@@ -411,7 +411,7 @@ def main():
     p.add_argument('--source', type=Path, action='append', default=[])
     for name in ('cases', 'fixtures', 'slider-cases', 'renderer'):
         p.add_argument('--' + name, type=Path)
-    p.add_argument('--choice-cases', type=Path, help='two choice-journey recipes: Sunlight and Incandescent white balance, neutral bias, tone enabled with contrast 0.25, and manual exposure')
+    p.add_argument('--choice-cases', type=Path, help='two choice-journey recipes: Sunlight and Incandescent white balance, no picked neutral, tone enabled with contrast 0.25, manual exposure and a compensation source other than Dial')
     p.add_argument('--tiger-source', type=Path, help='Tiger source for the Tiger smoke suite')
     p.add_argument('--dehaze-source', type=Path, help='source with an automatic haze estimate for the Dehaze suite')
     p.add_argument('--quattro-source', type=Path, help='Quattro source read as shot in monochrome for the base response smoke')

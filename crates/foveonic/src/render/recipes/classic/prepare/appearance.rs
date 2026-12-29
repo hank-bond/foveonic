@@ -2,8 +2,8 @@
 
 use super::super::reference::{PROFILE_POWER, RANGE_RECONSTRUCTION_ISO};
 use super::{
-    capture_iso, named, prepare_color, prepare_unselected_color, prepare_with_white_balance,
-    scalar, validate_request, Color, Metadata, RenderRequest, Result,
+    capture_iso, prepare_color, prepare_unselected_color, prepare_with_white_balance, scalar,
+    validate_request, Color, Metadata, RenderRequest, Result,
 };
 use crate::{
     color_space::TransferFunction,
@@ -103,8 +103,9 @@ fn photographic_inputs(
         super::super::policy::CameraPolicy::from_metadata(metadata).tone_adjustments(iso);
     // The reference adds the selected mode's contrast compensation to the
     // user contrast before constructing its shared photographic tone curve.
-    if let Ok(name) = named(
+    if let Ok(name) = super::named(
         metadata,
+        crate::render::controls::COLOR_MODE,
         "ColorModeContrastCompensations",
         &settings.recipe.color_mode,
     ) {

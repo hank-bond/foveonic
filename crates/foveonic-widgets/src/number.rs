@@ -352,14 +352,11 @@ impl Number {
             })
             .inner;
         let (readout, gesture) = ui
-            .add_enabled_ui(self.extent.is_some(), |ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, ui.spacing().interact_size.y),
-                    egui::Layout::centered_and_justified(ui.layout().main_dir()),
-                    |ui| self.readout(ui, change),
-                )
-                .inner
-            })
+            .allocate_ui_with_layout(
+                egui::vec2(width, ui.spacing().interact_size.y),
+                egui::Layout::centered_and_justified(ui.layout().main_dir()),
+                |ui| self.readout(ui, change),
+            )
             .inner;
         Response {
             track,

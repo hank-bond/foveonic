@@ -11,12 +11,12 @@
 const PAGE_PATH = globalThis.location ? new URL(".", globalThis.location.href).pathname : "/";
 const STORE_PREFIX = `foveonic:${PAGE_PATH.slice(1)}`;
 // A recipe or ratings file inside a chosen folder, by its path there.
-const RECORD = /(^|\/)foveonic\/(?:v2\/)?[^/]+\.json$/;
+const RECORD = /(^|\/)foveonic\/(?:v[23]\/)?[^/]+\.json$/;
 // The names of those files when they are picked one by one, without folders.
 const RECORD_NAME = /\.foveonic\.json$|^ratings\.json$/i;
 // A photo's recipe, by the photo's folder and name.
 const EARLIER_RECIPE = /^(.*)\/foveonic\/([^/]+)\.foveonic\.json$/;
-const RECIPE = /^(.*)\/foveonic\/v2\/([^/]+)\.json$/;
+const RECIPE = /^(.*)\/foveonic\/(v[23])\/([^/]+)\.json$/;
 // A folder's ratings, by the folder.
 const RATINGS = /^(.*)\/foveonic\/ratings\.json$/;
 
@@ -28,8 +28,16 @@ const writes = new Map();
 
 export const isRecord = (path) => RECORD.test(path);
 // Picked files arrive without their folders, so a record goes where the engine looks for it.
-export function pickedPath(name) {
-  if (/\.x3f\.json$/i.test(name)) return `foveonic/v2/${name}`;
+export function pickedPath(name, text) {
+  if (/\.x3f\.json$/i.test(name)) {
+    // A loose file has lost its version directory. Let the reader report malformed files.
+    if (typeof text === "string") {
+      try {
+        if (JSON.parse(text)?.version === 2) return `foveonic/v2/${name}`;
+      } catch {}
+    }
+    return `foveonic/v3/${name}`;
+  }
   return RECORD_NAME.test(name) ? `foveonic/${name}` : name;
 }
 
@@ -58,10 +66,11 @@ function writableFolder(path) {
 // Keep the earlier key intact. An edit saves a separate version for the same photo.
 function recipeKey(path) {
   const current = path.match(RECIPE);
-  const [, folder, name] = current ?? path.match(EARLIER_RECIPE) ?? [];
-  if (folder === undefined) return;
-  const identity = identities.get(`${folder}/${name}`);
-  if (identity) return `${STORE_PREFIX}${current ? "recipe.v2" : "recipe"}:${identity}`;
+  const [, folder, name] = path.match(EARLIER_RECIPE) ?? [];
+  const source = current ? `${current[1]}/${current[3]}` : folder && `${folder}/${name}`;
+  if (!source) return;
+  const identity = identities.get(source);
+  if (identity) return `${STORE_PREFIX}${current ? `recipe.${current[2]}` : "recipe"}:${identity}`;
 }
 // The names and identities of the photos a ratings file covers.
 function ratedPhotos(path) {

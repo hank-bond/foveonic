@@ -26,7 +26,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 
 - **[browser/](./browser/AGENTS.md)** Browser modules separate folder discovery, queries, selection, drawing and bounded preview loading.
 - **[comparison_view/](./comparison_view/AGENTS.md)** Comparison layout packs saved photograph aspects while keeping viewport gestures and identity stable.
-- **[controls/](./controls/AGENTS.md)** Family panels compose shared editing widgets while the processor defines supported controls.
+- **[controls/](./controls/AGENTS.md)** The editing panel composes sections from the controls offered across the selection.
 - **[crop_tool/](./crop_tool/AGENTS.md)** Crop interaction separates pointer geometry and aspect-ratio preferences from the shared image view.
 - **[display/](./display/AGENTS.md)** Display presentation submodules convert the window's composition to a destination profile where the host does not, and ask each host whether it converts.
 - **[editor/](./editor/AGENTS.md)** Editor workflow separates scoped settings, application presets and defaults from authored photos and transient comparisons.
@@ -46,12 +46,13 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[channels.rs](./channels.rs)** Crossbeam channels whose blocking calls park the task in a browser, where every thread is a cooperative task.
 - **[chromaticity.rs](./chromaticity.rs)** Draws a CIE 1931 xy guide with fixed visual anchors for the layer mixer.
 - **[comparison_view.rs](./comparison_view.rs)** Fits browser-selected photographs into bounded comparison tiles with explicit viewport editing targets.
-- **[controls.rs](./controls.rs)** Selects the camera family's editing panel and shares numerical editing widgets.
+- **[controls.rs](./controls.rs)** Composes the photographic editor from the controls offered by the editing selection.
 - **[crop_tool.rs](./crop_tool.rs)** Owns crop gestures and aspect options within the shared photograph-tool lifecycle.
 - **[diagnostics.rs](./diagnostics.rs)** Controls bounded manual and scripted captures through the shared background recorder.
 - **[display.rs](./display.rs)** Declares the window's presentation: its encoding, whether the host converts it to the monitor profile, and the profile the app converts to otherwise.
 - **[display_image.rs](./display_image.rs)** Uploads bounded linear-light photographic previews without clipping them to sRGB.
 - **[display_motion.rs](./display_motion.rs)** Tracks which kinds of display motion are in force and when each rests.
+- **[edit_choices.rs](./edit_choices.rs)** Binds choice labels, marks, hover feedback and edits to the same participating photos.
 - **[folder_loader.rs](./folder_loader.rs)** Discovers folder snapshots away from the UI and publishes only the newest request.
 - **[framing.rs](./framing.rs)** Shares the rotated editing plane, crop frame, exterior shading and dimensions across framing tools.
 - **[help.rs](./help.rs)** Explains editing controls, inspection stages, scopes, and navigator gestures in photographic language, and gates when that help appears.

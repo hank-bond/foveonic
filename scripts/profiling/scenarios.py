@@ -37,8 +37,6 @@ def selected_cases(cases, count, quality, scenario):
         raise ValueError('supply one through eight declared photographs for the requested count')
     if scenario in ('cached-switch', 'source-loading') and count < 2:
         raise ValueError(f'{scenario} needs at least two photographs')
-    if scenario == 'slider-drag' and count < 2:
-        raise ValueError('a mixed-value slider drag needs at least two photographs')
     if scenario in ('selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'choice-journey') and count < 2:
         raise ValueError('a selection journey needs at least two photographs')
     if scenario == 'cache-workflow' and count < 2:
@@ -556,6 +554,8 @@ def validated_inputs(args):
     if args.scenario == 'cache-workflow' and not 1 <= args.native_photo_count <= args.count:
         raise ValueError('cache-workflow zooms between one and all of its photos')
     selected = selected_cases(cases, args.count, args.quality, args.scenario)
+    if args.scenario == 'slider-drag' and args.count == 1 and args.initial_values == 'mixed':
+        raise ValueError('a mixed-value slider drag needs at least two photographs')
     validate_shutdown(args, selected)
     if getattr(args, 'save_on_exit', False) and (args.mode == 'off' or getattr(args, 'compare_images', None)):
         raise ValueError('save-on-exit needs an enabled capture and no post-scenario image readback')

@@ -441,12 +441,12 @@ impl Scenario {
         );
         assert!(
             config.name != Case::SliderDrag
-                || (config.photo_count >= 2
+                || ((!config.mixed_values || config.photo_count >= 2)
                     && config.drag_steps >= 3
                     && (0.0..0.45).contains(&config.drag_fraction)
                     && config.control_pointer.starts_with('/')
                     && (!config.capture_images || config.repeats == 1)),
-            "slider drag requires two photos, a setting pointer, a usable gesture and one drag when capturing images"
+            "slider drag requires two photos for mixed values, a setting pointer, a usable gesture and one drag when capturing images"
         );
         assert!(
             config.repeats > 0 && config.rapid_edits > 0 && config.timeout_seconds > 0,
@@ -708,7 +708,10 @@ impl Scenario {
                 app.preferences.value.multi_edit_limit = self.config.photo_count;
                 app.preferences.value.memory_cache_bytes = self.config.memory_cache_bytes;
                 app.preferences.value.processing_quality = self.config.quality;
-                if matches!(self.config.name, Case::ChoiceJourney | Case::BackgroundEdit) {
+                if matches!(
+                    self.config.name,
+                    Case::ChoiceJourney | Case::BackgroundEdit | Case::LifecycleJourney
+                ) {
                     app.preferences.value.collapsed = [
                         crate::preferences::Section::Navigator,
                         crate::preferences::Section::Scopes,
@@ -727,22 +730,6 @@ impl Scenario {
                     app.preferences.value.editing_sections.insert(0, section);
                 }
                 if self.config.name == Case::SliderDrag {
-                    let pointer = &self.config.control_pointer;
-                    if let Some(index) = pointer
-                        .strip_prefix("/photographic/color_editor/bands/")
-                        .and_then(|rest| rest.split('/').next())
-                        .and_then(|index| index.parse().ok())
-                    {
-                        crate::editor::direct_color::select(ctx, index);
-                    } else if pointer.starts_with("/photographic/color_editor/master/") {
-                        crate::editor::direct_color::select(ctx, 8);
-                    } else if let Some(index) = pointer
-                        .strip_prefix("/photographic/color_editor/advanced/")
-                        .and_then(|rest| rest.split('/').next())
-                        .and_then(|index| index.parse().ok())
-                    {
-                        crate::editor::advanced_color::select(ctx, index);
-                    }
                     ctx.set_theme(if self.config.light_theme {
                         egui::Theme::Light
                     } else {
@@ -1937,6 +1924,23 @@ impl Scenario {
                 app.preferences.value.memory_cache_bytes = Some(self.config.pressure_bytes);
             }
             Action::SliderDrag => {
+                // Folder loading can still show the previous selection, which closes Advanced.
+                let pointer = &self.config.control_pointer;
+                if let Some(index) = pointer
+                    .strip_prefix("/photographic/color_editor/bands/")
+                    .and_then(|rest| rest.split('/').next())
+                    .and_then(|index| index.parse().ok())
+                {
+                    crate::editor::direct_color::select(ctx, index);
+                } else if pointer.starts_with("/photographic/color_editor/master/") {
+                    crate::editor::direct_color::select(ctx, 8);
+                } else if let Some(index) = pointer
+                    .strip_prefix("/photographic/color_editor/advanced/")
+                    .and_then(|rest| rest.split('/').next())
+                    .and_then(|index| index.parse().ok())
+                {
+                    crate::editor::advanced_color::select(ctx, index);
+                }
                 crate::automation::reveal(Some(&self.config.control_pointer));
                 self.request_next_frame(ctx);
             }
@@ -2132,7 +2136,7 @@ fn validate_session(
         .ok_or("session must contain 1 through 1024 cases")?;
     let mut ids = BTreeSet::new();
     let mut owned = Vec::<PathBuf>::new();
-    let mut fixture = None;
+    let mut selections = Vec::new();
     let mut group = None;
     for case in cases {
         let case_id = case["case_id"]
@@ -2193,7 +2197,10 @@ fn validate_session(
             owned.push(candidate);
         }
         let inputs = case["inputs"].as_array().ok_or("missing inputs")?;
-        if inputs.len() != config.photo_count || inputs.len() != config.sources.len() {
+        if inputs.is_empty()
+            || inputs.len() != config.photo_count
+            || inputs.len() != config.sources.len()
+        {
             return Err("input count differs".into());
         }
         let mut identities = Vec::new();
@@ -2223,13 +2230,14 @@ fn validate_session(
             }
             identities.push((original.to_owned(), hash.to_owned(), length));
         }
-        if fixture
-            .as_ref()
-            .is_some_and(|expected| *expected != identities)
-        {
-            return Err("session fixture identities or order differ".into());
-        }
-        fixture = Some(identities);
+        selections.push(identities);
+    }
+    let fixture = selections.iter().max_by_key(|row| row.len()).unwrap();
+    if selections
+        .iter()
+        .any(|row| row != fixture && row.as_slice() != &fixture[..1])
+    {
+        return Err("session fixture identities or order differ".into());
     }
     Ok((id, cases.clone()))
 }
@@ -2492,6 +2500,24 @@ mod automation_tests {
                 "accepted {field}"
             );
         }
+    }
+
+    #[test]
+    fn single_photo_slider_cases_use_the_same_first_source_as_the_group() {
+        let root = tempfile::tempdir().unwrap();
+        let mut single = session_case(root.path(), "single");
+        single["inputs"].as_array_mut().unwrap().truncate(1);
+        single["scenario"]["sources"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        single["scenario"]["photo_count"] = 1.into();
+        single["scenario"]["mixed_values"] = false.into();
+        super::Scenario::from_manifest(single.clone());
+        let mut session = serde_json::json!({"id":"session", "kind":"slider-correctness", "cases":[single, session_case(root.path(), "pair")]});
+        assert!(super::validate_session(&session).is_ok());
+        session["cases"][0]["inputs"][0]["sha256"] = "c".repeat(64).into();
+        assert!(super::validate_session(&session).is_err());
     }
 
     #[test]

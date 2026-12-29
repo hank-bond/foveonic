@@ -18,6 +18,13 @@ use crate::{
 };
 use std::sync::Arc;
 
+pub(super) const CAMERA_THRESHOLD: f32 = 0.5;
+const THRESHOLD_SPAN_EV: f32 = 4.;
+
+fn threshold_ev(value: f32) -> f32 {
+    (value - CAMERA_THRESHOLD) * THRESHOLD_SPAN_EV
+}
+
 /// Selected native corrections are independent of the working grid.
 pub(super) struct Policy {
     pub multiscale: bool,
@@ -25,6 +32,7 @@ pub(super) struct Policy {
     pub reference_rows: bool,
     pub retain_calibrated: bool,
 }
+
 impl Policy {
     pub fn new(settings: &RenderRequest, retain_calibrated: bool) -> Self {
         Self {
@@ -90,6 +98,7 @@ pub(super) fn build(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<Output> {
+    let threshold_ev = settings.recipe.highlight_threshold.map(threshold_ev);
     let grid = preview.map(|g| g.grid);
     let mut graph = Graph::default();
     let source = graph.connect(crate::graph::boundary::Source, "", |_| Ok([]))?;
@@ -120,7 +129,7 @@ pub(super) fn build(
     let mut highlight_params = None;
     if settings.recipe.highlight_restoration && names.contains(&"highlight.density") {
         let prepared = profile.measure("prepare original saturation", || {
-            highlight::deferred(metadata, settings.recipe.highlight_threshold_ev)
+            highlight::deferred(metadata, threshold_ev)
         })?;
         let node = graph.connect(highlight::Density(Arc::new(prepared.clone())), "", |_| {
             Ok([])
@@ -350,7 +359,7 @@ pub(super) fn build(
             let prepared = match highlight_params {
                 Some(prepared) => prepared,
                 None => profile.measure("prepare highlight restoration", || {
-                    highlight::deferred(metadata, settings.recipe.highlight_threshold_ev)
+                    highlight::deferred(metadata, threshold_ev)
                 })?,
             };
             let donor_limit = (settings.parameters.processing_quality == ProcessingQuality::Speed)
@@ -424,6 +433,14 @@ mod tests {
         source::Source,
     };
 
+    #[test]
+    fn highlight_threshold_spans_the_original_four_stops() {
+        assert_eq!(
+            [0., 0.25, 0.5, 0.75, 1.].map(threshold_ev),
+            [-2., -1., 0., 1., 2.]
+        );
+    }
+
     fn inspection_fixture() -> (Engine, Source, RenderRequest) {
         let source = Source::open(crate::test_originals().join("sunlit-red-flower.x3f")).unwrap();
         let mut settings = RenderRequest::new("Sunlight", "Standard");
@@ -484,7 +501,7 @@ mod tests {
             ] {
                 settings.recipe.highlight_mode = mode;
                 settings.recipe.color_field.selectivity = selectivity;
-                settings.recipe.highlight_threshold_ev = threshold;
+                settings.recipe.highlight_threshold = threshold;
                 let build = |names: &[&str]| build_layers(&engine, &source, &settings, names);
                 for name in ["row-guard.layers", "multiscale.layers", "repair.layers"] {
                     build(&[name]).unwrap_or_else(|e| panic!("{scale:?} {mode:?} {name}: {e}"));

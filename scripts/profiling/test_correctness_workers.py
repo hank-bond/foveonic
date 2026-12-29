@@ -17,12 +17,15 @@ def write(path, value):
 
 
 class WorkerEvidenceTests(unittest.TestCase):
-    def fixture(self, root):
+    def fixture(self, root, single=False):
         sources = [root / 'a.x3f', root / 'b.x3f']
         for p in sources:p.write_bytes(p.name.encode())
         fixture = {'name':'pair', 'family':'merrill', 'sources':list(map(str, sources)), 'worker_memory_mb':2048}
         case = {'name':'exposure', 'pointer':'/exposure', 'section':'Tone',
                 'recipes':[{'exposure':0.25}, {'exposure':-0.25}]}
+        if single:
+            case['recipes'] = case['recipes'][:1]
+            case['initial_values'] = 'equal'
         key = ('pair', 'exposure', 'dark', 'quality')
         directory = root / 'group'
         case_dir = directory / '--'.join(key)
@@ -35,10 +38,11 @@ class WorkerEvidenceTests(unittest.TestCase):
         session_dir = directory / 'session-groups/pair--dark--quality'
         write(session_dir / 'session-result.json', session)
         expected_session = {'id':'session', 'case_id':'--'.join(key), 'index':0, 'count':1, 'pid':11}
+        sources = sources[:len(case['recipes'])]
         launch = {'fixture':'pair', 'case_id':'--'.join(key), 'correctness_cohort':cohort,
                   'scenario':{'name':'slider-drag', 'control_pointer':'/exposure', 'quality':'quality',
                               'mode':'off', 'light_theme':False, 'drag_pattern':'forward',
-                              'mixed_values':True, 'editing_section':'Tone'},
+                              'mixed_values':not single, 'editing_section':'Tone'},
                   'inputs':[{'source':str(p),'settings':s,'sha256':digest(p)} for p,s in zip(sources,case['recipes'])]}
         write(trial_dir / 'launch.json', launch)
         write(trial_dir / 'evidence/scenario-result.json', {'session':expected_session,'scenario':launch['scenario'],'passed':True})
@@ -71,6 +75,15 @@ class WorkerEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             job,report,*_ = self.fixture(Path(tmp))
             self.assertEqual(validate_group(job,report,'app','renderer'), report['results'])
+
+    def test_single_photo_evidence_requires_the_first_declared_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job, report, launch, trial_dir, _ = self.fixture(Path(tmp), single=True)
+            self.assertEqual(validate_group(job, report, 'app', 'renderer'), report['results'])
+            launch['inputs'][0]['source'] = job['fixture']['sources'][1]
+            write(trial_dir / 'launch.json', launch)
+            with self.assertRaisesRegex(ValueError, 'source or starting recipe'):
+                validate_group(job, report, 'app', 'renderer')
 
     def test_group_batch_and_guard_sample_evidence_are_validated(self):
         with tempfile.TemporaryDirectory() as tmp:

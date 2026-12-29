@@ -30,22 +30,14 @@ fn frame(
                             EditingSection::ColorEditor,
                             EditingSection::Noise
                         ],
-                        &mut crate::editor::Menus {
-                            prevent_color_clipping: true,
-                            exposure_auto_compensation: Default::default(),
-                            family: None,
-                            several_photos: false,
-                            library: &Default::default(),
-                            state: &mut Default::default()
-                        },
+                        &Default::default(),
                         |ui, section| {
                             let start = ui.cursor().min;
                             let rect = egui::Rect::from_min_size(
                                 start,
                                 egui::vec2(ui.available_width(), 20.),
                             );
-                            let changed =
-                                super::super::common::section_header(ui, section, "Tool", None);
+                            let changed = super::super::common::section_header(ui, section, "Tool");
                             headers.push((section, rect));
                             ui.add_space(40.);
                             changed

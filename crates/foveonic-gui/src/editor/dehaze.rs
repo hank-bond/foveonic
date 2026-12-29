@@ -1,18 +1,17 @@
 //! Tracks asynchronous Dehaze patch picks and rejects stale replies.
 
 use crate::{
-    photo_tools::{self, Tool},
+    photo_tools::{self, PendingPick, Pick, Tool},
     rendering::worker::{ColorPickReply, ColorPickRequest, ColorPickTool},
 };
 use eframe::egui;
-use foveonic::render::Recipe;
+
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Pending {
     token: u64,
-    path: PathBuf,
-    expected: Recipe,
+    pick: PendingPick,
     result: Option<Result<[f32; 3], String>>,
 }
 #[derive(Clone, Default)]
@@ -53,7 +52,7 @@ pub fn pending(ctx: &egui::Context) -> bool {
 /// The photo whose press or pick is still in progress.
 pub fn held_photo(ctx: &egui::Context) -> Option<PathBuf> {
     let s = state(ctx);
-    s.pending.map(|pending| pending.path).or(s.pressed)
+    s.pending.map(|pending| pending.pick.path).or(s.pressed)
 }
 pub(crate) fn cancel(ctx: &egui::Context) {
     let mut s = state(ctx);
@@ -82,7 +81,7 @@ pub fn receive(ctx: &egui::Context, reply: &ColorPickReply) -> bool {
     }
     let mut s = state(ctx);
     if let Some(p) = &mut s.pending {
-        if p.token == reply.token && p.path == reply.path {
+        if p.token == reply.token && p.pick.path == reply.path {
             p.result = Some(
                 reply
                     .sample
@@ -100,21 +99,16 @@ pub fn photo(
     ui: &egui::Ui,
     response: &egui::Response,
     uv: Option<[f32; 2]>,
-    path: &Path,
-    settings: &Recipe,
-    allowed: bool,
+    selection: Option<&Pick<'_>>,
 ) -> (Option<[f32; 3]>, Option<ColorPickRequest>) {
     let mut s = state(ui.ctx());
-    if !allowed {
+    let Some(pick) = selection else {
         s.pending = None;
         s.pressed = None;
         store(ui.ctx(), s);
         return (None, None);
-    }
-    if s.pending
-        .as_ref()
-        .is_some_and(|p| p.path != path || p.expected != *settings)
-    {
+    };
+    if s.pending.as_ref().is_some_and(|p| !pick.matches(&p.pick)) {
         s.pending = None;
     }
     let mut picked = None;
@@ -138,30 +132,21 @@ pub fn photo(
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     let mut request = None;
-    if s.pressed.is_some() && ui.input(|i| i.pointer.primary_released()) {
-        photo_tools::release(ui.ctx(), Tool::Dehaze);
-        s.pressed = None;
-    }
-    if active(ui.ctx())
-        && !pan
-        && response.is_pointer_button_down_on()
-        && ui.input(|i| i.pointer.primary_pressed())
-    {
+    if active(ui.ctx()) && !pan && photo_tools::pick_pressed(response) {
         // Without a current image the press does nothing, so the tool stays armed.
         if let Some(uv) = uv {
-            s.pressed = Some(path.to_owned());
+            s.pressed = Some(pick.path.to_owned());
             s.generation += 1;
             s.pending = Some(Pending {
                 token: s.generation,
-                path: path.to_owned(),
-                expected: settings.clone(),
+                pick: pick.pending(),
                 result: None,
             });
             request = Some(ColorPickRequest {
                 tool: ColorPickTool::Dehaze,
                 token: s.generation,
-                path: path.to_owned(),
-                recipe: settings.clone(),
+                path: pick.path.to_owned(),
+                recipe: pick.settings.clone(),
                 uv,
             });
             crate::activity::communicate(
@@ -169,6 +154,10 @@ pub fn photo(
                 crate::activity::Event::Operation("Selecting haze color…".into()),
             );
         }
+    }
+    if s.pressed.is_some() && ui.input(|i| i.pointer.primary_released()) {
+        photo_tools::release(ui.ctx(), Tool::Dehaze);
+        s.pressed = None;
     }
     store(ui.ctx(), s);
     (picked, request)
@@ -178,6 +167,7 @@ pub fn photo(
 mod tests {
     use super::*;
     use crate::DiscardTextures as _;
+    use foveonic::render::Recipe;
     #[test]
     fn pickers_disarm_on_release_and_finish_the_pending_selection() {
         for advanced in [false, true] {
@@ -212,10 +202,7 @@ mod tests {
                                         ui,
                                         &response,
                                         Some([0.5, 0.5]),
-                                        Path::new("photo.x3f"),
-                                        settings,
-                                        true,
-                                        true,
+                                        Some(&Pick::single(Path::new("photo.x3f"), settings)),
                                     );
                                     (!edits.is_empty(), request)
                                 } else {
@@ -223,9 +210,7 @@ mod tests {
                                         ui,
                                         &response,
                                         Some([0.5, 0.5]),
-                                        Path::new("photo.x3f"),
-                                        settings,
-                                        true,
+                                        Some(&Pick::single(Path::new("photo.x3f"), settings)),
                                     );
                                     (picked.is_some(), request)
                                 };
@@ -292,8 +277,7 @@ mod tests {
             let mut s = state(&ctx);
             s.pending = Some(Pending {
                 token: 7,
-                path: "first.x3f".into(),
-                expected: settings.clone(),
+                pick: Pick::single(Path::new("first.x3f"), &settings).pending(),
                 result: None,
             });
             store(&ctx, s);
@@ -324,13 +308,14 @@ mod tests {
                             ui,
                             &response,
                             None,
-                            Path::new(if photo_changed {
-                                "second.x3f"
-                            } else {
-                                "first.x3f"
-                            }),
-                            &current,
-                            true,
+                            Some(&Pick::single(
+                                Path::new(if photo_changed {
+                                    "second.x3f"
+                                } else {
+                                    "first.x3f"
+                                }),
+                                &current,
+                            )),
                         );
                         assert_eq!(picked.is_some(), !photo_changed && !recipe_changed);
                         assert!(request.is_none());

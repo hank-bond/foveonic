@@ -33,16 +33,16 @@ const NATIVE_RADIUS: u32 = 8;
 #[control_prefix("/noise/neutralize_shadows")]
 #[serde(default)]
 pub struct Controls {
-    #[control]
+    #[control(0. ..=1.)]
     pub strength: f32,
     /// Upper shadow boundary in stops below nominal linear white.
-    #[control]
+    #[control(-10. ..=-1.)]
     pub shadow_ev: f32,
     /// Regional Oklab chroma divided by lightness. Lower values protect more colors.
-    #[control]
+    #[control(0.05..=1.)]
     pub color_tolerance: f32,
     /// Angular tolerance around the green/magenta axis, in degrees.
-    #[control]
+    #[control(10. ..=75.)]
     pub hue_width: f32,
 }
 impl Default for Controls {
@@ -56,19 +56,15 @@ impl Default for Controls {
     }
 }
 impl Controls {
-    pub const STRENGTH_RANGE: std::ops::RangeInclusive<f32> = 0. ..=1.;
-    pub const SHADOW_EV_RANGE: std::ops::RangeInclusive<f32> = -10. ..=-1.;
-    pub const COLOR_TOLERANCE_RANGE: std::ops::RangeInclusive<f32> = 0.05..=1.;
-    pub const HUE_WIDTH_RANGE: std::ops::RangeInclusive<f32> = 10. ..=75.;
     pub fn is_neutral(self) -> bool {
         self.strength == 0.
     }
     pub fn validate(self) -> Result<()> {
         for (value, range) in [
-            (self.strength, Self::STRENGTH_RANGE),
-            (self.shadow_ev, Self::SHADOW_EV_RANGE),
-            (self.color_tolerance, Self::COLOR_TOLERANCE_RANGE),
-            (self.hue_width, Self::HUE_WIDTH_RANGE),
+            (self.strength, Self::STRENGTH.domain),
+            (self.shadow_ev, Self::SHADOW_EV.domain),
+            (self.color_tolerance, Self::COLOR_TOLERANCE.domain),
+            (self.hue_width, Self::HUE_WIDTH.domain),
         ] {
             if !value.is_finite() || !range.contains(&value) {
                 return Err("invalid Neutralize shadows control".into());

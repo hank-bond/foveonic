@@ -45,7 +45,7 @@ impl Default for MerrillSpeckleControls {
 }
 impl MerrillSpeckleControls {
     pub const THRESHOLD_RANGE: std::ops::RangeInclusive<f32> = 0.05..=4.;
-    pub const SIZE_RANGE: std::ops::RangeInclusive<u32> = 3..=7;
+    pub const SIZES: [u32; 3] = [3, 5, 7];
     pub fn threshold_range(self) -> std::ops::RangeInclusive<f32> {
         if self.method == MerrillSpeckleMethod::Compact {
             0.2..=*Self::THRESHOLD_RANGE.end()
@@ -57,7 +57,7 @@ impl MerrillSpeckleControls {
         if !self.threshold.is_finite() || !Self::THRESHOLD_RANGE.contains(&self.threshold) {
             return Err("speckle threshold must be between 0.05 and 4".into());
         }
-        if !Self::SIZE_RANGE.contains(&self.size) || self.size.is_multiple_of(2) {
+        if !Self::SIZES.contains(&self.size) {
             return Err("speckle size must be 3, 5 or 7 native pixels".into());
         }
         Ok(())

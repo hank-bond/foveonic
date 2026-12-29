@@ -68,6 +68,16 @@ impl Family for Merrill {
         Ok(())
     }
 
+    fn editing_defaults(&self, record: &MetadataSummary, rendering: Rendering) -> Result<Recipe> {
+        let mut defaults = Recipe {
+            rendering,
+            ..Recipe::default()
+        };
+        self.apply_capture_defaults(&mut defaults, record)?;
+        defaults.highlight_threshold = Some(super::native_layers::CAMERA_THRESHOLD);
+        Ok(defaults)
+    }
+
     fn white_balance_active(&self, _settings: &Recipe) -> bool {
         true
     }

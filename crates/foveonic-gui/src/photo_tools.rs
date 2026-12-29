@@ -11,6 +11,7 @@ use crate::{
 use eframe::egui;
 use foveonic::render::Recipe;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -97,6 +98,12 @@ pub struct PickTile {
     pub allowed: bool,
 }
 
+/// A fast click may begin and end within the same input frame.
+pub fn pick_pressed(response: &egui::Response) -> bool {
+    response.ctx.input(|i| i.pointer.primary_pressed())
+        && (response.is_pointer_button_down_on() || response.clicked())
+}
+
 /// The editing photos a pick reads and edits.
 pub trait PickPhotos {
     fn settings(&self, path: &Path) -> Option<&Recipe>;
@@ -105,6 +112,65 @@ pub trait PickPhotos {
     fn editable(&self) -> bool;
     /// Apply `edits` to every editing photo and report whether rendering changed.
     fn edit(&mut self, edits: Vec<Edit>) -> bool;
+}
+
+/// The clicked photograph supplies the sample. Each recipient supplies its own settings.
+pub struct Pick<'a> {
+    pub path: &'a Path,
+    pub settings: &'a Recipe,
+    pub targets: Vec<(&'a Path, &'a Recipe)>,
+}
+
+#[derive(Clone)]
+pub struct PendingPick {
+    pub path: PathBuf,
+    targets: Arc<[(PathBuf, Recipe)]>,
+}
+
+impl<'a> Pick<'a> {
+    fn on(path: &'a Path, photos: &'a impl PickPhotos) -> Option<Self> {
+        if !photos.editable() || !photos.editing().iter().any(|target| target == path) {
+            return None;
+        }
+        Some(Self {
+            path,
+            settings: photos.settings(path)?,
+            targets: photos
+                .editing()
+                .iter()
+                .map(|target| Some((target.as_path(), photos.settings(target)?)))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    pub fn pending(&self) -> PendingPick {
+        PendingPick {
+            path: self.path.to_owned(),
+            targets: self
+                .targets
+                .iter()
+                .map(|&(path, settings)| (path.to_owned(), settings.clone()))
+                .collect(),
+        }
+    }
+
+    pub fn matches(&self, pending: &PendingPick) -> bool {
+        pending.path == self.path
+            && pending
+                .targets
+                .iter()
+                .map(|(path, settings)| (path.as_path(), settings))
+                .eq(self.targets.iter().copied())
+    }
+
+    #[cfg(test)]
+    pub fn single(path: &'a Path, settings: &'a Recipe) -> Self {
+        Pick {
+            path,
+            settings,
+            targets: vec![(path, settings)],
+        }
+    }
 }
 
 /// Run the pick tools once, after the viewport draws, on the gesture's photo:
@@ -130,36 +196,21 @@ pub fn pick_on_photo(
         return (false, None);
     };
     let tile = tiles.iter().find(|tile| tile.path == path);
-    let settings = photos.settings(&path).cloned();
-    let editable = photos.editable();
-    let ranges = |path| {
-        photos
-            .settings(path)
-            .map(|settings| settings.photographic.color_editor.advanced)
-    };
-    let shared_ranges = photos
-        .editing()
-        .iter()
-        .all(|target| ranges(target) == ranges(&path));
-    let allowed = editable
-        && settings.is_some()
-        && photos.editing().contains(&path)
-        && tile.is_some_and(|tile| tile.allowed);
+    let selection = tile
+        .filter(|tile| tile.allowed)
+        .and_then(|_| Pick::on(&path, photos));
     let (edits, request) = pick(
         ui,
         tile.map_or(&ui.response(), |tile| &tile.response),
         tile.and_then(|tile| tile.uv),
-        &path,
-        &settings.unwrap_or_default(),
-        allowed,
-        shared_ranges,
+        selection.as_ref(),
     );
     if edits.is_empty() {
         return (false, request);
     }
     let changed = photos.edit(edits);
-    if let Some(settings) = photos.settings(&path) {
-        editor::direct_color::edited(ctx, settings);
+    if let Some(pick) = Pick::on(&path, photos) {
+        editor::direct_color::edited(ctx, &pick);
     }
     (changed, request)
 }
@@ -168,22 +219,18 @@ fn pick(
     ui: &egui::Ui,
     response: &egui::Response,
     uv: Option<[f32; 2]>,
-    path: &Path,
-    settings: &Recipe,
-    allowed: bool,
-    shared_ranges: bool,
+    selection: Option<&Pick<'_>>,
 ) -> (Vec<Edit>, Option<ColorPickRequest>) {
     if editor::white_balance::active(ui.ctx()) || editor::white_balance::pending(ui.ctx()) {
-        let (bias, request) =
-            editor::white_balance::photo(ui, response, uv, path, settings, allowed);
+        let (bias, request) = editor::white_balance::photo(ui, response, uv, selection);
         let edits = bias.map(|bias| Edit::set(field::WHITE_BALANCE_BIAS, &bias));
         (edits.into_iter().collect(), request)
     } else if editor::dehaze::active(ui.ctx()) || editor::dehaze::pending(ui.ctx()) {
-        let (shadow, request) = editor::dehaze::photo(ui, response, uv, path, settings, allowed);
+        let (shadow, request) = editor::dehaze::photo(ui, response, uv, selection);
         let edits = shadow.map(|shadow| Edit::set(field::DEHAZE_SHADOW, &Some(shadow)));
         (edits.into_iter().collect(), request)
     } else {
-        editor::direct_color::photo(ui, response, uv, path, settings, allowed, shared_ranges)
+        editor::direct_color::photo(ui, response, uv, selection)
     }
 }
 pub fn framing(ctx: &egui::Context) -> bool {
@@ -348,7 +395,7 @@ fn pointer_icon(ui: &egui::Ui, response: &egui::Response, on: bool) {
 
 #[cfg(test)]
 #[path = "photo_pick_test.rs"]
-mod pick_tests;
+pub(crate) mod pick_tests;
 
 #[cfg(test)]
 mod tests {
@@ -509,10 +556,7 @@ mod tests {
                                     ui,
                                     &response,
                                     Some([0.5, 0.5]),
-                                    std::path::Path::new("photo.x3f"),
-                                    &settings,
-                                    true,
-                                    true,
+                                    Some(&Pick::single(Path::new("photo.x3f"), &settings)),
                                 );
                                 requests += usize::from(request.is_some());
                                 gesture = selection_gesture(&response, eligible_before_tools);

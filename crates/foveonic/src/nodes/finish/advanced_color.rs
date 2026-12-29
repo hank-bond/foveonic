@@ -55,6 +55,8 @@ impl Default for Range {
     }
 }
 impl Range {
+    pub const SMOOTHNESS_RANGE: std::ops::RangeInclusive<f32> = 0. ..=1.;
+
     pub fn is_active(self, mono: bool) -> bool {
         self.enabled
             && (self.adjustment.lightness != 0.
@@ -139,7 +141,7 @@ impl Controls {
             }
             if !(0. ..360.).contains(&r.hue)
                 || !(0. ..=360.).contains(&r.width)
-                || !(0. ..=1.).contains(&r.smoothness)
+                || !Range::SMOOTHNESS_RANGE.contains(&r.smoothness)
                 || r.saturation.iter().any(|v| !(0. ..=1.).contains(v))
                 || r.saturation[0] > r.saturation[1]
             {

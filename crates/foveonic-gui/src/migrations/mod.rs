@@ -15,6 +15,7 @@
 mod offer;
 mod settings_v1_json;
 mod settings_v2_json;
+mod settings_v3_json;
 mod unversioned_app_ron;
 mod unversioned_settings_json;
 
@@ -56,11 +57,12 @@ struct Step {
 
 /// Every format the app no longer reads, oldest first. Each step brings its
 /// format into the next one's, and the last into the current settings.
-static STEPS: [&Step; 4] = [
+static STEPS: [&Step; 5] = [
     &unversioned_app_ron::STEP,
     &unversioned_settings_json::STEP,
     &settings_v1_json::STEP,
     &settings_v2_json::STEP,
+    &settings_v3_json::STEP,
 ];
 
 /// Settings an earlier format holds, found when the app started.

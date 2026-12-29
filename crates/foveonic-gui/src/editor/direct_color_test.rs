@@ -3,6 +3,7 @@
 use super::*;
 use crate::DiscardTextures as _;
 use foveonic::render::ColorEditorControls;
+use std::path::Path;
 
 /// The controls after the relative band edits for `amount` reach a photo.
 fn adjusted(
@@ -13,7 +14,7 @@ fn adjusted(
 ) -> ColorEditorControls {
     let mut settings = Recipe::default();
     settings.photographic.color_editor = original;
-    let edits: Vec<_> = band_edits(weights, channel, amount).collect();
+    let edits: Vec<_> = band_edits(&[band_values(&settings)], weights, channel, amount).collect();
     crate::multi_edit_controls::apply(&mut settings, &edits);
     settings.photographic.color_editor
 }
@@ -48,7 +49,7 @@ fn outdated_picks_and_disabled_tools_cannot_replace_the_current_selection() {
         target: Target::Basic,
         range: None,
         token: 2,
-        path: "current.x3f".into(),
+        pick: Pick::single(Path::new("current.x3f"), &settings).pending(),
         anchor: egui::Pos2::ZERO,
         position: egui::Pos2::ZERO,
         configuration: Default::default(),
@@ -56,10 +57,9 @@ fn outdated_picks_and_disabled_tools_cannot_replace_the_current_selection() {
         released: false,
         amounts: [0.; 3],
         applied: None,
-        ranges: Default::default(),
-        expected: settings,
+        starts: vec![band_values(&settings)],
         weights: None,
-        feedback: None,
+        sample: None,
     });
     store(&ctx, s);
     for (token, path) in [(1, "current.x3f"), (2, "old.x3f")] {
@@ -72,7 +72,7 @@ fn outdated_picks_and_disabled_tools_cannot_replace_the_current_selection() {
                 sample: Ok([1., 0., 0., 0., 0., 0., 0., 0.].into()),
             },
         );
-        assert!(state(&ctx).drag.unwrap().weights.is_none());
+        assert!(state(&ctx).drag.unwrap().sample.is_none());
     }
     select(&ctx, 3);
     receive(
@@ -136,14 +136,13 @@ mod gesture_tests {
                             ui,
                             &response,
                             Some([0.4, 0.6]),
-                            Path::new("a.x3f"),
-                            settings,
-                            true,
-                            true,
+                            Some(&Pick::single(Path::new("a.x3f"), settings)),
                         );
                         // Apply the gesture's edits, as the store does.
                         let changed = crate::multi_edit_controls::apply(settings, &edits);
-                        edited(ctx, settings);
+                        if !edits.is_empty() {
+                            edited(ctx, &Pick::single(Path::new("a.x3f"), settings));
+                        }
                         result = (changed, request);
                     });
                 },
@@ -581,10 +580,7 @@ fn toolbar_release_arms_each_picker_until_a_photo_gesture_releases() {
                                 ui,
                                 &response,
                                 Some([0.4, 0.6]),
-                                Path::new("a.x3f"),
-                                &settings,
-                                true,
-                                true,
+                                Some(&Pick::single(Path::new("a.x3f"), &settings)),
                             );
                         });
                     },

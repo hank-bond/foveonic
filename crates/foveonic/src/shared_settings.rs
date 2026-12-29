@@ -30,7 +30,7 @@ pub const APP_ID: &str = match option_env!("FOVEONIC_APP_ID") {
 };
 /// The name carries the format version. The app reads only this file, and
 /// brings settings from earlier versions' files over when the person asks.
-pub const FILE: &str = "settings.v3.json";
+pub const FILE: &str = "settings.v4.json";
 /// Bounds an accidental or damaged file without limiting saved presets.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// The macOS folder that holds application storage, below the user's home.

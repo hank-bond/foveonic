@@ -16,6 +16,7 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(test)]
 const SHARPEN_AMOUNT: &str = foveonic::render::Sharpening::CAMERA_AMOUNT.id;
 
 /// Answers a photo's summary, which the browser reads.
@@ -329,13 +330,9 @@ impl Runtime {
     }
     /// Start collecting the editing panel's edits, with what its controls need
     /// to know about every editing photo.
-    pub fn begin_panel(
-        &self,
-        ctx: &eframe::egui::Context,
-        selected: Option<&Path>,
-        summary_of: SummaryOf<'_>,
-    ) {
+    pub fn begin_panel(&self, ctx: &eframe::egui::Context, summary_of: SummaryOf<'_>) {
         use multi_edit_controls::Camera;
+        crate::editor::advanced_color::sync_selection(ctx, &self.editing_paths);
         let targets =
             self.editing_paths
                 .iter()
@@ -376,7 +373,7 @@ impl Runtime {
                     Some(Arc::new(target))
                 })
                 .collect::<Option<Vec<_>>>();
-        multi_edit_controls::begin(ctx, targets.unwrap_or_default(), selected);
+        multi_edit_controls::begin(ctx, targets.unwrap_or_default());
     }
     pub fn metadata(&self, path: &Path) -> Option<Arc<Metadata>> {
         let photo = self.photos.get(path)?;
@@ -608,10 +605,15 @@ pub(crate) fn control_range(
             bounds[1] = bounds[1].max(calculated);
         }
         Some(bounds.map(f64::from))
-    } else if pointer == SHARPEN_AMOUNT {
-        controls::number_range(record.family, pointer).map(|r| r.map(f64::from))
+    } else if pointer == "/saturation" {
+        let span = crate::controls::saturation::REFERENCE_SATURATION_RANGE;
+        Some(
+            crate::controls::slider_span(record.family, pointer, [*span.start(), *span.end()])
+                .map(f64::from),
+        )
     } else {
         controls::dependent_range(pointer, settings)
+            .or_else(|| controls::number_range(record.family, pointer).map(|r| r.map(f64::from)))
     }
 }
 
@@ -1393,11 +1395,12 @@ mod tests {
             settings.noise.neutralize_shadows.strength = 0.5;
             settings.highlight_mode = HighlightMode::ColorField;
             settings.color_field.selectivity = 0.3;
-            settings.highlight_threshold_ev = Some(0.5);
+            settings.highlight_threshold = Some(0.625);
             settings.clone()
         };
         let mut quattro = Recipe::new("Sunlight", "Standard");
         quattro.exposure = 0.5;
+        quattro.highlight_threshold = Some(0.8);
         foveonic::render::family(ProcessingFamily::Quattro).normalize(&mut quattro);
         let merrill = merrill();
         let copied = controls::entries(&quattro, ProcessingFamily::Quattro);
@@ -1412,7 +1415,7 @@ mod tests {
         );
         assert_eq!(pasted.highlight_mode, own.highlight_mode);
         assert_eq!(pasted.color_field, own.color_field);
-        assert_eq!(pasted.highlight_threshold_ev, own.highlight_threshold_ev);
+        assert_eq!(pasted.highlight_threshold, quattro.highlight_threshold);
     }
 
     #[test]

@@ -92,7 +92,7 @@ def warmth_is(value: float | str) -> dict:
 def records_folder(name: str, recipe: str | None) -> str:
     write_recipe = "" if recipe is None else f"""
   const edits = await folder.getDirectoryHandle("foveonic", {{ create: true }});
-  const recipes = await edits.getDirectoryHandle("v2", {{ create: true }});
+  const recipes = await edits.getDirectoryHandle("v3", {{ create: true }});
   const recipe = await (await recipes.getFileHandle("{RECIPE_NAME}", {{ create: true }})).createWritable();
   await recipe.write({json.dumps(recipe)});
   await recipe.close();"""
@@ -110,7 +110,7 @@ def written_recipe(folder: str) -> str:
     return f"""(async () => {{
   const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("{folder}");
   const edits = await folder.getDirectoryHandle("foveonic").catch(() => null);
-  const recipes = await edits?.getDirectoryHandle("v2").catch(() => null);
+  const recipes = await edits?.getDirectoryHandle("v3").catch(() => null);
   const file = await recipes?.getFileHandle("{RECIPE_NAME}").catch(() => null);
   return file ? await (await file.getFile()).text() : null;
 }})()"""
@@ -118,7 +118,7 @@ def written_recipe(folder: str) -> str:
 
 # Page storage keeps a picked photo's recipe under its name, size and modification time.
 def page_recipe(prefix: str = "foveonic:") -> str:
-    return (f"Object.keys(localStorage).filter(key => key.startsWith('{prefix}recipe.v2:{CARD_PHOTO}:'))"
+    return (f"Object.keys(localStorage).filter(key => key.startsWith('{prefix}recipe.v3:{CARD_PHOTO}:'))"
             ".map(key => localStorage.getItem(key))[0] ?? null")
 
 

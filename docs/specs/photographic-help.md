@@ -13,7 +13,7 @@ implementation: conforming
 - Missing inspection help **must not** prevent opening the menu or selecting a supported processing output. Coverage checks **must** include the Quattro DP and SD stage catalogues as well as Classic and Merrill.
 - Noise preset and Detail zero/default explanations **must** live in hover popovers, not as a persistent note below the controls. Use simple photographic language; professional photography knowledge **may** be assumed, but Merrill architecture expertise **must not** be assumed.
 - Help **should** explain what changes, when it is useful, and the important tradeoff. It **must** describe the implemented behavior, including neutral/off settings and relevant dependencies. Technical names alone are not explanations.
-- Highlight recovery **must** have help explaining Auto, the relative threshold offset, its neutralization/color tradeoff, and the distinction between manual 0 and the enable checkbox. It **must** remain distinct from tone Highlights and avoid promising recovery of lost capture detail.
+- Highlight recovery **must** have help explaining Auto, the shared 0 to 1 Threshold, its neutralization/color tradeoff, and how manual 0 differs from switching recovery off where available. It **must** remain distinct from tone Highlights and avoid promising recovery of lost capture detail.
 - Help for [automatic rows](./editor-workflow.md#automatic-rows) **must** include a separate Auto section under its own heading, following the control's description. It **must** combine one shared description of how to turn Auto on and off, using ⌘ on macOS and Ctrl elsewhere, with one plain line saying what Auto does for that control. The control's main help **must not** repeat those mechanics.
 - Advanced help **must** explain the visible effect and how to switch between following a basic control and a separate manual setting. Camera-dependent noise presets **must not** be presented as uniformly increasing strength or as off at zero.
 - Example comparisons **should** use obvious, intuitive crops from real photographs. Each pair **must** show the same crop at the same scale, name the settings, and hold unrelated settings fixed. Companion settings needed for the effect **must** be stated.
@@ -53,7 +53,7 @@ Use `sunlit-red-flower.x3f` at Exposure −0.5 EV, with the same oriented crop `
 
 - **Off:** flower color remains, but bright leaves show harsh yellow clipping.
 - **Auto:** yellow leaf patches are removed, but leaves become too pale and petals show posterized, flat patches.
-- **+0.8:** flower color is largely retained and leaf color looks more natural in this photograph.
+- **0.7** on Merrill corresponds to the earlier +0.8 EV setting. Flower color is largely retained and leaf color looks more natural in this photograph.
 
 This example teaches the correction/color tradeoff, not a universal recommended value. Keep other edits fixed and review the rendered crops before embedding them.
 

@@ -385,6 +385,43 @@ class SliderSessionTests(unittest.TestCase):
             return 0 if passed else 1
         return launches, patch('behavioral.run_scenario', side_effect=launch)
 
+    def test_advanced_tracks_use_one_source_in_the_same_session_as_mixed_tracks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            fixture, pair = self.matrix(root)
+            declared = json.loads(Path(__file__).with_name('slider_cases.json').read_text())
+            advanced = [case for case in declared if case['name'].startswith('advanced-color-')]
+            self.assertEqual(len(advanced), 4)
+            cases = [pair[0], *advanced, pair[1]]
+            with self.driver() as (state, _, _, images), redirect_stdout(io.StringIO()):
+                report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer')
+            self.assertTrue(report['passed'])
+            self.assertEqual(len(state['envelopes']), 4)
+            self.assertEqual(images.call_count, 4 * len(cases))
+            for envelope in state['envelopes']:
+                queue = envelope['session']['cases']
+                self.assertEqual([c['scenario']['photo_count'] for c in queue], [2, 1, 1, 1, 1, 2])
+                for c, case in zip(queue, cases, strict=True):
+                    self.assertEqual(c['scenario']['control_pointer'], case['pointer'])
+                    self.assertEqual(c['scenario']['mixed_values'], case in pair)
+                    self.assertEqual([i['settings'] for i in c['inputs']], case['recipes'])
+                    self.assertEqual([i['source'] for i in c['inputs']], fixture['sources'][:len(case['recipes'])])
+
+    def test_single_drag_must_use_the_first_source_and_cannot_expect_mixed_values(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            requests = self.requests(Path(temporary))
+            args = requests[0]['args']
+            inputs = json.loads(args.cases.read_text())
+            args.cases.write_text(json.dumps(inputs[:1]))
+            with self.assertRaisesRegex(ValueError, 'mixed-value'):
+                validate_requests(requests, 'pair')
+            args.initial_values = 'equal'
+            validate_requests(requests, 'pair')
+            args.cases.write_text(json.dumps(inputs[1:]))
+            for order in (requests, requests[::-1]):
+                with self.assertRaisesRegex(ValueError, 'fixture sources'):
+                    validate_requests(order, 'pair')
+
     def test_sessions_are_reused_by_default_and_keep_rows_in_declared_order(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); fixture, cases = self.matrix(root)

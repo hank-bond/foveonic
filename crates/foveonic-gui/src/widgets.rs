@@ -516,6 +516,16 @@ pub fn dropdown<R>(
     combo: egui::ComboBox,
     menu_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    let result = dropdown_with_selection(ui, combo, menu_contents);
+    crate::multi_edit_controls::hover_participants(&result.response);
+    result
+}
+
+pub fn dropdown_with_selection<R>(
+    ui: &mut egui::Ui,
+    combo: egui::ComboBox,
+    menu_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
     // ComboBox creates an inner horizontal row using interact_size.y before
     // measuring its text. Reserve the padded height so that row cannot start
     // lower than adjacent buttons. Keep the parent UI and popup IDs stable.
@@ -526,11 +536,6 @@ pub fn dropdown<R>(
     let outer_width = ui
         .data(|d| d.get_temp::<f32>(width_key))
         .unwrap_or(ui.available_width());
-    let combo = if crate::multi_edit_controls::mixed(ui.ctx()) {
-        combo.selected_text("Multi")
-    } else {
-        combo
-    };
     let response = combo.show_ui(ui, |ui| {
         // egui's popup starts with a provisional width. Pin its content to the
         // closed control, excluding the popup frame's own padding and border.
@@ -620,9 +625,10 @@ pub fn icon_button_with_height(
 }
 
 /// Automatic controls share the square geometry of ordinary icon buttons.
-pub fn auto_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
+pub fn auto_button(ui: &mut egui::Ui, state: Option<bool>) -> egui::Response {
+    let on = state == Some(true);
     let response = icon_button(ui, "A", on, ControlSize::Large);
-    let label = menu_label(ui, "A");
+    let label = menu_label(ui, if state.is_none() { "–" } else { "A" });
     ui.painter().galley(
         response.rect.center() - label.size() * 0.5,
         label,
@@ -676,29 +682,12 @@ fn menu_response_at<R>(
 }
 
 /// Group exclusive choices under an inert heading, with only the options indented.
-pub fn menu_choices<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    heading: &str,
-    selected: &mut T,
-    choices: &[(T, &str)],
-) -> bool {
+pub fn menu_choices(ui: &mut egui::Ui, heading: &str, draw: impl FnOnce(&mut egui::Ui)) {
     ui.add_enabled_ui(false, |ui| menu_row(ui, heading, false));
     ui.scope(|ui| {
         ui.visuals_mut().indent_has_left_vline = false;
-        ui.indent(heading, |ui| {
-            let mut changed = false;
-            for &(value, label) in choices {
-                let response = menu_value(ui, selected, value, label);
-                changed |= response.changed();
-                if response.clicked() {
-                    ui.close_kind(egui::UiKind::Menu);
-                }
-            }
-            changed
-        })
-        .inner
-    })
-    .inner
+        ui.indent(heading, draw);
+    });
 }
 
 pub fn icon_menu_button<R>(
@@ -747,6 +736,9 @@ pub fn split_icon_button<R>(
         egui::Sense::click(),
     );
     let menu = menu_response_at(ui, options, rect, contents);
+    if crate::automation::enabled() {
+        crate::automation::button(&format!("{label} options"), &menu.response);
+    }
     let combined = action.clone().union(menu.response.clone());
     ui.painter().set(
         background,
@@ -901,7 +893,7 @@ pub fn checkbox_state(
         ui,
         "checkbox",
         &observed_label,
-        Some(*value),
+        (!mixed).then_some(*value),
         Some(icon),
         &response,
     );
@@ -924,12 +916,9 @@ pub fn selectable_value<T: PartialEq>(
     label: &str,
 ) -> egui::Response {
     let mut response = button(ui, label, *value == choice, egui::Vec2::ZERO);
-    if response.clicked() {
-        crate::multi_edit_controls::choice_clicked(ui.ctx());
-        if *value != choice || crate::multi_edit_controls::mixed(ui.ctx()) {
-            *value = choice;
-            response.mark_changed();
-        }
+    if response.clicked() && *value != choice {
+        *value = choice;
+        response.mark_changed();
     }
     response
 }
@@ -1046,20 +1035,23 @@ fn menu_row_content(
     (response, icon_rect, color)
 }
 
+pub fn menu_option(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let response = menu_row(ui, label, selected);
+    crate::automation::choice(ui, "menu", label, Some(selected), None, &response);
+    response
+}
+
 pub fn menu_value<T: PartialEq>(
     ui: &mut egui::Ui,
     value: &mut T,
     choice: T,
     label: &str,
 ) -> egui::Response {
-    let mut response = menu_row(ui, label, *value == choice);
-    crate::automation::choice(ui, "menu", label, Some(*value == choice), None, &response);
-    if response.clicked() {
-        crate::multi_edit_controls::choice_clicked(ui.ctx());
-        if *value != choice || crate::multi_edit_controls::mixed(ui.ctx()) {
-            *value = choice;
-            response.mark_changed();
-        }
+    let mut response = menu_option(ui, label, *value == choice);
+    crate::multi_edit_controls::hover_participants(&response);
+    if response.clicked() && *value != choice {
+        *value = choice;
+        response.mark_changed();
     }
     response
 }
@@ -1254,12 +1246,17 @@ mod tests {
                                     );
                                     open =
                                         menu_button(&mut anchor, egui::Button::new("Menu"), |ui| {
-                                            menu_choices(
-                                                ui,
-                                                "Auto exposure source",
-                                                &mut selected,
-                                                &[(0, "Bracket"), (1, "Dial"), (2, "Both")],
-                                            );
+                                            menu_choices(ui, "Auto exposure source", |ui| {
+                                                for (value, label) in
+                                                    [(0, "Bracket"), (1, "Dial"), (2, "Both")]
+                                                {
+                                                    if menu_value(ui, &mut selected, value, label)
+                                                        .clicked()
+                                                    {
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
                                             ui.separator();
                                             let _ = ui.button("Save preset…");
                                             let _ = ui.button("Set as default for Quattro");
@@ -1443,7 +1440,7 @@ mod tests {
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.add_enabled_ui(enabled, |ui| {
-                            let response = auto_button(ui, on);
+                            let response = auto_button(ui, Some(on));
                             let visual = visuals(ui, &response, on);
                             result = Some((response, visual));
                         });
@@ -2060,7 +2057,7 @@ mod icon_tests {
                             let before = ui.spacing().clone();
                             centered_control_row(ui, |ui| {
                                 let browse = button(ui, "Browse…", false, egui::Vec2::ZERO);
-                                let auto = auto_button(ui, false);
+                                let auto = auto_button(ui, Some(false));
                                 let picker = icon_button(ui, "Picker", false, ControlSize::Large);
                                 let menu =
                                     icon_menu_button(ui, "Settings", ControlSize::Large, |ui| {

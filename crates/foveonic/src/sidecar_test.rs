@@ -7,7 +7,7 @@ struct Directory(tempfile::TempDir);
 impl Directory {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        fs::create_dir_all(directory.path().join("foveonic/v2")).unwrap();
+        fs::create_dir_all(directory.path().join("foveonic/v3")).unwrap();
         Self(directory)
     }
     fn input(&self) -> PathBuf {
@@ -25,7 +25,7 @@ fn edited() -> Recipe {
     settings.noise.speckles.enabled = false;
     settings.noise.banding.row_correction = false;
     settings.highlight_restoration = false;
-    settings.highlight_threshold_ev = Some(1.25);
+    settings.highlight_threshold = Some(0.8125);
     settings.detail.sharpening.camera_amount = Some(0.25);
     settings.highlight_mode = crate::render::HighlightMode::ColorField;
     settings.color_field.selectivity = 0.5;
@@ -65,7 +65,7 @@ fn recipes_round_trip_all_settings_and_named_automatic_choices_exactly() {
         assert_eq!(bytes, encode(&restored).unwrap());
     }
     let value: serde_json::Value = serde_json::from_slice(&encode(&edited()).unwrap()).unwrap();
-    assert_eq!(value["version"], 2);
+    assert_eq!(value["version"], 3);
     for retired in [
         "repair",
         "color_dq_gain",
@@ -91,9 +91,9 @@ fn recipes_round_trip_all_settings_and_named_automatic_choices_exactly() {
 fn missing_edit_fields_use_shared_defaults_and_preserve_supplied_values() {
     let defaults = Recipe::default();
     assert_eq!(defaults, Recipe::new("", ""));
-    let minimal = br#"{"format":"foveonic-editing","version":2,"recipe":{}}"#;
+    let minimal = br#"{"format":"foveonic-editing","version":3,"recipe":{}}"#;
     assert_eq!(decode(minimal).unwrap(), defaults);
-    let partial = br#"{"format":"foveonic-editing","version":2,"recipe":{"exposure":1.25,"highlight_amount":null,"tone":{"shadows":-0.5},"noise":{"chroma":4}}}"#;
+    let partial = br#"{"format":"foveonic-editing","version":3,"recipe":{"exposure":1.25,"highlight_threshold":null,"tone":{"shadows":-0.5},"noise":{"chroma":4}}}"#;
     let mut expected = defaults;
     expected.exposure = 1.25;
     expected.tone.shadows = -0.5;
@@ -169,7 +169,7 @@ fn extra_fields_at_every_recipe_object_are_ignored_without_changing_known_edits(
 
 #[test]
 fn partial_nested_controls_default_missing_fields_and_ignore_extra_fields() {
-    let bytes = br#"{"format":"foveonic-editing","version":2,"recipe":{
+    let bytes = br#"{"format":"foveonic-editing","version":3,"recipe":{
         "exposure":0.75,
         "rotation":{"turns":1,"future":true},
         "white_balance_bias":{"warmth":0.25,"future":null},
@@ -243,7 +243,7 @@ fn malformed_recipes_versions_and_invalid_known_values_are_rejected() {
     assert!(decode(b"{").is_err());
     assert!(decode(&vec![b' '; MAX_BYTES as usize + 1]).is_err());
     for edit in [
-        ("version", serde_json::json!(3)),
+        ("version", serde_json::json!(4)),
         ("format", serde_json::json!("another-app")),
     ] {
         let mut value: serde_json::Value =
@@ -269,7 +269,7 @@ fn malformed_recipes_versions_and_invalid_known_values_are_rejected() {
     invalid.detail.restoration.texture.fine_size = 2.1;
     assert!(encode(&invalid).is_err());
     let bytes = String::from_utf8(encode(&edited()).unwrap()).unwrap();
-    let duplicate = bytes.replace("\"version\": 2,", "\"version\": 2, \"version\": 2,");
+    let duplicate = bytes.replace("\"version\": 3,", "\"version\": 3, \"version\": 3,");
     assert!(decode(duplicate.as_bytes()).is_err());
     let duplicate_setting = bytes.replace(
         "\"saturation\": 0.8,",
@@ -298,35 +298,35 @@ fn malformed_recipes_versions_and_invalid_known_values_are_rejected() {
 #[test]
 fn recovery_threshold_keeps_auto_manual_and_disabled_recipes() {
     for enabled in [false, true] {
-        for ev in [None, Some(-2.), Some(-0.), Some(0.), Some(1.25), Some(2.)] {
+        for threshold in [None, Some(-0.), Some(0.), Some(0.5), Some(1.)] {
             let original = Recipe {
                 highlight_restoration: enabled,
-                highlight_threshold_ev: ev,
+                highlight_threshold: threshold,
                 ..Default::default()
             };
             let restored = decode(&encode(&original).unwrap()).unwrap();
             assert_eq!(restored, original);
             assert_eq!(
-                restored.highlight_threshold_ev.map(f32::to_bits),
-                ev.map(f32::to_bits)
+                restored.highlight_threshold.map(f32::to_bits),
+                threshold.map(f32::to_bits)
             );
         }
     }
-    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.01, 2.01] {
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, 1.01] {
         let original = Recipe {
-            highlight_threshold_ev: Some(invalid),
+            highlight_threshold: Some(invalid),
             ..Default::default()
         };
         assert!(encode(&original).is_err());
     }
     for invalid in [
-        serde_json::json!(-2.01),
-        serde_json::json!(2.01),
+        serde_json::json!(-0.01),
+        serde_json::json!(1.01),
         serde_json::json!("auto"),
     ] {
         let mut value: serde_json::Value =
             serde_json::from_slice(&encode(&edited()).unwrap()).unwrap();
-        value["recipe"]["highlight_threshold_ev"] = invalid;
+        value["recipe"]["highlight_threshold"] = invalid;
         assert!(decode(&serde_json::to_vec(&value).unwrap()).is_err());
     }
 }
@@ -339,7 +339,7 @@ fn atomic_save_preserves_x3f_and_replaces_malformed_or_newer_recipes() {
     assert!(matches!(load(&input).unwrap(), Saved::Missing));
     assert_eq!(
         path(&input),
-        directory.0.path().join("foveonic/v2/photo.X3F.json")
+        directory.0.path().join("foveonic/v3/photo.X3F.json")
     );
     save(&input, &edited()).unwrap();
     assert_eq!(load(&input).unwrap().recipe(), Some(edited()));
@@ -352,7 +352,7 @@ fn atomic_save_preserves_x3f_and_replaces_malformed_or_newer_recipes() {
     assert_eq!(fs::read_dir(directory.0.path()).unwrap().count(), 2);
     for unusable in [
         &b"invalid recipe"[..],
-        br#"{"format":"foveonic-editing","version":3,"recipe":{}}"#,
+        br#"{"format":"foveonic-editing","version":4,"recipe":{}}"#,
         &vec![b' '; MAX_BYTES as usize + 1],
     ] {
         fs::write(path(&input), unusable).unwrap();
@@ -396,7 +396,7 @@ fn sidecar_paths_preserve_non_utf8_filenames() {
     let input = PathBuf::from(std::ffi::OsString::from_vec(b"photo-\xff.X3F".to_vec()));
     assert_eq!(
         path(&input).as_os_str().as_bytes(),
-        b"foveonic/v2/photo-\xff.X3F.json"
+        b"foveonic/v3/photo-\xff.X3F.json"
     );
 }
 

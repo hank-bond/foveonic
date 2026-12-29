@@ -1,29 +1,15 @@
 //! Collects section actions, presets and defaults from header buttons and a named-preset dialog.
 
-use super::{Library, Scope};
+use super::{Action, Library, Scope, Section};
+use crate::multi_edit_controls as panel;
 use eframe::egui;
 use foveonic::{
     render::{controls::Entries, Recipe},
     source::ProcessingFamily,
 };
 
-pub enum Action {
-    NoiseCalibration,
-    AdaptiveLimits,
-    PreventSaturationClipping(bool),
-    ExposureAutoCompensation(foveonic::render::AutoExposureCompensation),
-    Reset(Scope, bool),
-    /// A preset's entries, with the scope whose menu offered it.
-    Apply(Scope, Entries),
-    Save(Scope),
-    Default(Scope),
-    ClearDefaults,
-    Delete(usize),
-}
-
 #[derive(Default)]
 pub struct State {
-    pub actions: Vec<Action>,
     save: Option<Save>,
 }
 struct Save {
@@ -38,203 +24,208 @@ struct Save {
 /// Shown on actions that read one photo's recipe while several are edited.
 pub const ONE_PHOTO_ONLY: &str = "Available when editing one photo.";
 
-pub struct Menus<'a> {
-    pub prevent_color_clipping: bool,
-    pub exposure_auto_compensation: foveonic::render::AutoExposureCompensation,
-    pub family: Option<ProcessingFamily>,
-    /// Several photos are edited together, so one photo's recipe cannot be saved.
-    pub several_photos: bool,
-    pub library: &'a Library,
-    pub state: &'a mut State,
-}
-impl Menus<'_> {
-    /// Overlay the two reserved header slots immediately before the drag grip.
-    pub fn header(&mut self, ui: &mut egui::Ui, scope: Scope, rect: egui::Rect) {
-        let side = crate::widgets::ControlSize::Medium.side();
-        let gap = crate::widgets::MEDIUM_CONTROL_GAP;
-        let width = 2. * side + gap;
-        let bounds = egui::Rect::from_center_size(
-            egui::pos2(
-                rect.right() - side - gap - width * 0.5,
-                if scope == Scope::All {
-                    rect.center().y
-                } else {
-                    rect.top() + crate::widgets::ControlSize::Medium.group_height() * 0.5
-                },
-            ),
-            egui::vec2(width, side),
-        );
-        let mut overlay = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(bounds)
-                .id_salt(format!("recipe actions {scope:?}")),
-        );
-        // Header actions still apply to the entire editing selection.
-        if !crate::multi_edit_controls::all_defaults_ready(ui.ctx()) {
-            overlay.disable();
-        }
-        {
-            let ui = &mut overlay;
-            ui.set_min_size(bounds.size());
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(self.family.is_some(), |ui| {
-                    let (r, response) =
-                        ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
-                    crate::widgets::paint(ui, &response, false);
-                    let color = crate::widgets::visuals(ui, &response, false)
-                        .fg_stroke
-                        .color;
-                    let center = r.center();
-                    let mut points = vec![center + egui::vec2(-1.4, -1.8)];
-                    points.extend((0..=16).map(|i| {
-                        let angle =
-                            -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 16.;
-                        center + egui::vec2(1.4, 0.8) + egui::vec2(angle.cos(), angle.sin()) * 2.6
-                    }));
-                    points.push(center + egui::vec2(-1.4, 3.4));
-                    ui.painter()
-                        .add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, color)));
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        vec![
-                            center + egui::vec2(-4.6, -1.8),
-                            center + egui::vec2(-1.4, -4.4),
-                            center + egui::vec2(-1.4, 0.8),
-                        ],
-                        color,
-                        egui::Stroke::NONE,
-                    ));
-                    if response.clicked() {
-                        self.state
-                            .actions
-                            .push(Action::Reset(scope, ui.input(|i| i.modifiers.alt)));
-                    }
-                    response
-                        .on_hover_text("Reset to defaults · Option/Alt-click for camera As Shot");
-                    let menu = crate::widgets::menu_button(
-                        ui,
-                        egui::Button::new("").min_size(egui::Vec2::splat(side)),
-                        |ui| self.menu(ui, scope),
-                    )
-                    .response;
-                    let color = ui.style().interact(&menu).fg_stroke.color;
-                    for y in [-3., 0., 3.] {
-                        ui.painter().line_segment(
-                            [
-                                menu.rect.center() + egui::vec2(-4., y),
-                                menu.rect.center() + egui::vec2(4., y),
-                            ],
-                            (1.2_f32, color),
-                        );
-                    }
-                    menu.on_hover_text("Settings, presets and defaults");
-                });
-            });
-        }
-    }
-    fn menu(&mut self, ui: &mut egui::Ui, scope: Scope) {
-        let Some(family) = self.family else { return };
-        let editing = scope == Scope::All;
-        if editing {
-            let mut protect = self.prevent_color_clipping;
-            if crate::help::control(
-                crate::widgets::checkbox(ui, &mut protect, "Prevent saturation clipping"),
-                "Prevent color clipping",
-            )
-            .changed()
-            {
-                self.state
-                    .actions
-                    .push(Action::PreventSaturationClipping(protect));
-                ui.close_kind(egui::UiKind::Menu);
-            }
-            ui.separator();
-        }
-        let tone = scope == Scope::Tool(super::Section::Tone);
-        let calibration = foveonic::render::family(family).uses_cap_calibration()
-            && scope == Scope::Tool(super::Section::Noise);
-        let targets = crate::multi_edit_controls::Targets::current(ui.ctx());
-        let families: Vec<_> = targets
+/// Overlay the reset and menu buttons before the section drag grip.
+pub fn header(ui: &mut egui::Ui, scope: Scope, rect: egui::Rect, library: &Library) {
+    let side = crate::widgets::ControlSize::Medium.side();
+    let gap = crate::widgets::MEDIUM_CONTROL_GAP;
+    let width = 2. * side + gap;
+    let bounds = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - side - gap - width * 0.5,
+            if scope == Scope::All {
+                rect.center().y
+            } else {
+                rect.top() + crate::widgets::ControlSize::Medium.group_height() * 0.5
+            },
+        ),
+        egui::vec2(width, side),
+    );
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(bounds).id_salt((
+        format!("recipe actions {scope:?}"),
+        panel::selection_id(ui.ctx()),
+    )));
+    let defaults_ready = panel::all_defaults_ready(ui.ctx());
+    let tone = scope == Scope::Tool(Section::Tone);
+    let clipping = scope == Scope::All
+        && panel::Targets::current(ui.ctx())
             .iter()
-            .filter_map(|t| Some(t.camera.as_ref()?.record().family))
-            .collect();
-        let mut presets = listed(self.library, &families, scope).peekable();
-        let has_presets = presets.peek().is_some();
-        if tone {
-            if ui.button("Adaptive limits…").clicked() {
-                self.state.actions.push(Action::AdaptiveLimits);
-                ui.close_kind(egui::UiKind::Menu);
+            .any(|t| t.offers(panel::field::PREVENT_COLOR_CLIPPING.field.id()));
+    if !defaults_ready && !tone && !clipping && !calibration_available(ui, scope) {
+        ui.disable();
+    }
+    ui.set_min_size(bounds.size());
+    ui.spacing_mut().item_spacing.x = gap;
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(defaults_ready, |ui| {
+            let (r, response) =
+                ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
+            crate::widgets::paint(ui, &response, false);
+            let color = crate::widgets::visuals(ui, &response, false)
+                .fg_stroke
+                .color;
+            let center = r.center();
+            let mut points = vec![center + egui::vec2(-1.4, -1.8)];
+            points.extend((0..=16).map(|i| {
+                let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 16.;
+                center + egui::vec2(1.4, 0.8) + egui::vec2(angle.cos(), angle.sin()) * 2.6
+            }));
+            points.push(center + egui::vec2(-1.4, 3.4));
+            ui.painter()
+                .add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, color)));
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    center + egui::vec2(-4.6, -1.8),
+                    center + egui::vec2(-1.4, -4.4),
+                    center + egui::vec2(-1.4, 0.8),
+                ],
+                color,
+                egui::Stroke::NONE,
+            ));
+            if tone {
+                crate::automation::button("Reset Tone", &response);
             }
-            ui.separator();
-        }
-        if tone {
-            use foveonic::render::AutoExposureCompensation::{Both, Bracket, Dial};
-            let mut selected = self.exposure_auto_compensation;
-            if crate::widgets::menu_choices(
-                ui,
-                "Auto exposure source",
-                &mut selected,
-                &[(Bracket, "Bracket"), (Dial, "Dial"), (Both, "Both")],
-            ) {
-                self.state
-                    .actions
-                    .push(Action::ExposureAutoCompensation(selected));
+            if response.clicked() {
+                panel::command(
+                    ui.ctx(),
+                    Action::Reset(scope, ui.input(|i| i.modifiers.alt)),
+                );
             }
+            response.on_hover_text("Reset to defaults · Option/Alt-click for camera As Shot");
+        });
+        let menu = crate::widgets::menu_button(
+            ui,
+            egui::Button::new("").min_size(egui::Vec2::splat(side)),
+            |ui| menu(ui, scope, library),
+        )
+        .response;
+        if scope == Scope::All {
+            crate::automation::button("Editing menu", &menu);
+        } else if tone {
+            crate::automation::button("Tone menu", &menu);
+        } else if scope == Scope::Tool(Section::Saturation) {
+            crate::automation::button("Saturation menu", &menu);
         }
-        if calibration && ui.button("Calibrate noise…").clicked() {
-            self.state.actions.push(Action::NoiseCalibration);
+        let color = ui.style().interact(&menu).fg_stroke.color;
+        for y in [-3., 0., 3.] {
+            ui.painter().line_segment(
+                [
+                    menu.rect.center() + egui::vec2(-4., y),
+                    menu.rect.center() + egui::vec2(4., y),
+                ],
+                (1.2_f32, color),
+            );
+        }
+        menu.on_hover_text("Settings, presets and defaults");
+    });
+}
+
+fn calibration_available(ui: &egui::Ui, scope: Scope) -> bool {
+    scope == Scope::Tool(Section::Noise)
+        && panel::Targets::current(ui.ctx()).iter().any(|target| {
+            target.camera.as_ref().is_some_and(|camera| {
+                foveonic::render::family(camera.record().family).uses_cap_calibration()
+            })
+        })
+}
+
+fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library) {
+    let targets = panel::Targets::current(ui.ctx());
+    let tone = scope == Scope::Tool(Section::Tone);
+    if tone {
+        if ui.button("Adaptive limits…").clicked() {
+            crate::application_settings::open_adaptive(ui.ctx());
             ui.close_kind(egui::UiKind::Menu);
         }
-        if (tone || calibration) && has_presets {
-            ui.separator();
-        }
-        for (index, preset) in presets {
-            ui.horizontal(|ui| {
-                if ui.button(&preset.name).clicked() {
-                    self.state
-                        .actions
-                        .push(Action::Apply(scope, preset.entries.clone()));
-                    ui.close_kind(egui::UiKind::Menu);
-                }
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Delete preset")
-                    .clicked()
-                {
-                    self.state.actions.push(Action::Delete(index));
-                    ui.close_kind(egui::UiKind::Menu);
-                }
-            });
-        }
-        if tone || calibration || has_presets {
-            ui.separator();
-        }
-        let family_name = foveonic::render::family(family).name();
-        let default_title = format!("Set as default for {family_name}");
-        for (title, action) in [
-            ("Save preset…", Action::Save(scope)),
-            (default_title.as_str(), Action::Default(scope)),
-        ] {
-            if ui
-                .add_enabled(!self.several_photos, egui::Button::new(title))
-                .on_disabled_hover_text(ONE_PHOTO_ONLY)
-                .clicked()
-            {
-                self.state.actions.push(action);
+        ui.separator();
+        crate::controls::source_menu(ui, &targets);
+    }
+    if scope == Scope::All {
+        crate::controls::saturation::clipping_policy(ui, &targets);
+    }
+    let families: Vec<_> = ProcessingFamily::ALL
+        .into_iter()
+        .filter(|family| {
+            targets.iter().any(|t| {
+                t.camera
+                    .as_ref()
+                    .is_some_and(|c| c.record().family == *family)
+            })
+        })
+        .collect();
+    let calibration = calibration_available(ui, scope);
+    if calibration && ui.button("Calibrate noise…").clicked() {
+        panel::command(ui.ctx(), Action::NoiseCalibration);
+        ui.close_kind(egui::UiKind::Menu);
+    }
+    if !panel::all_defaults_ready(ui.ctx()) {
+        return;
+    }
+    if scope == Scope::All {
+        ui.separator();
+    }
+    let mut presets = listed(library, &families, scope).peekable();
+    let has_presets = presets.peek().is_some();
+    if (tone || calibration) && has_presets {
+        ui.separator();
+    }
+    for (index, preset) in presets {
+        ui.horizontal(|ui| {
+            let response = ui.button(&preset.name);
+            crate::automation::button(&preset.name, &response);
+            if response.clicked() {
+                panel::command(ui.ctx(), Action::Apply(scope, preset.entries.clone()));
                 ui.close_kind(egui::UiKind::Menu);
             }
-        }
-        if scope == Scope::All
-            && self.library.defaults.configured(family)
-            && ui
-                .button(format!("Clear defaults for {family_name}"))
+            if ui
+                .small_button("×")
+                .on_hover_text("Delete preset")
                 .clicked()
-        {
-            self.state.actions.push(Action::ClearDefaults);
+            {
+                panel::command(ui.ctx(), Action::Delete(index));
+                ui.close_kind(egui::UiKind::Menu);
+            }
+        });
+    }
+    if tone || calibration || has_presets {
+        ui.separator();
+    }
+    let default_title = match families.as_slice() {
+        [family] => format!(
+            "Set as default for {}",
+            foveonic::render::family(*family).name()
+        ),
+        _ => "Set as default".to_owned(),
+    };
+    for (title, action) in [
+        ("Save preset…", Action::Save(scope)),
+        (default_title.as_str(), Action::Default(scope)),
+    ] {
+        let response = ui
+            .add_enabled(targets.single().is_some(), egui::Button::new(title))
+            .on_disabled_hover_text(ONE_PHOTO_ONLY);
+        crate::automation::button(title, &response);
+        if response.clicked() {
+            panel::command(ui.ctx(), action);
             ui.close_kind(egui::UiKind::Menu);
         }
     }
+    if scope == Scope::All {
+        for family in families {
+            if library.defaults.configured(family)
+                && ui
+                    .button(format!(
+                        "Clear defaults for {}",
+                        foveonic::render::family(family).name()
+                    ))
+                    .clicked()
+            {
+                panel::command(ui.ctx(), Action::ClearDefaults(family));
+                ui.close_kind(egui::UiKind::Menu);
+            }
+        }
+    }
 }
+
 /// List a preset once when any editing family offers it in this scope.
 pub fn listed<'a>(
     library: &'a Library,
@@ -324,72 +315,176 @@ mod tests {
     }
 
     #[test]
-    fn clipping_policy_is_checked_in_the_parent_menu_for_every_family() {
-        for family in ProcessingFamily::ALL {
-            let ctx = egui::Context::default();
-            let mut state = State::default();
-            let library = Library::default();
-            let mut point = egui::Pos2::ZERO;
-            for (time, pressed) in [(0., None), (1., Some(true)), (1.1, Some(false))] {
-                let output = ctx
-                    .run_ui(
-                        egui::RawInput {
-                            time: Some(time),
-                            events: pressed
-                                .map(|pressed| {
-                                    vec![
-                                        egui::Event::PointerMoved(point),
-                                        egui::Event::PointerButton {
-                                            pos: point,
-                                            button: egui::PointerButton::Primary,
-                                            pressed,
-                                            modifiers: Default::default(),
-                                        },
-                                    ]
-                                })
-                                .unwrap_or_default(),
-                            ..Default::default()
-                        },
-                        |ui| {
-                            egui::CentralPanel::default().show(ui, |ui| {
-                                Menus {
-                                    prevent_color_clipping: true,
-                                    exposure_auto_compensation: Default::default(),
-                                    family: Some(family),
-                                    several_photos: false,
-                                    library: &library,
-                                    state: &mut state,
-                                }
-                                .menu(ui, Scope::All);
-                            });
-                        },
+    fn editing_menu_waits_for_a_participant_but_not_for_defaults() {
+        let ctx = egui::Context::default();
+        crate::automation::enable();
+        for model in [None, Some("SIGMA sd Quattro"), Some("SIGMA DP2 Merrill")] {
+            let path = std::path::Path::new("photo");
+            let metadata = model.map(|name| {
+                std::sync::Arc::new(crate::metadata::test_metadata(
+                    [("CAMMODEL".into(), name.into())].into(),
+                ))
+            });
+            let mut runtime =
+                crate::multi_edit_runtime::Runtime::rendered(metadata.into_iter().map(|m| {
+                    (
+                        path.to_owned(),
+                        Recipe::default(),
+                        Recipe::default(),
+                        Some(m),
                     )
-                    .discard_textures();
-                point = output
-                    .shapes
-                    .iter()
-                    .find_map(|shape| match &shape.shape {
-                        egui::Shape::Text(text)
-                            if text.galley.job.text == "Prevent saturation clipping" =>
-                        {
-                            Some(text.pos + text.galley.size() * 0.5)
-                        }
-                        _ => None,
-                    })
-                    .expect("shared policy belongs in Editing");
+                }));
+            if model.is_some() {
+                runtime.unrendered(path);
             }
-            assert!(matches!(
-                state.actions.as_slice(),
-                [Action::PreventSaturationClipping(false)]
-            ));
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::automation::begin_frame(&ctx);
+                runtime.begin_panel(&ctx, &|_| None);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    header(ui, Scope::All, ui.max_rect(), &Library::default());
+                });
+            })
+            .discard_textures();
+            let view = crate::automation::snapshot().unwrap();
+            let menu = view
+                .buttons
+                .iter()
+                .find(|b| b.label == "Editing menu")
+                .unwrap();
+            assert_eq!(
+                menu.enabled,
+                model == Some("SIGMA DP2 Merrill"),
+                "{model:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipping_policy_is_checked_in_the_parent_menu_for_every_family() {
+        use crate::multi_edit_runtime::{Change, Runtime};
+        for model in ["SIGMA SD14", "SIGMA DP2 Merrill", "SIGMA sd Quattro"] {
+            for initial in [vec![true, false], vec![false, true], vec![true]] {
+                let metadata = std::sync::Arc::new(if model == "SIGMA sd Quattro" {
+                    crate::controls::tests::quattro_panel_metadata()
+                } else {
+                    crate::metadata::test_metadata([("CAMMODEL".into(), model.into())].into())
+                });
+                let mut runtime =
+                    Runtime::rendered(initial.iter().enumerate().map(|(i, &enabled)| {
+                        let settings = Recipe {
+                            prevent_color_clipping: enabled,
+                            ..Recipe::default()
+                        };
+                        (
+                            i.to_string().into(),
+                            settings.clone(),
+                            settings,
+                            Some(metadata.clone()),
+                        )
+                    }));
+                let focus = std::path::Path::new("0");
+                if initial.len() > 1 {
+                    runtime.unrendered(focus);
+                }
+                crate::automation::enable();
+                let ctx = egui::Context::default();
+                let library = Library::default();
+                let mut point = egui::Pos2::ZERO;
+                for (time, pressed) in [(0., None), (1., Some(true)), (1.1, Some(false))] {
+                    let output = ctx
+                        .run_ui(
+                            egui::RawInput {
+                                time: Some(time),
+                                events: pressed
+                                    .map(|pressed| {
+                                        vec![
+                                            egui::Event::PointerMoved(point),
+                                            egui::Event::PointerButton {
+                                                pos: point,
+                                                button: egui::PointerButton::Primary,
+                                                pressed,
+                                                modifiers: Default::default(),
+                                            },
+                                        ]
+                                    })
+                                    .unwrap_or_default(),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                crate::automation::begin_frame(&ctx);
+                                runtime.begin_panel(&ctx, &|_| None);
+                                egui::CentralPanel::default().show(ui, |ui| {
+                                    menu(ui, Scope::All, &library);
+                                });
+                            },
+                        )
+                        .discard_textures();
+                    if pressed.is_none() {
+                        let observation = crate::automation::snapshot().unwrap();
+                        let checkbox = observation
+                            .choices
+                            .iter()
+                            .find(|c| c.label == "Prevent saturation clipping")
+                            .unwrap_or_else(|| {
+                                panic!("missing clipping switch for {model} {initial:?}")
+                            });
+                        assert_eq!(checkbox.checked, (initial.len() == 1).then_some(true));
+                    }
+                    for action in panel::finish_panel(&ctx) {
+                        let Action::Fields { paths, edits } = action else {
+                            panic!("unexpected menu action")
+                        };
+                        runtime.edit_rendered(&paths, &Change::Fields(edits), &|_| None);
+                    }
+                    point = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text)
+                                if text.galley.job.text == "Prevent saturation clipping" =>
+                            {
+                                Some(text.pos + text.galley.size() * 0.5)
+                            }
+                            _ => None,
+                        })
+                        .expect("shared policy belongs in Editing");
+                }
+                for i in 0..initial.len() {
+                    let photo = runtime
+                        .settings(std::path::Path::new(&i.to_string()))
+                        .unwrap();
+                    assert_eq!(
+                        photo.prevent_color_clipping,
+                        initial.len() > 1,
+                        "{model} {initial:?}"
+                    );
+                }
+            }
         }
     }
 
     /// Click the menu item with this label and return the actions it pushed.
-    fn click_item(several_photos: bool, label: &str) -> Vec<Action> {
+    fn click_item(models: &[&str], label: &str) -> Vec<Action> {
         let ctx = egui::Context::default();
-        let mut state = State::default();
-        let library = Library::default();
+        let mut library = Library::default();
+        let runtime = crate::multi_edit_runtime::Runtime::rendered(models.iter().enumerate().map(
+            |(i, &model)| {
+                let metadata =
+                    crate::metadata::test_metadata([("CAMMODEL".into(), model.into())].into());
+                let family = metadata.record.family;
+                library.defaults.0.insert(
+                    family,
+                    [("/exposure".into(), serde_json::json!(1.2))].into(),
+                );
+                (
+                    i.to_string().into(),
+                    Recipe::default(),
+                    Recipe::default(),
+                    Some(metadata.into()),
+                )
+            },
+        ));
+        runtime.begin_panel(&ctx, &|_| None);
         let mut point = egui::Pos2::ZERO;
         for (time, pressed) in [(0., None), (1., Some(true)), (1.1, Some(false))] {
             let output = ctx
@@ -413,15 +508,7 @@ mod tests {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            Menus {
-                                prevent_color_clipping: true,
-                                exposure_auto_compensation: Default::default(),
-                                family: Some(ProcessingFamily::Merrill),
-                                several_photos,
-                                library: &library,
-                                state: &mut state,
-                            }
-                            .menu(ui, Scope::All);
+                            menu(ui, Scope::All, &library);
                         });
                     },
                 )
@@ -437,24 +524,47 @@ mod tests {
                 })
                 .expect("the menu shows the item");
         }
-        std::mem::take(&mut state.actions)
+        panel::finish_panel(&ctx).collect()
     }
 
     #[test]
     fn saving_one_photos_recipe_is_offered_only_when_one_photo_is_edited() {
         for label in ["Save preset…", "Set as default for Merrill"] {
-            assert_eq!(click_item(false, label).len(), 1, "{label}");
-            assert!(click_item(true, label).is_empty(), "{label}");
+            assert_eq!(
+                click_item(&["SIGMA DP2 Merrill"], label).len(),
+                1,
+                "{label}"
+            );
+            assert!(
+                click_item(&["SIGMA DP2 Merrill"; 2], label).is_empty(),
+                "{label}"
+            );
         }
-        // Actions that reach every edited photo stay available.
-        assert_eq!(click_item(true, "Prevent saturation clipping").len(), 1);
+    }
+
+    #[test]
+    fn clearing_defaults_targets_the_named_family_in_either_order() {
+        use ProcessingFamily::{Classic, Merrill};
+        let mut models = ["SIGMA DP2 Merrill", "SIGMA SD14"];
+        for _ in 0..2 {
+            for family in [Classic, Merrill] {
+                let label = format!(
+                    "Clear defaults for {}",
+                    foveonic::render::family(family).name()
+                );
+                assert!(
+                    matches!(click_item(&models, &label).as_slice(), [Action::ClearDefaults(target)] if *target == family)
+                );
+            }
+            models.reverse();
+        }
     }
 
     #[test]
     fn reset_buttons_keep_normal_and_option_camera_actions_distinct() {
         let ctx = egui::Context::default();
         for alt in [false, true] {
-            let mut state = State::default();
+            panel::begin_with_numeric(&ctx, vec![Recipe::default()], vec![Recipe::default()]);
             for pressed in [None, Some(true), Some(false)] {
                 let modifiers = egui::Modifiers {
                     alt,
@@ -485,21 +595,14 @@ mod tests {
                         },
                         |ui| {
                             egui::CentralPanel::default().show(ui, |ui| {
-                                Menus {
-                                    prevent_color_clipping: true,
-                                    exposure_auto_compensation: Default::default(),
-                                    family: Some(ProcessingFamily::Merrill),
-                                    several_photos: false,
-                                    library: &Library::default(),
-                                    state: &mut state,
-                                }
-                                .header(
+                                header(
                                     ui,
                                     Scope::All,
                                     egui::Rect::from_min_size(
                                         egui::pos2(0., 10.),
                                         egui::vec2(110., 20.),
                                     ),
+                                    &Library::default(),
                                 );
                             });
                         },
@@ -507,7 +610,7 @@ mod tests {
                     .discard_textures();
             }
             assert!(
-                matches!(state.actions.as_slice(), [Action::Reset(Scope::All, camera)] if *camera == alt)
+                matches!(panel::finish_panel(&ctx).collect::<Vec<_>>().as_slice(), [Action::Reset(Scope::All, camera)] if *camera == alt)
             );
         }
     }

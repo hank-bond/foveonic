@@ -178,7 +178,7 @@ fn classic_models_share_supported_controls_and_preserve_effect_selections() {
         settings.rendering = Rendering::Monochrome;
         settings.noise.banding.row_correction = false;
         settings.highlight_restoration = false;
-        settings.highlight_threshold_ev = Some(1.);
+        settings.highlight_threshold = Some(0.75);
         settings.noise.enabled = false;
         settings.exposure = 0.7;
         assert!(validate(family, &settings).is_err());
@@ -234,6 +234,8 @@ fn merrill_recipes_get_the_camera_default_and_keep_an_explicit_off() {
         .apply_capture_defaults(&mut fresh, &metadata.record)
         .unwrap();
     assert_eq!(fresh.noise, Default::default());
+    assert_eq!(fresh.highlight_threshold, None);
+    fresh.highlight_threshold = Some(0.5);
     assert_eq!(
         family
             .editing_defaults(&metadata.record, Rendering::Color)
@@ -253,7 +255,7 @@ fn merrill_retains_its_supported_adjustments() {
     let mut settings = Recipe::new("Sunlight", "Standard");
     settings.rendering = Rendering::Monochrome;
     settings.noise.banding.row_correction = false;
-    settings.highlight_threshold_ev = Some(1.);
+    settings.highlight_threshold = Some(0.75);
     assert!(crate::render::controls::offers(
         family.id(),
         "/noise/chroma"
@@ -268,7 +270,7 @@ fn every_unsupported_classic_adjustment_is_rejected_and_normalized() {
     let base = Recipe::new("Sunlight", "Standard");
     let mut requests = vec![base.clone(); 7];
     requests[0].noise.banding.row_correction = false;
-    requests[1].highlight_threshold_ev = Some(1.);
+    requests[1].highlight_threshold = Some(0.75);
     requests[2].noise.method = MerrillNoiseMethod::MultiscaleRows;
     requests[3].color_field.selectivity = 0.5;
     requests[4].highlight_mode = HighlightMode::ColorField;
@@ -682,7 +684,7 @@ fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
     let mut settings = Recipe::new("Shade", "Vivid");
     settings.exposure = 0.75;
     settings.detail.sharpening.camera_amount = Some(1.);
-    settings.highlight_amount = Some(0.25);
+    settings.highlight_threshold = Some(0.25);
     settings.set_layer_controls(crate::noise::Controls {
         chroma: 4,
         luminance: 0,
@@ -754,13 +756,13 @@ fn quattro_sharpness_and_highlight_domains_are_checked() {
     }
     for amount in [0., 0.5, 1.] {
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.highlight_amount = Some(amount);
+        settings.highlight_threshold = Some(amount);
         assert!(settings.validate_values().is_ok());
         assert!(validate(family, &settings).is_ok());
     }
     for amount in [-0.01, 1.01, f32::NAN] {
         let mut settings = Recipe::new("Sunlight", "Standard");
-        settings.highlight_amount = Some(amount);
+        settings.highlight_threshold = Some(amount);
         assert!(settings.validate_values().is_err());
     }
 }
@@ -901,7 +903,7 @@ fn quattro_editing_defaults_resolve_saved_controls_for_each_rendering() {
     );
     assert_eq!(color.detail.sharpening.camera_amount, Some(1.));
     assert_eq!(mono.detail.sharpening.camera_amount, Some(2.8));
-    assert_eq!(color.highlight_amount, Some(0.4));
+    assert_eq!(color.highlight_threshold, Some(0.4));
     // The recipe owns recorded noise. Auto sharpness still follows the rendering.
     let mut fresh = Recipe::default();
     family
@@ -1028,7 +1030,7 @@ fn each_family_takes_edits_only_to_fields_it_offers() {
         ("/noise/banding", &[Merrill]),
         ("/color_field/approach", &[Merrill]),
         ("/highlight_mode", &[Merrill]),
-        ("/highlight_threshold_ev", &[Merrill]),
+        ("/highlight_threshold", &[Merrill, Quattro]),
         ("/detail/restoration/monochrome_smooth_crisp", &[Quattro]),
         ("/noise/enabled", &[Classic, Merrill, Quattro]),
     ] {

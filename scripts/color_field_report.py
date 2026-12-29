@@ -198,7 +198,9 @@ def build(directory, corpus, supplements=(), baseline=None, roi_supplements=(), 
         native_preview = os.path.relpath(assets / preview['native_profile'], directory) if preview.get('native_profile') else None
         source = originals.get(scene, {})
         entry = scenes.setdefault(scene, dict(name=scene, description=source.get('scene', ''), source_sha256=source.get('sha256'), dimensions=[width, height], regions=region_boxes(scene, (width, height)), variants={}))
-        sidecar = corpus / 'foveonic' / 'v2' / f'{scene}.X3F.json'
+        sidecar = corpus / 'foveonic' / 'v3' / f'{scene}.X3F.json'
+        if not sidecar.exists():
+            sidecar = corpus / 'foveonic' / 'v2' / f'{scene}.X3F.json'
         if not sidecar.exists():
             sidecar = corpus / 'foveonic' / f'{scene}.X3F.foveonic.json'
         if entry['dimensions'] != [width, height]:

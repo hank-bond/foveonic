@@ -1,25 +1,23 @@
-//! Selects the camera family's editing panel and shares numerical editing widgets.
+//! Composes the photographic editor from the controls offered by the editing selection.
 
 mod advanced_color;
-mod classic;
+mod camera;
 mod color_editor;
 mod color_wheel;
 mod common;
 pub use common::{adaptive_limits, slider_span, EXPOSURE_SPAN};
 mod dehaze;
-mod merrill;
+mod highlights;
 mod noise;
-mod quattro;
 pub(crate) mod saturation;
 mod sections;
+mod sharpening;
 mod tone;
+pub(crate) use tone::source_menu;
 
 use crate::{browser::Summary, preferences::EditingSection};
 use eframe::egui;
-use foveonic::{
-    render::Recipe,
-    source::{Metadata, ProcessingFamily},
-};
+use foveonic::source::Metadata;
 
 const NO_SELECTION_NOTICE: &str = "Select a photo to edit it.";
 const READING_NOTICE: &str = "Reading this photo…";
@@ -32,36 +30,31 @@ fn notice(ui: &mut egui::Ui, text: &str) -> bool {
     false
 }
 
-/// The panel for the selected photo's camera family, which its summary gives.
+/// Compose editing sections for the current selection.
 /// An unreadable focus shows a notice. Other editing targets can still
 /// offer shared editing sections.
-/// Full `metadata` adds camera presets once the original is read. Controls
-/// draw `settings`, the selected photo's, and push their edits. `range_preview`
-/// is the viewed Advanced color range, which is view state rather than an edit.
 pub fn processing(
     ui: &mut egui::Ui,
-    settings: &Recipe,
     range_preview: &mut Option<usize>,
     metadata: Option<&Metadata>,
     summary: Option<Summary<'_>>,
     order: &mut Vec<EditingSection>,
-    menus: &mut crate::editor::Menus<'_>,
+    library: &crate::editor::Library,
 ) -> bool {
-    let summary = match summary {
-        Some(Summary::Read(summary)) => summary,
+    match summary {
         None => return notice(ui, NO_SELECTION_NOTICE),
-        Some(Summary::Pending) => return notice(ui, READING_NOTICE),
-        Some(Summary::Unreadable) => {
-            notice(ui, UNREADABLE_NOTICE);
-            return sections::other_photos(ui, settings, order, menus);
+        Some(Summary::Pending) => ui.label(READING_NOTICE),
+        Some(Summary::Unreadable) => ui.label(UNREADABLE_NOTICE),
+        Some(Summary::Read(summary))
+            if !foveonic::render::family(summary.family).editing_available(metadata) =>
+        {
+            ui.label("Rendering for this camera is not available yet.");
+            ui.label("Use Inspect to view the available sensor planes.")
         }
+        Some(Summary::Read(_)) => return sections::show(ui, order, range_preview, library),
     };
-    let show = match summary.family {
-        ProcessingFamily::Classic => classic::show,
-        ProcessingFamily::Merrill => merrill::show,
-        ProcessingFamily::Quattro => quattro::show,
-    };
-    show(ui, settings, range_preview, metadata, summary, order, menus)
+    crate::multi_edit_controls::several(ui.ctx())
+        && sections::show(ui, order, range_preview, library)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //!
 //! Adapted from the reference implementation's source types and camera checks.
 
+use crate::render::controls;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -676,19 +677,10 @@ impl Calibration {
             let recorded = recorded
                 .ok_or("missing recorded white balance (WB_DESC)")?
                 .trim();
-            // Property labels call the Sunlight preset Daylight, in every family.
-            let name = if recorded.eq_ignore_ascii_case("Daylight") {
-                "Sunlight"
-            } else {
-                recorded
-            };
             self.white_balance_catalogue(family)
-                .and_then(|list| {
-                    list.names()
-                        .find(|key| key.trim().eq_ignore_ascii_case(name))
-                })
+                .and_then(|list| controls::metadata_key(controls::WHITE_BALANCE, list, recorded))
                 .map(str::to_owned)
-                .ok_or_else(|| format!("unavailable recorded white balance: {name}"))
+                .ok_or_else(|| format!("unavailable recorded white balance: {recorded}"))
         })();
         Choice::new(recorded, value)
     }
@@ -710,10 +702,7 @@ impl Calibration {
                 .ok_or("missing recorded color mode (CM_DESC)")?
                 .trim();
             modes
-                .and_then(|list| {
-                    list.names()
-                        .find(|key| key.trim().eq_ignore_ascii_case(name))
-                })
+                .and_then(|list| controls::metadata_key(controls::COLOR_MODE, list, name))
                 .map(str::to_owned)
                 .ok_or_else(|| format!("unavailable recorded color mode: {name}"))
         })();

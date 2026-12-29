@@ -47,8 +47,6 @@ pub fn editing_defaults(settings: &Recipe, metadata: &Metadata) -> crate::source
     automatic.detail.sharpening.method = super::PhotographicMethod::Reference;
     automatic.detail.sharpening.camera_amount = None;
     reset.detail.sharpening.camera_amount = automatic.effective_sharpen_amount(metadata).ok();
-    reset.highlight_threshold_ev = Some(0.);
-    reset.highlight_amount.get_or_insert(1.);
     reset
         .detail
         .restoration
@@ -56,6 +54,21 @@ pub fn editing_defaults(settings: &Recipe, metadata: &Metadata) -> crate::source
         .get_or_insert(0.5);
     reset.dehaze.shadow = None;
     Ok(reset)
+}
+
+/// The capture summary can supply these recommendations before calibration arrives.
+pub(super) fn capture_defaults<'a>(
+    settings: &Recipe,
+    record: &MetadataSummary,
+    defaults: Option<&'a Recipe>,
+) -> Option<Cow<'a, Recipe>> {
+    if let Some(defaults) = defaults {
+        return Some(Cow::Borrowed(defaults));
+    }
+    super::family(record.family)
+        .editing_defaults(record, settings.rendering)
+        .ok()
+        .map(Cow::Owned)
 }
 
 /// Fill only the implicit fields in a working copy. The authored recipe
@@ -72,34 +85,18 @@ pub fn numeric_settings(
             .sharpening
             .camera_amount
             .or(d.detail.sharpening.camera_amount);
-        numeric.highlight_threshold_ev =
-            numeric.highlight_threshold_ev.or(d.highlight_threshold_ev);
-        numeric.highlight_amount = numeric.highlight_amount.or(d.highlight_amount);
-        numeric.detail.restoration.monochrome_smooth_crisp = numeric
-            .detail
-            .restoration
-            .monochrome_smooth_crisp
-            .or(d.detail.restoration.monochrome_smooth_crisp);
     }
     if let Some(record) = record {
         numeric.exposure = settings.effective_exposure(record);
-        // These two amounts only need the capture summary, before calibration arrives.
-        let offered = |id| super::controls::offers(record.family, id);
+    }
+    let capture = match record {
+        Some(record) => capture_defaults(settings, record, defaults),
+        None => defaults.map(Cow::Borrowed),
+    };
+    if let Some(capture) = capture {
+        numeric.highlight_threshold = numeric.highlight_threshold.or(capture.highlight_threshold);
         let mono = &mut numeric.detail.restoration.monochrome_smooth_crisp;
-        if (settings.is_monochrome()
-            && mono.is_none()
-            && offered(super::Restoration::MONOCHROME_SMOOTH_CRISP.id))
-            || (numeric.highlight_amount.is_none() && offered("/highlight_amount"))
-        {
-            if let Ok(capture) =
-                super::family(record.family).editing_defaults(record, settings.rendering)
-            {
-                if settings.is_monochrome() {
-                    *mono = mono.or(capture.detail.restoration.monochrome_smooth_crisp);
-                }
-                numeric.highlight_amount = numeric.highlight_amount.or(capture.highlight_amount);
-            }
-        }
+        *mono = mono.or(capture.detail.restoration.monochrome_smooth_crisp);
     }
     numeric
 }

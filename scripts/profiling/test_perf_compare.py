@@ -14,9 +14,17 @@ import acceptance
 import perf_compare
 import scenarios
 from perf_compare import (CACHE_HOURS, DRIFT_TRIALS, MINIMUM_TRIALS, BeforeCache, compare_builds, exact_peak, pooled,
-                          scenario_command, select, summary, trial_order)
+                          scenario_command, select, summary, trial_order, version_one_recipe)
 from interaction_latency import value_hash
 from test_compare import report, workload
+
+
+class ThresholdTests(unittest.TestCase):
+    def test_comparisons_use_the_previous_camera_scales(self):
+        for family, ev, amount in [('Merrill', 1., None), ('Quattro', None, .75), ('Tiger', None, .75)]:
+            old = version_one_recipe({'highlight_threshold': .75}, family)
+            self.assertNotIn('highlight_threshold', old)
+            self.assertEqual((old['highlight_threshold_ev'], old['highlight_amount']), (ev, amount))
 
 
 class SelectionTests(unittest.TestCase):
@@ -67,9 +75,9 @@ class SelectionTests(unittest.TestCase):
             prepared = scenarios.prepare_trial(args, scenarios.validated_inputs(args), args.directory, 'tree')
             staged = Path(prepared['inputs'][0]['staged_source'])
             folder = staged.parent / 'foveonic'
-            current = json.loads((folder/'v2'/(staged.name+'.json')).read_text())
+            current = json.loads((folder/'v3'/(staged.name+'.json')).read_text())
             prior = json.loads((folder/(staged.name+'.foveonic.json')).read_text())
-            self.assertEqual(current, {'format':'foveonic-editing', 'version':2, 'recipe':declaration})
+            self.assertEqual(current, {'format':'foveonic-editing', 'version':3, 'recipe':declaration})
             self.assertEqual(prior['version'], 1)
             self.assertEqual(prior['settings']['exposure'], -0.15)
             self.assertIs(prior['settings']['exposure_auto'], False)

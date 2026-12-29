@@ -12,7 +12,7 @@ fn variants(base: &RenderRequest) -> Vec<(&'static str, RenderRequest)> {
     let mut stock = base.clone();
     stock.recipe.highlight_mode = HighlightMode::Classic;
     let mut auto = stock.clone();
-    auto.recipe.highlight_threshold_ev = None;
+    auto.recipe.highlight_threshold = None;
     let mut field = base.clone();
     field.recipe.highlight_mode = HighlightMode::ColorField;
     field.recipe.color_field.approach = ColorFieldApproach::Faithful;

@@ -36,6 +36,7 @@ pub fn photo(
             path,
             interior(image, native, shown),
             shown.extent(native),
+            shown,
             crop,
         ),
         crate::photo_tools::Tool::Rotate => {

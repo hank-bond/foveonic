@@ -37,7 +37,6 @@ mod loupe_view;
 mod memory;
 mod metadata;
 mod migrations;
-mod mixer;
 mod multi_edit_controls;
 mod multi_edit_runtime;
 mod navigator;
@@ -54,6 +53,7 @@ mod rotate_tool;
 mod scopes;
 mod sections;
 mod shortcuts;
+use multi_edit_controls::mixer;
 use multi_edit_runtime::sidecars;
 // Smoke scenarios drive the native app only.
 #[allow(clippy::disallowed_methods)]
@@ -666,13 +666,6 @@ impl App {
     pub(crate) fn edit_editing(&mut self, change: &multi_edit_runtime::Change) -> bool {
         let paths = self.edit_selection.paths().to_vec();
         self.edit_paths(&paths, change)
-    }
-    /// Tools used by pointing edit the selected photo.
-    pub(crate) fn edit_selected(&mut self, change: multi_edit_runtime::Change) -> bool {
-        let Some(path) = self.selected.clone() else {
-            return false;
-        };
-        self.edit_paths(&[path], &change)
     }
     /// Save a framing tool's crop and rotation for the photo it was used on.
     fn edit_framing(
@@ -1305,45 +1298,22 @@ impl App {
                 false
             }
             Section::Editing => {
-                let mut changed = false;
-                ui.add_enabled_ui(
-                    self.selection_loaded()
-                        && !self.edit_selection.paths().is_empty()
-                        && multi_edit_controls::active(ui.ctx()),
-                    |ui| {
-                        let summary = self
-                            .selected
-                            .as_deref()
-                            .map(|path| self.browser.summary(path));
-                        let metadata = self.selected_metadata();
-                        let family = self.selected_family();
-                        let placeholder = Recipe::default();
-                        let settings = self
-                            .selected
-                            .as_deref()
-                            .and_then(|path| self.multi_edit.settings(path))
-                            .unwrap_or(&placeholder);
-                        let exposure_auto_compensation = settings.exposure_auto_compensation;
-                        let prevent_color_clipping = settings.prevent_color_clipping;
-                        changed = controls::processing(
-                            ui,
-                            settings,
-                            &mut self.range_preview,
-                            metadata.as_deref(),
-                            summary,
-                            &mut self.preferences.value.editing_sections,
-                            &mut editor::Menus {
-                                exposure_auto_compensation,
-                                prevent_color_clipping,
-                                family,
-                                several_photos: self.multi_edit.multiple(),
-                                library: &self.preferences.value.shared.editor,
-                                state: &mut self.editor_ui,
-                            },
-                        );
-                    },
-                );
-                changed
+                ui.add_enabled_ui(multi_edit_controls::active(ui.ctx()), |ui| {
+                    let summary = self
+                        .selected
+                        .as_deref()
+                        .map(|path| self.browser.summary(path));
+                    let metadata = self.selected_metadata();
+                    controls::processing(
+                        ui,
+                        &mut self.range_preview,
+                        metadata.as_deref(),
+                        summary,
+                        &mut self.preferences.value.editing_sections,
+                        &self.preferences.value.shared.editor,
+                    )
+                })
+                .inner
             }
             Section::Metadata => {
                 metadata::show(ui, self.selected_metadata().as_deref());
@@ -1368,20 +1338,12 @@ impl App {
                         }
                         let header = response.rect;
                         if section == Section::Editing {
-                            editor::Menus {
-                                prevent_color_clipping: self
-                                    .selected_settings()
-                                    .is_some_and(|settings| settings.prevent_color_clipping),
-                                exposure_auto_compensation: self
-                                    .selected_settings()
-                                    .map(|settings| settings.exposure_auto_compensation)
-                                    .unwrap_or_default(),
-                                family: self.selected_family().filter(|_| self.selection_loaded()),
-                                several_photos: self.multi_edit.multiple(),
-                                library: &self.preferences.value.shared.editor,
-                                state: &mut self.editor_ui,
-                            }
-                            .header(ui, editor::Scope::All, header);
+                            editor::header(
+                                ui,
+                                editor::Scope::All,
+                                header,
+                                &self.preferences.value.shared.editor,
+                            );
                         }
                         if response.clicked() {
                             self.preferences.value.toggle(section);
@@ -1405,7 +1367,6 @@ impl App {
         if let Some((source, target, after)) = movement {
             self.preferences.value.move_section(source, target, after);
         }
-        changed |= self.apply_editor_actions(ui.ctx());
         changed
     }
     fn displayed_mapping(&self) -> viewport::Mapping {
@@ -1880,7 +1841,6 @@ impl eframe::App for App {
         self.smoke_tick(ctx, frame);
         automation::begin_frame(ctx);
         automation::shown_photo(self.selected.as_deref(), self.view_busy());
-        editor::advanced_color::sync_photo(ctx, self.selected.as_deref());
         let toolbar_changed = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))
             .inner;
@@ -2010,9 +1970,10 @@ impl eframe::App for App {
         self.sync_multi_edit();
         self.note_selection_ready();
         self.multi_edit
-            .begin_panel(ctx, self.selected.as_deref(), &|path| {
-                self.browser.record(path)
-            });
+            .begin_panel(ctx, &|path| self.browser.record(path));
+        if !editor::advanced_color::state(ctx).advanced {
+            self.range_preview = None;
+        }
         let tools_limit =
             (ui.available_rect_before_wrap().width() - 240.).clamp(TOOLS_MIN_WIDTH, 600.);
         let settings_panel = egui::Panel::right("settings")
@@ -2027,16 +1988,8 @@ impl eframe::App for App {
                 changed |= self.tools(ui);
             });
         automation::panel(settings_panel.response.rect);
-        let batches = multi_edit_controls::finish_panel(ctx);
-        if !batches.is_empty() {
-            // Controls drew the settings before these edits.
-            ctx.request_repaint();
-        }
-        for batch in batches {
-            changed |= self.edit_paths(
-                &batch.paths,
-                &multi_edit_runtime::Change::Fields(batch.edits),
-            );
+        for action in multi_edit_controls::finish_panel(ctx) {
+            changed |= self.apply_editor_action(ctx, action);
         }
         let mut viewport_frame = egui::Frame::central_panel(&ctx.global_style());
         // The information row owns its vertical spacing down to the window edge.

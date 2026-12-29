@@ -1,18 +1,17 @@
 //! Selects a neutral patch asynchronously and keeps Custom balance separate from camera presets.
 
 use crate::{
-    photo_tools::{self, Tool},
+    photo_tools::{self, PendingPick, Pick, Tool},
     rendering::worker::{ColorPickReply, ColorPickRequest, ColorPickTool},
 };
 use eframe::egui;
-use foveonic::render::{Recipe, WhiteBalanceBias};
+use foveonic::render::WhiteBalanceBias;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Pending {
     token: u64,
-    path: PathBuf,
-    expected: Recipe,
+    pick: PendingPick,
     result: Option<Result<WhiteBalanceBias, String>>,
 }
 
@@ -21,6 +20,7 @@ struct State {
     token: u64,
     source: Option<PathBuf>,
     pending: Option<Pending>,
+    pressed: Option<PendingPick>,
 }
 fn state(ctx: &egui::Context) -> State {
     ctx.data_mut(|d| d.get_temp(egui::Id::unique("White balance picker")))
@@ -37,7 +37,10 @@ pub fn pending(ctx: &egui::Context) -> bool {
 }
 /// The photo whose pick is waiting for its sample.
 pub fn held_photo(ctx: &egui::Context) -> Option<PathBuf> {
-    state(ctx).pending.map(|pending| pending.path)
+    let s = state(ctx);
+    s.pressed
+        .or_else(|| s.pending.map(|p| p.pick))
+        .map(|p| p.path)
 }
 pub(crate) fn cancel(ctx: &egui::Context) {
     let s = state(ctx);
@@ -91,7 +94,7 @@ pub fn receive(ctx: &egui::Context, reply: &ColorPickReply) -> bool {
     if let Some(pending) = s
         .pending
         .as_mut()
-        .filter(|p| p.token == reply.token && p.path == reply.path)
+        .filter(|p| p.token == reply.token && p.pick.path == reply.path)
     {
         pending.result = Some(
             reply
@@ -116,17 +119,17 @@ pub fn photo(
     ui: &egui::Ui,
     response: &egui::Response,
     uv: Option<[f32; 2]>,
-    path: &Path,
-    settings: &Recipe,
-    allowed: bool,
+    selection: Option<&Pick<'_>>,
 ) -> (Option<WhiteBalanceBias>, Option<ColorPickRequest>) {
     let mut s = state(ui.ctx());
-    if !allowed
-        || settings.is_monochrome()
-        || s.pending
-            .as_ref()
-            .is_some_and(|p| p.path != path || p.expected != *settings)
-    {
+    let Some(pick) = selection.filter(|p| !p.settings.is_monochrome()) else {
+        s.pending = None;
+        s.pressed = None;
+        store(ui.ctx(), s);
+        return (None, None);
+    };
+    s.pressed.take_if(|pressed| !pick.matches(pressed));
+    if s.pending.as_ref().is_some_and(|p| !pick.matches(&p.pick)) {
         s.pending = None;
     }
     let mut picked = None;
@@ -146,17 +149,21 @@ pub fn photo(
         }
     }
     let pan = ui.input(|i| i.key_down(egui::Key::Space));
-    if active(ui.ctx()) && allowed && response.hovered() && !pan {
+    if active(ui.ctx()) && response.hovered() && !pan {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     let mut request = None;
-    if active(ui.ctx()) && allowed && !settings.is_monochrome() && !pan && response.clicked() {
-        if let Some(uv) = uv {
+    if active(ui.ctx()) && !pan && photo_tools::pick_pressed(response) {
+        s.pressed = Some(pick.pending());
+    }
+    if ui.input(|i| i.pointer.primary_released()) {
+        if let (Some(pressed), Some(uv)) =
+            (s.pressed.take().filter(|_| response.clicked() && !pan), uv)
+        {
             s.token += 1;
             s.pending = Some(Pending {
                 token: s.token,
-                path: path.to_owned(),
-                expected: settings.clone(),
+                pick: pressed,
                 result: None,
             });
             crate::activity::communicate(
@@ -166,8 +173,8 @@ pub fn photo(
             request = Some(ColorPickRequest {
                 tool: ColorPickTool::WhiteBalance,
                 token: s.token,
-                path: path.to_owned(),
-                recipe: settings.clone(),
+                path: pick.path.to_owned(),
+                recipe: pick.settings.clone(),
                 uv,
             });
             photo_tools::release(ui.ctx(), Tool::WhiteBalance);
@@ -181,6 +188,7 @@ pub fn photo(
 mod tests {
     use super::*;
     use crate::DiscardTextures as _;
+    use foveonic::render::Recipe;
     #[test]
     fn selecting_another_tool_cancels_a_disarmed_picker_and_its_late_reply() {
         let ctx = egui::Context::default();
@@ -188,8 +196,7 @@ mod tests {
         let mut s = state(&ctx);
         s.pending = Some(Pending {
             token: s.token,
-            path: "photo.x3f".into(),
-            expected: Recipe::default(),
+            pick: Pick::single(Path::new("photo.x3f"), &Recipe::default()).pending(),
             result: None,
         });
         let token = s.token;
@@ -241,9 +248,7 @@ mod tests {
                                     ui,
                                     &response,
                                     Some([0.5, 0.5]),
-                                    Path::new("photo.x3f"),
-                                    settings,
-                                    true,
+                                    Some(&Pick::single(Path::new("photo.x3f"), settings)),
                                 );
                                 // Apply the picked bias, as the store does.
                                 if let Some(bias) = picked {

@@ -1,8 +1,8 @@
-//! Drives the shared white-balance menu and Tone bypass through egui input.
+//! Drives white balance, Auto exposure source and Tone bypass through egui input.
 
 use crate::{automation, preferences::EditingSection, App};
 use eframe::egui;
-use foveonic::render::Recipe;
+use foveonic::render::{AutoExposureCompensation, Recipe};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Copy)]
@@ -10,6 +10,9 @@ enum Phase {
     OpenWhiteBalance,
     ChooseSunlight,
     AwaitWhiteBalance,
+    OpenToneMenu,
+    ChooseSource,
+    AwaitSource,
     DisableTone,
     AwaitTone,
     Done,
@@ -21,6 +24,51 @@ pub(super) struct ChoiceJourney {
     frames_waited: usize,
     events: Vec<serde_json::Value>,
 }
+
+pub(super) fn observed<'a>(
+    snapshot: &'a automation::Snapshot,
+    kind: &str,
+    pointer: Option<&str>,
+    label: &str,
+) -> Option<&'a automation::Choice> {
+    snapshot.choices.iter().find(|choice| {
+        choice.kind == kind && choice.pointer.as_deref() == pointer && choice.label == label
+    })
+}
+
+fn find<'a>(
+    snapshot: &'a automation::Snapshot,
+    kind: &str,
+    pointer: Option<&str>,
+    label: &str,
+) -> Option<&'a automation::Choice> {
+    observed(snapshot, kind, pointer, label).filter(|choice| choice.visible && choice.enabled)
+}
+
+pub(super) fn click(smoke: &mut super::Smoke, rect: [f32; 4]) {
+    click_with_modifiers(smoke, rect, egui::Modifiers::NONE);
+}
+
+pub(super) fn click_with_modifiers(
+    smoke: &mut super::Smoke,
+    rect: [f32; 4],
+    modifiers: egui::Modifiers,
+) {
+    let pos = egui::pos2((rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5);
+    for pressed in [true, false] {
+        smoke.direct_events.push_back(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            },
+        ]);
+    }
+    smoke.direct_events.push_back(vec![]);
+}
+
 impl ChoiceJourney {
     pub(super) fn new(inputs: &[serde_json::Value]) -> Result<Self, String> {
         let initial: Result<Vec<_>, String> = inputs
@@ -34,6 +82,9 @@ impl ChoiceJourney {
                 let contrast = settings["tone"]["contrast"]
                     .as_f64()
                     .ok_or("fixture needs explicit tone.contrast")?;
+                if settings["exposure_auto_compensation"] == "dial" {
+                    return Err("fixture needs a source other than Dial on every photo".into());
+                }
                 if settings["tone_enabled"] != true || contrast != 0.25 {
                     return Err(
                         "fixture needs tone_enabled=true and tone.contrast=0.25 for every photo"
@@ -78,35 +129,6 @@ impl ChoiceJourney {
         self.phase = phase;
         self.frames_waited = 0;
     }
-    fn find<'a>(
-        snapshot: &'a automation::Snapshot,
-        kind: &str,
-        pointer: Option<&str>,
-        label: &str,
-    ) -> Option<&'a automation::Choice> {
-        snapshot.choices.iter().find(|choice| {
-            choice.kind == kind
-                && choice.pointer.as_deref() == pointer
-                && choice.label == label
-                && choice.visible
-                && choice.enabled
-        })
-    }
-    fn click(smoke: &mut super::Smoke, rect: [f32; 4]) {
-        let pos = egui::pos2((rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5);
-        for pressed in [true, false] {
-            smoke.direct_events.push_back(vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
-        }
-        smoke.direct_events.push_back(vec![]);
-    }
     fn frame<'a>(
         app: &'a App,
         path: &PathBuf,
@@ -140,11 +162,12 @@ impl ChoiceJourney {
                         .settings(path)
                         .ok_or("missing starting settings")?;
                     if settings.white_balance != self.initial[index].0
+                        || settings.exposure_auto_compensation == AutoExposureCompensation::Dial
                         || !settings.tone_enabled
                         || settings.tone.contrast != self.initial[index].1
-                        || !settings.white_balance_bias.is_neutral()
+                        || settings.white_balance_bias.neutral.is_some()
                     {
-                        return Err(format!("fixture settings disagree for {}: require declared white balance, enabled Tone, contrast 0.25 and neutral bias", path.display()));
+                        return Err(format!("fixture settings disagree for {}: require declared white balance, a source other than Dial, enabled Tone, contrast 0.25 and no picked neutral", path.display()));
                     }
                     let frame = Self::frame(app, path).ok_or("missing initial frame")?;
                     let presets = &frame.artifact.metadata.record.offers.white_balances;
@@ -156,8 +179,7 @@ impl ChoiceJourney {
                     }
                 }
                 automation::reveal(Some("/white_balance"));
-                let Some(dropdown) = Self::find(&snapshot, "dropdown", Some("/white_balance"), "")
-                else {
+                let Some(dropdown) = find(&snapshot, "dropdown", Some("/white_balance"), "") else {
                     return self.wait("White Balance dropdown unavailable");
                 };
                 if !dropdown.text.iter().any(|text| text.value == "Multi") {
@@ -168,12 +190,11 @@ impl ChoiceJourney {
                 self.events.push(
                     serde_json::json!({"observation":"mixed White Balance","control":dropdown}),
                 );
-                Self::click(smoke, dropdown.rect);
+                click(smoke, dropdown.rect);
                 self.next(Phase::ChooseSunlight);
             }
             Phase::ChooseSunlight => {
-                let Some(item) = Self::find(&snapshot, "menu", Some("/white_balance"), "Sunlight")
-                else {
+                let Some(item) = find(&snapshot, "menu", Some("/white_balance"), "Sunlight") else {
                     return self.wait("Sunlight menu item unavailable for all selected cameras");
                 };
                 if !item.text.iter().any(|text| text.value == "Sunlight") {
@@ -182,10 +203,10 @@ impl ChoiceJourney {
                 for path in paths {
                     let settings = expected.get_mut(path).ok_or("missing expected settings")?;
                     settings.white_balance = "Sunlight".into();
-                    settings.white_balance_bias = Default::default();
+                    settings.white_balance_bias.neutral = None;
                 }
                 self.events.push(serde_json::json!({"action":"choose Sunlight","coverage":"egui-input","control":item}));
-                Self::click(smoke, item.rect);
+                click(smoke, item.rect);
                 automation::reveal(None);
                 self.next(Phase::AwaitWhiteBalance);
             }
@@ -220,10 +241,59 @@ impl ChoiceJourney {
                     .editing_sections
                     .insert(0, EditingSection::Tone);
                 automation::reveal(Some("Tone"));
+                self.next(Phase::OpenToneMenu);
+            }
+            Phase::OpenToneMenu => {
+                let Some(menu) = snapshot
+                    .buttons
+                    .iter()
+                    .find(|b| b.label == "Tone menu" && b.enabled)
+                else {
+                    return self.wait("Tone menu unavailable");
+                };
+                if find(&snapshot, "checkbox", Some("/tone_enabled"), "Tone").is_none() {
+                    return self.wait("Tone header out of view");
+                }
+                click(smoke, menu.rect);
+                self.next(Phase::ChooseSource);
+            }
+            Phase::ChooseSource => {
+                let Some(item) = find(
+                    &snapshot,
+                    "menu",
+                    Some("/exposure_auto_compensation"),
+                    "Dial",
+                ) else {
+                    return self.wait("Dial unavailable");
+                };
+                if item.checked != Some(false) || !item.text.iter().any(|text| text.value == "Dial")
+                {
+                    return Err(format!("expected an unselected Dial option: {item:?}"));
+                }
+                for path in paths {
+                    expected
+                        .get_mut(path)
+                        .ok_or("missing expected recipe")?
+                        .exposure_auto_compensation = AutoExposureCompensation::Dial;
+                }
+                self.events.push(serde_json::json!({"action":"choose Dial","coverage":"egui-input","control":item}));
+                click(smoke, item.rect);
+                self.next(Phase::AwaitSource);
+            }
+            Phase::AwaitSource => {
+                for path in paths {
+                    let recipe = app
+                        .multi_edit
+                        .settings(path)
+                        .ok_or("missing edited recipe")?;
+                    if recipe.exposure_auto_compensation != AutoExposureCompensation::Dial {
+                        return self.wait("Dial did not reach every photo");
+                    }
+                }
                 self.next(Phase::DisableTone);
             }
             Phase::DisableTone => {
-                let Some(check) = Self::find(&snapshot, "checkbox", None, "Tone") else {
+                let Some(check) = find(&snapshot, "checkbox", Some("/tone_enabled"), "Tone") else {
                     return self.wait("Tone checkbox unavailable");
                 };
                 if check.checked != Some(true)
@@ -241,12 +311,12 @@ impl ChoiceJourney {
                         .tone_enabled = false;
                 }
                 self.events.push(serde_json::json!({"action":"disable Tone","coverage":"egui-input","control":check}));
-                Self::click(smoke, check.rect);
+                click(smoke, check.rect);
                 automation::reveal(None);
                 self.next(Phase::AwaitTone);
             }
             Phase::AwaitTone => {
-                let Some(check) = Self::find(&snapshot, "checkbox", None, "Tone") else {
+                let Some(check) = find(&snapshot, "checkbox", Some("/tone_enabled"), "Tone") else {
                     return self.wait("Tone checkbox disappeared");
                 };
                 if check.checked != Some(false)

@@ -15,13 +15,13 @@ const ADAPTIVE_CONTROLS: [f32; 10] = [15., 15., 8., 5., 3., 2.5, 3.25, 4., 4., 4
 pub(super) fn prepare(
     metadata: &Metadata,
     extent: [u32; 2],
-    highlight_amount: f32,
+    highlight_threshold: f32,
     selected: &str,
     mode: &str,
 ) -> Result<Prepared> {
     super::calibration::validate_color_input(metadata)?;
-    if !highlight_amount.is_finite() || !(0. ..=1.).contains(&highlight_amount) {
-        return Err("invalid highlight-neutralization amount".into());
+    if !highlight_threshold.is_finite() || !(0. ..=1.).contains(&highlight_threshold) {
+        return Err("invalid highlight threshold".into());
     }
     if metadata.matrix("ISOrange").is_some() && metadata.scalar("ISOrange")? != 0. {
         return Err("raw-color ISO override is not implemented".into());
@@ -47,8 +47,8 @@ pub(super) fn prepare(
         extent,
         white_balance: wb.map(|v| v as f32),
         normalization,
-        neutral_low: 2400_f32.mul_add(highlight_amount, 8000.),
-        neutral_high: 3000_f32.mul_add(highlight_amount, 11000.),
+        neutral_low: 2400_f32.mul_add(highlight_threshold, 8000.),
+        neutral_high: 3000_f32.mul_add(highlight_threshold, 11000.),
         matrix,
         input_divisor: 1.,
         output_gain: iso_gain,
@@ -81,7 +81,7 @@ pub(super) fn prepare(
             .iter()
             .any(|&v| v > 1.)
     {
-        super::tiger::masked_highlights(prepared, highlight_amount)
+        super::tiger::masked_highlights(prepared, highlight_threshold)
     } else {
         Ok(prepared)
     }

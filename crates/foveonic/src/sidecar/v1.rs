@@ -98,23 +98,15 @@ fn put(mut into: &mut Value, path: &str, value: Value) {
     *into = value;
 }
 
-// A folder can check the old file before the photo's camera is known.
-// Validate the fields it supplies, leaving capture values for opening.
-pub(super) fn readable(bytes: &[u8]) -> bool {
-    let Ok(mut old) = wire::read(bytes) else {
-        return false;
-    };
-    if old["reconstruction"].is_null() {
-        old["reconstruction"] = wire::default_reconstruction();
-    }
-    old["sharpen_amount"] = Value::Null;
-    move_fields(old, false)
-        .and_then(|r| r.validate_values())
-        .is_ok()
-}
-
-pub(super) fn convert(bytes: &[u8], record: &MetadataSummary) -> Result<crate::render::Recipe> {
+pub(super) fn convert(bytes: &[u8], record: Option<&MetadataSummary>) -> Result<Value> {
     let mut old = wire::read(bytes)?;
+    let Some(record) = record else {
+        if old["reconstruction"].is_null() {
+            old["reconstruction"] = wire::default_reconstruction();
+        }
+        old["sharpen_amount"] = Value::Null;
+        return Ok(move_fields(old, false));
+    };
     let family = record.family;
     let mono = family == ProcessingFamily::Merrill && old["rendering"] == "monochrome";
     let present = !old["reconstruction"].is_null();
@@ -138,7 +130,7 @@ pub(super) fn convert(bytes: &[u8], record: &MetadataSummary) -> Result<crate::r
         old["sharpen_amount"] = migrated_amount(amount as f32, family == ProcessingFamily::Quattro)
             .map_or(Value::Null, Value::from);
     }
-    move_fields(old, mono)
+    Ok(move_fields(old, mono))
 }
 
 fn migrated_amount(amount: f32, quattro: bool) -> Option<f32> {
@@ -151,7 +143,7 @@ fn migrated_amount(amount: f32, quattro: bool) -> Option<f32> {
     }
 }
 
-fn move_fields(mut old: Value, mono: bool) -> Result<crate::render::Recipe> {
+fn move_fields(mut old: Value, mono: bool) -> Value {
     for &(from, to) in MOVES {
         let value = old.pointer_mut(from).expect("version 1 field").take();
         put(&mut old, to, value);
@@ -179,7 +171,7 @@ fn move_fields(mut old: Value, mono: bool) -> Result<crate::render::Recipe> {
         .as_object_mut()
         .unwrap()
         .retain(|key, _| key == "mix");
-    Ok(serde_json::from_value(old)?)
+    old
 }
 
 /// Move a partial version 1 edit from settings.v2.json. Only a family

@@ -56,6 +56,8 @@ fn export_uses_batch_parameters_and_discards_preview_state() {
     ));
     let mut recipe = render::Recipe::new("Sunlight", "Standard");
     recipe.exposure = 0.75;
+    recipe.highlight_mode = render::HighlightMode::ColorField;
+    recipe.color_field.approach = render::ColorFieldApproach::LocalGradient;
     let mut parameters = RenderParameters {
         working_scale: Scale::new(4).unwrap(),
         processing_quality: ProcessingQuality::Speed,

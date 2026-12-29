@@ -7,7 +7,9 @@ implementation: conforming
 
 # Advanced color range prototype
 
-Keep Basic's existing swatches and direct editing. Add an Advanced tab that always shows its wheel, including with an empty edit list, with a color picker, hue boundaries, inner and outer saturation boundaries, Smoothness and an enabled edit list. Each entry must offer Hue, Saturation and Lightness. Entries may be added and deleted. Limit the prototype to 30 entries.
+Advanced and its picker require exactly one photo in the editing selection. In multi-edit, show Basic and disable Advanced even when all lists match or only one photo has Color Range enabled. Leave saved ranges intact. A list index cannot identify the same subject color across photos.
+
+The Advanced tab always shows its wheel, including with an empty edit list, with a color picker, hue boundaries, inner and outer saturation boundaries, Smoothness and an enabled edit list. Each entry must offer Hue, Saturation and Lightness. Entries may be added and deleted. Limit the prototype to 30 entries.
 
 Place the Basic/Advanced mode buttons in a shared group inline immediately to the right of the Color Range title, preserving reset, preset and drag actions. Use Advanced when its padded button fits alongside the header actions, shortening it to Adv. only when needed. Use the shared button-label fit helper and keep both choices inline as the pane resizes. Basic’s color swatches must form a centered shared button group. Center the Advanced wheel horizontally in the available pane, both with and without entries. With no selected entry, retain disabled Smoothness and HSL controls in their ordinary positions. Place the picking prompt in the selection area below the divider, reserving enough minimum height to keep the first entry from moving the controls or action buttons.
 

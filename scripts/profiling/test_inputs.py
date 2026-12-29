@@ -19,8 +19,8 @@ class InputTests(unittest.TestCase):
             staged=Path(records[0]['staged_source'])
             self.assertEqual(source.stat().st_ino,staged.stat().st_ino)
             self.assertEqual(source.read_bytes(),b'RAW sample bytes')
-            recipe=json.loads((staged.parent/'foveonic'/'v2'/(staged.name+'.json')).read_text())
-            self.assertEqual(recipe,{'format':'foveonic-editing','version':2,'recipe':{'exposure':.25}})
+            recipe=json.loads((staged.parent/'foveonic'/'v3'/(staged.name+'.json')).read_text())
+            self.assertEqual(recipe,{'format':'foveonic-editing','version':3,'recipe':{'exposure':.25}})
             self.assertFalse((root/'foveonic').exists())
 
 
