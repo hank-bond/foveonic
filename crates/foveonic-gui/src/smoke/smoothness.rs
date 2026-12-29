@@ -182,7 +182,7 @@ impl Driver {
 
     fn maybe_retrigger_edit(&mut self, app: &mut App) {
         if !app.worker.busy()
-            && app.multi_edit.editable_ready()
+            && app.multi_edit.defaults_prepared()
             && self
                 .last_edit
                 .is_none_or(|last| last.elapsed() >= COMPUTE_EDIT_INTERVAL)
@@ -247,7 +247,7 @@ impl Driver {
             .ok_or("smoothness scenario requires at least one photo")?;
         match self.phase {
             Phase::Start => {
-                if app.view_busy() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || !app.multi_edit.defaults_prepared() {
                     return Ok(false);
                 }
                 self.saved_background_completion =
@@ -350,7 +350,7 @@ impl Driver {
                 self.phase = Phase::PanComputeSetup;
             }
             Phase::PanComputeSetup => {
-                if app.view_busy() || app.display_moving() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || app.display_moving() || !app.multi_edit.defaults_prepared() {
                     return Ok(false);
                 }
                 self.anchor = Self::photo_center(app, target)?;
@@ -407,7 +407,7 @@ impl Driver {
                 self.phase = Phase::ZoomComputeSetup;
             }
             Phase::ZoomComputeSetup => {
-                if app.view_busy() || app.display_moving() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || app.display_moving() || !app.multi_edit.defaults_prepared() {
                     return Ok(false);
                 }
                 self.anchor = Self::photo_center(app, target)?;
@@ -452,7 +452,7 @@ impl Driver {
                     app.preferences.value.background_full_image_completion = false;
                     // Invalidate any cached full-size native whole image so the loupe
                     // sweep must render real regional native patches as it crosses bounds.
-                    if app.multi_edit.editable_ready() {
+                    if app.multi_edit.defaults_prepared() {
                         self.trigger_edit(app);
                     }
                     app.preferences.value.loupe = Options {
@@ -480,7 +480,7 @@ impl Driver {
                 self.phase = Phase::LoupeWaitDetail;
             }
             Phase::LoupeWaitDetail => {
-                if app.view_busy() || app.display_moving() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || app.display_moving() || !app.multi_edit.defaults_prepared() {
                     return Ok(false);
                 }
                 self.trigger_edit(app);

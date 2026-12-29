@@ -4,7 +4,6 @@ use super::{
     sections::Group,
 };
 use crate::multi_edit_controls::{
-    self as panel,
     field::{self, Channel, ColorRange},
     Adjustment, Targets,
 };
@@ -51,7 +50,7 @@ pub(super) fn show(ui: &mut egui::Ui, range_preview: &mut Option<usize>) -> bool
     let visible = group.visible();
     let can_pick = crate::editor::direct_color::can_pick(
         advanced,
-        panel::all_defaults_ready(ui.ctx()),
+        selection.can_sample(),
         selection.iter().map(|t| Some(&t.settings)),
     );
     changed |= visible.show(ui, |ui| {

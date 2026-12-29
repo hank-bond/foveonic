@@ -455,7 +455,7 @@ impl LifecycleJourney {
                 self.phase = Phase::PastedHighlighted;
             }
             Phase::PastedHighlighted => {
-                // The writer applies the recipe to each photo whose settings are not loaded.
+                // Unopened photos take the paste once their settings arrive.
                 if app.sidecars.applying() {
                     return Ok(false);
                 }
@@ -497,7 +497,7 @@ impl LifecycleJourney {
             }
             Phase::ResetHighlighted => {
                 if app.edit_selection.paths() != paths
-                    || !app.multi_edit.editable_ready()
+                    || !app.multi_edit.defaults_prepared()
                     || app.view_busy()
                 {
                     return Ok(false);

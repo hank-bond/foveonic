@@ -1,7 +1,7 @@
 //! Checks that restored and unsaved edits survive reloading, failures, and shutdown.
 
 use super::*;
-use crate::DiscardTextures as _;
+use crate::{multi_edit_runtime::Runtime, DiscardTextures as _};
 use foveonic::source::MetadataSummary;
 use std::{
     fs,
@@ -75,7 +75,6 @@ fn settle_saves(session: &mut Session) {
 fn wait(session: &mut Session, message: &str, done: impl Fn(&Session) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        session.commit(false);
         session.receive();
         if done(session) {
             return;
@@ -102,11 +101,11 @@ fn pasted_settings_reach_every_photo_and_freeze_independently() {
     let mut copied = Recipe::new("Shade", "Vivid");
     copied.exposure = 0.7;
     for path in &paths {
-        session.apply(path.clone(), copied.clone());
+        session.commit(path.clone(), copied.clone());
     }
     let frozen = session.requested_settings(&paths[1]).unwrap().clone();
     copied.exposure = 1.4;
-    session.apply(paths[0].clone(), copied.clone());
+    session.commit(paths[0].clone(), copied.clone());
     assert_eq!(load(&mut session, &paths[1]), frozen);
     drop(session);
     assert_eq!(sidecar::load(&paths[0]).unwrap().recipe(), Some(copied));
@@ -127,7 +126,7 @@ fn an_edit_recorded_after_a_read_finishes_replaces_what_was_read() {
     });
     let mut pasted = Recipe::new("Sunlight", "Standard");
     pasted.exposure = 0.7;
-    session.apply(a.clone(), pasted.clone());
+    session.commit(a.clone(), pasted.clone());
     let taken = session.take_resolved(|_| true, |_| None);
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].settings, pasted);
@@ -189,8 +188,8 @@ fn pasted_import_settings_stay_in_memory_without_source_writes() {
     session.set_memory_only(true);
     let mut copied = Recipe::new("Shade", "Vivid");
     copied.exposure = 0.7;
-    session.apply(a.clone(), copied.clone());
-    session.apply(b.clone(), copied.clone());
+    session.commit(a.clone(), copied.clone());
+    session.commit(b.clone(), copied.clone());
     assert_eq!(load(&mut session, &b), copied);
     assert_eq!(session.requested_settings(&a), Some(&copied));
     drop(session);
@@ -209,7 +208,7 @@ fn import_edits_stay_in_memory_and_are_discarded_on_exit() {
     session.set_memory_only(true);
     let mut edited = load(&mut session, &a);
     edited.exposure = 2.;
-    session.apply(a.clone(), edited.clone());
+    session.commit(a.clone(), edited.clone());
     assert_eq!(load(&mut session, &a), edited);
     session.set_memory_only(false);
     assert_eq!(load(&mut session, &a), saved);
@@ -235,33 +234,49 @@ fn restore_per_photo_choices_and_do_not_write_just_by_viewing() {
 }
 
 #[test]
-fn a_drag_across_photos_writes_each_recipe_once_it_ends() {
-    let directory = Directory::new();
-    let paths = [directory.input("a.x3f"), directory.input("b.x3f")];
+fn only_completed_drags_reach_the_photos_files() {
+    use crate::multi_edit_controls::{Edit, Mapping, NumberChange};
+    use crate::multi_edit_runtime::{Change, Interaction, Runtime};
+    let dir = Directory::new();
+    let paths = [dir.input("a.x3f"), dir.input("b.x3f")];
     let mut session = session(true);
-    let mut settings = load(&mut session, &paths[0]);
-    for step in 1..=100 {
-        settings.exposure = step as f32 * 0.01;
+    let summary = MetadataSummary::new(
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut photos = Runtime::rendered(paths.iter().map(|path| {
+        let recipe = load(&mut session, path);
+        (path.clone(), recipe.clone(), recipe, None)
+    }));
+    for offset in [0.25, 0.5, 1.] {
+        let change = Change::Fields(vec![Edit::Number {
+            pointer: "/exposure".into(),
+            change: NumberChange::Drag {
+                start: Arc::from([0., 0.]),
+                offset,
+            },
+            range: [-4., 4.],
+            mapping: Mapping::Identity,
+        }]);
+        photos.change(
+            Interaction::Drag,
+            &paths,
+            &change,
+            &|_| Some(&summary),
+            &mut session,
+        );
         for path in &paths {
-            session.apply(path.clone(), settings.clone());
+            assert_eq!(photos.settings(path).unwrap().exposure, offset as f32);
+            assert!(session.requested_settings(path).is_none());
         }
-        session.commit(true);
     }
-    assert!(session.store.pending.0.lock().unwrap().saves.is_empty());
-    for path in &paths {
-        assert!(matches!(
-            sidecar::load(path).unwrap(),
-            sidecar::Saved::Missing
-        ));
-        assert_eq!(session.requested_settings(path), Some(&settings));
-    }
-    session.commit(false);
-    assert!(session.held.is_empty());
-    settle_saves(&mut session);
+    photos.finish_drag(&mut session);
+    drop(session);
     for path in &paths {
         assert_eq!(
-            sidecar::load(path).unwrap().recipe(),
-            Some(settings.clone())
+            sidecar::load(path).unwrap().recipe().as_ref(),
+            photos.settings(path)
         );
     }
 }
@@ -275,15 +290,12 @@ fn latest_edits_survive_reloading_and_orderly_shutdown() {
     let mut a_settings = load(&mut session, &a);
     for step in 0..100 {
         a_settings.exposure = step as f32 * 0.01;
-        session.apply(a.clone(), a_settings.clone());
+        session.commit(a.clone(), a_settings.clone());
     }
     let mut b_settings = load(&mut session, &b);
     b_settings.saturation = 1.7;
-    session.apply(b.clone(), b_settings.clone());
-    // The reload must see the latest edit while it waits for the drag to end
-    // and while its save may still be in flight.
-    assert_eq!(load(&mut session, &a), a_settings);
-    session.commit(false);
+    session.commit(b.clone(), b_settings.clone());
+    // Reloading must see the latest commit even while its save is in flight.
     assert_eq!(load(&mut session, &a), a_settings);
     drop(session);
     assert_eq!(sidecar::load(&a).unwrap().recipe(), Some(a_settings));
@@ -297,12 +309,12 @@ fn batch_recipes_retain_latest_browse_edits_after_save_and_freeze_independently(
     let mut session = session(true);
     let mut settings = load(&mut session, &path);
     settings.exposure = 0.7;
-    session.apply(path.clone(), settings.clone());
+    session.commit(path.clone(), settings.clone());
     settle_saves(&mut session);
     assert_eq!(session.requested_settings(&path), Some(&settings));
     let frozen = session.requested_settings(&path).unwrap().clone();
     settings.exposure = 1.4;
-    session.apply(path.clone(), settings.clone());
+    session.commit(path.clone(), settings.clone());
     assert_eq!(frozen.exposure, 0.7);
     assert_eq!(session.requested_settings(&path), Some(&settings));
     settle_saves(&mut session);
@@ -324,7 +336,7 @@ fn a_reopened_batch_keeps_the_live_recipe_after_a_browse_save_finishes() {
     let cache = Arc::new(foveonic::disk_cache::Cache::new());
     let mut edits = Session::new(context.clone(), true, cache.clone());
     recipe.exposure = 1.7;
-    edits.apply(path.clone(), recipe.clone());
+    edits.commit(path.clone(), recipe.clone());
     edits.set_memory_only(true);
 
     // Reopen the same folder for Import and let its scan read the old sidecar.
@@ -362,6 +374,37 @@ fn a_reopened_batch_keeps_the_live_recipe_after_a_browse_save_finishes() {
 }
 
 #[test]
+fn revisiting_an_amount_does_not_let_an_earlier_save_hide_a_failure() {
+    let directory = Directory::new();
+    let input = directory.input("a.x3f");
+    let mut session = session(true);
+    let mut settings = load(&mut session, &input);
+    // Delay delivery until the next edits have been committed.
+    let replies = [1., 2.].map(|exposure| {
+        settings.exposure = exposure;
+        session.commit(input.clone(), settings.clone());
+        session
+            .store
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+    });
+    fs::remove_file(sidecar::path(&input)).unwrap();
+    fs::create_dir(sidecar::path(&input)).unwrap();
+    settings.exposure = 1.;
+    session.commit(input.clone(), settings.clone());
+    for reply in replies {
+        session.handle(reply);
+    }
+    failure(&mut session);
+    assert!(session.can_retry());
+    fs::remove_dir(sidecar::path(&input)).unwrap();
+    session.retry();
+    settle_saves(&mut session);
+    assert_eq!(sidecar::load(&input).unwrap().recipe(), Some(settings));
+}
+
+#[test]
 fn failed_saves_remain_visible_and_can_retry_latest_edits() {
     let directory = Directory::new();
     let input = directory.input("a.x3f");
@@ -369,7 +412,7 @@ fn failed_saves_remain_visible_and_can_retry_latest_edits() {
     let mut settings = load(&mut session, &input);
     fs::create_dir(sidecar::path(&input)).unwrap();
     settings.exposure = 1.;
-    session.apply(input.clone(), settings.clone());
+    session.commit(input.clone(), settings.clone());
     failure(&mut session);
     assert!(session.can_retry());
     load(&mut session, &directory.input("b.x3f"));
@@ -393,7 +436,7 @@ fn smoke_sessions_neither_read_nor_write_fixture_recipes() {
     let mut session = session(false);
     assert_eq!(load(&mut session, &input), Recipe::new("", ""));
     assert!(session.warning().is_none());
-    session.apply(input.clone(), Recipe::new("Sunlight", "Standard"));
+    session.commit(input.clone(), Recipe::new("Sunlight", "Standard"));
     drop(session);
     assert_eq!(fs::read(sidecar::path(&input)).unwrap(), b"fixture recipe");
 }
@@ -421,9 +464,37 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
     }
 }
 
-/// A paste onto photos whose settings have not loaded reaches each through
-/// the writer once its summary is read, and each takes what its family
-/// offers.
+/// Trying a look and pasting the original choices back should leave the same
+/// saved recipe on the whole selection, including photos still opening.
+#[test]
+#[ignore = "originals"]
+fn successive_pastes_commit_the_same_choices_on_loaded_and_unopened_photos() {
+    let dir = Directory::new();
+    let paths = [dir.input("loaded.x3f"), dir.input("unopened.x3f")];
+    let original = foveonic::test_originals().join("blue-parking-sign.x3f");
+    for path in &paths {
+        link_or_copy(&original, path);
+    }
+    let record = foveonic::render::read_summary(&paths[0]).unwrap();
+    let start = capture_defaults(record.clone()).unwrap();
+    let mut photos = Runtime::rendered([(paths[0].clone(), start.clone(), start.clone(), None)]);
+    let mut editor = session(true);
+    for contrast in [0.3, start.tone.contrast] {
+        let entries = [("/tone/contrast".into(), serde_json::json!(contrast))].into();
+        photos.apply(&paths, &entries, &|_| Some(&record), &mut editor);
+        assert_eq!(photos.settings(&paths[0]).unwrap().tone.contrast, contrast);
+        assert!(!photos.loaded(&paths[1]));
+    }
+    drop(editor);
+    for path in paths {
+        assert_eq!(
+            sidecar::load(&path).unwrap().recipe().as_ref(),
+            Some(&start)
+        );
+    }
+}
+
+/// Each photo takes the entries its family offers once its summary arrives.
 #[test]
 #[ignore = "originals"]
 fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
@@ -441,9 +512,13 @@ fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
         ("/noise/method".into(), serde_json::json!("multiscale_rows")),
     ]
     .into();
-    session.apply_unloaded(merrill.clone(), pasted.clone());
-    session.apply_unloaded(quattro.clone(), pasted);
-    wait(&mut session, "the writer applied nothing", |session| {
+    Runtime::default().apply(
+        &[merrill.clone(), quattro.clone()],
+        &pasted,
+        &|_| None,
+        &mut session,
+    );
+    wait(&mut session, "paste timed out", |session| {
         !session.applying()
     });
     let PasteReport {
@@ -520,7 +595,7 @@ fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
     settings.noise.enabled = false;
     settings.detail.restoration.enabled = false;
     let off = settings.clone();
-    session.apply(path.clone(), settings);
+    session.commit(path.clone(), settings);
     drop(session);
     let saved = fs::read(sidecar::path(&path)).unwrap();
     assert_eq!(sidecar::decode(&saved).unwrap(), off);
@@ -645,7 +720,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     session.set_memory_only(true);
     let mut edited = saved.clone();
     edited.exposure = 1.7;
-    session.apply(b.clone(), edited.clone());
+    session.commit(b.clone(), edited.clone());
     session.resolve_settings(std::slice::from_ref(&b));
     let resolved = session.take_resolved(|_| true, |_| None);
     assert_eq!(resolved[0].settings, edited);
@@ -674,7 +749,7 @@ fn malformed_recipes_open_with_defaults_and_a_warning_until_the_next_edit_replac
             "{name}"
         );
         let edited = Recipe::new("Shade", "Vivid");
-        session.apply(input.clone(), edited.clone());
+        session.commit(input.clone(), edited.clone());
         settle_saves(&mut session);
         assert!(session.warning().is_none(), "{name}: the edit replaced it");
         drop(session);
@@ -702,38 +777,11 @@ fn a_recipe_that_cannot_be_read_opens_with_defaults_and_is_not_replaced() {
     let mut session = session(true);
     assert_eq!(load(&mut session, &input), Recipe::new("", ""));
     assert!(session.warning().is_some());
-    session.apply(input.clone(), Recipe::new("Sunlight", "Standard"));
+    session.commit(input.clone(), Recipe::new("Sunlight", "Standard"));
     failure(&mut session);
     drop(session);
     fs::set_permissions(&recipe, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(sidecar::load(&input).unwrap().recipe(), Some(saved));
-}
-
-#[test]
-fn files_wait_only_while_a_button_is_held_in_a_focused_window() {
-    let ctx = egui::Context::default();
-    let at = egui::pos2(10., 10.);
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
-    let frame = |focused, events: Vec<egui::Event>| {
-        let input = egui::RawInput {
-            focused,
-            events,
-            ..Default::default()
-        };
-        let _ = ctx.run_pass(input, |_| {}).discard_textures();
-        ctx.input(edit_in_progress)
-    };
-    assert!(!frame(true, vec![egui::Event::PointerMoved(at)]));
-    assert!(frame(true, vec![button(true)]), "pressed");
-    assert!(frame(true, vec![]), "still held on a later frame");
-    assert!(!frame(false, vec![]), "held, but the window lost focus");
-    assert!(frame(true, vec![]), "focus returned mid-drag");
-    assert!(!frame(true, vec![button(false)]), "released");
 }
 
 /// A second path to the same photograph. Hard links cannot cross
@@ -750,7 +798,7 @@ fn open_folder(session: &mut Session, path: PathBuf, mode: crate::FolderMode) {
     loader.request(path, Mode::Fixed(mode));
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(reply) = crate::next_folder(&loader, session) {
+        if let Some(reply) = crate::next_folder(&loader, &mut Default::default(), session) {
             assert_eq!(reply.result.unwrap().1, mode);
             break;
         }
@@ -832,8 +880,8 @@ fn only_confirming_in_browse_upgrades_and_a_newer_edit_always_wins() {
     let mut temporary = load(&mut session, &photo);
     assert_eq!(temporary, loaded);
     temporary.exposure = 0.5;
-    session.apply(photo.clone(), temporary);
-    session.commit(false);
+    session.commit(photo.clone(), temporary);
+
     open_folder(&mut session, directory.0.clone(), Browse);
     assert_eq!(load(&mut session, &photo), loaded);
     assert!(!sidecar::path(&photo).exists());
@@ -866,8 +914,8 @@ fn declining_the_upgrade_still_saves_an_ordinary_edit_in_browse() {
     let mut edited = load(&mut session, &photo);
     assert!(!sidecar::path(&photo).exists());
     edited.exposure = 0.7;
-    session.apply(photo.clone(), edited.clone());
-    session.commit(false);
+    session.commit(photo.clone(), edited.clone());
+
     settle_saves(&mut session);
     assert_eq!(sidecar::load(&photo).unwrap().recipe(), Some(edited));
     assert_eq!(fs::read(earlier).unwrap(), EARLIER_RECIPE);
@@ -908,12 +956,18 @@ fn unopened_paste_only_saves_an_actual_edit() {
         .unwrap();
     }
     let mut editor = session(true);
+    let mut photos = Runtime::default();
     for (path, id) in [
         (&photo, "/detail/restoration/texture/fine"),
         (&photo, "/detail/restoration/color_smooth_crisp"),
         (&broken, "/exposure"),
     ] {
-        editor.apply_unloaded(path.clone(), [(id.into(), serde_json::json!(1.75))].into());
+        photos.apply(
+            std::slice::from_ref(path),
+            &[(id.into(), serde_json::json!(1.75))].into(),
+            &|_| None,
+            &mut editor,
+        );
     }
     wait(&mut editor, "pastes did not finish", |s| !s.applying());
     drop(editor);
@@ -966,9 +1020,11 @@ fn unloaded_paste_reports_replacing_a_newer_recipe() {
     fs::create_dir_all(dest.parent().unwrap()).unwrap();
     fs::write(&dest, br#"{"version":999,"edit":"future"}"#).unwrap();
     let mut session = session(true);
-    session.apply_unloaded(
-        photo.clone(),
-        [("/exposure".into(), serde_json::json!(0.5))].into(),
+    Runtime::default().apply(
+        std::slice::from_ref(&photo),
+        &[("/exposure".into(), serde_json::json!(0.5))].into(),
+        &|_| None,
+        &mut session,
     );
     wait(&mut session, "paste timed out", |session| {
         !session.applying()
@@ -990,9 +1046,11 @@ fn unloaded_paste_reports_a_missing_photo_as_a_failure() {
     let directory = Directory::new();
     let path = directory.input("disappeared.x3f");
     let mut session = session(true);
-    session.apply_unloaded(
-        path.clone(),
-        [("/exposure".into(), serde_json::json!(0.5))].into(),
+    Runtime::default().apply(
+        std::slice::from_ref(&path),
+        &[("/exposure".into(), serde_json::json!(0.5))].into(),
+        &|_| None,
+        &mut session,
     );
     session.resolve_settings(std::slice::from_ref(&path));
     wait(&mut session, "paste timed out", |s| {

@@ -69,7 +69,7 @@ fn a_reset_gives_each_photo_its_own_camera_values() {
     let records = records(&photos);
     let mut runtime = Runtime::rendered(photos);
 
-    let baselines = reset_baselines(&runtime, None, &paths, Scope::All).unwrap();
+    let baselines = reset_baselines(&runtime, &|_| None, None, &paths, Scope::All).unwrap();
     for (path, entries) in paths.iter().zip(baselines) {
         let change = Change::Apply {
             entries,
@@ -123,7 +123,8 @@ fn a_reset_keeps_and_reports_an_unavailable_family_default() {
         [("/white_balance".into(), "Shade".into())].into(),
     );
     for scope in [Scope::All, Scope::Tool(Section::WhiteBalance)] {
-        let baselines = reset_baselines(&runtime, Some(&defaults), &paths, scope).unwrap();
+        let baselines =
+            reset_baselines(&runtime, &|_| None, Some(&defaults), &paths, scope).unwrap();
         assert_eq!(baselines.len(), paths.len());
         for (index, (path, entries)) in paths.iter().zip(baselines).enumerate() {
             let (settings, skipped) = apply_within(
@@ -147,18 +148,20 @@ fn a_reset_keeps_and_reports_an_unavailable_family_default() {
 }
 
 #[test]
-fn a_reset_waits_for_every_photo_to_be_rendered() {
+fn a_reset_needs_a_camera_record_for_each_recipient() {
     let ready = photo("a.x3f", "SIGMA DP2 Merrill", "0");
     let (waiting, settings, numeric, _) = photo("b.x3f", "SIGMA DP2 Merrill", "0");
     let paths = [ready.0.clone(), waiting.clone()];
     let photos = [ready, (waiting, settings, numeric, None)];
     let runtime = Runtime::rendered(photos);
 
-    assert!(reset_baselines(&runtime, None, &paths, Scope::All)
-        .unwrap()
-        .is_empty());
+    assert!(
+        reset_baselines(&runtime, &|_| None, None, &paths, Scope::All)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
-        reset_baselines(&runtime, None, &paths[..1], Scope::All)
+        reset_baselines(&runtime, &|_| None, None, &paths[..1], Scope::All)
             .unwrap()
             .len(),
         1
@@ -267,7 +270,8 @@ fn a_reset_to_defaults_starts_from_the_rendering_they_choose() {
     let opened = defaults.open(None, &record).unwrap().0;
     assert_eq!(opened.tone.contrast, -0.5);
 
-    let baselines = reset_baselines(&runtime, Some(&defaults), &[path], Scope::All).unwrap();
+    let baselines =
+        reset_baselines(&runtime, &|_| None, Some(&defaults), &[path], Scope::All).unwrap();
 
     assert_eq!(baselines, [Scope::All.entries(&opened, record.family)]);
 }
@@ -281,7 +285,7 @@ fn resetting_edited_quattro_noise_restores_capture_values() {
     let records = records(&photos);
     let paths = [photos[0].0.clone()];
     let mut runtime = Runtime::rendered(photos);
-    let entries = reset_baselines(&runtime, None, &paths, Scope::All)
+    let entries = reset_baselines(&runtime, &|_| None, None, &paths, Scope::All)
         .unwrap()
         .pop()
         .unwrap();
@@ -306,6 +310,7 @@ fn mixer_header_leaves_inactive_mix_alone() {
     let runtime = Runtime::rendered(photos);
     let entries = reset_baselines(
         &runtime,
+        &|_| None,
         None,
         &paths,
         Scope::Tool(super::super::Section::Mix),

@@ -40,7 +40,7 @@ pub(super) fn white_balance(ui: &mut egui::Ui) -> bool {
     let fine = Group::new(all, |s| !s.is_monochrome());
     let column = LabelColumn::new(ui);
     // A sampled neutral is applied to the whole selection, including monochrome photos.
-    let can_pick = fine.enabled() && crate::multi_edit_controls::all_defaults_ready(ui.ctx());
+    let can_pick = fine.enabled() && selection.can_sample();
     participant_rows(ui, mode.visible(), |ui| {
         let changed = ui
             .horizontal(|ui| {

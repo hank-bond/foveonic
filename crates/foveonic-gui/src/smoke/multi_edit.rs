@@ -429,7 +429,7 @@ impl App {
                 .active_image()
                 .is_some_and(|frame| frame.request.rendition == crate::editor::Rendition::Camera);
         }
-        if !self.multi_edit.editable_ready() {
+        if !self.multi_edit.defaults_prepared() {
             return false;
         }
         self.edit_selection.paths().iter().all(|path| {

@@ -55,7 +55,7 @@ For example, select eight photos in the browser. In the viewport, select three a
 
 Continuous edits update live and commit once if the final value differs from the starting value. Escape restores the starting value. Cancellation creates no entry in either history and queues no save for the gesture.
 
-- A slider drag starts on press and may render intermediate values. Releasing the slider, losing window focus or switching photos commits the gesture on its original targets. Finish the gesture before changing targets. Cancellation restores authored choices such as Auto.
+- A slider drag starts on press and may render intermediate values. Releasing the slider, losing window focus or switching photos commits the gesture on its original targets. Finish the gesture before changing targets, starting another edit or closing the app normally. Cancellation restores authored choices such as Auto. After cancellation or interruption, further movement during the same press cannot restart the edit.
 - Search starts with the query at focus. Results update as the user types. Pausing leaves the gesture open. Enter or focus loss commits the query. Clicking a result commits the query before selecting the photo, so the first undo restores the previous browser selection and the second restores the previous query.
 
 The GUI derives the [visible selection](./browser-review.md) without recording a deselection each time a photo leaves the results. Under the Unrated filter, giving three selected photos five stars hides them and advances the view to the next match. One undo restores their previous ratings, the viewed photo, browser highlights and editing targets.

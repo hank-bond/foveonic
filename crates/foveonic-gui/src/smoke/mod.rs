@@ -2045,8 +2045,14 @@ impl App {
                             family,
                         );
                         self.smoke_edit(|recipe| recipe.dehaze.shadow = None);
-                        assert!(self
-                            .apply_editor_action(ctx, crate::editor::Action::Reset(scope, false)));
+                        assert!(self.apply_editor_action(
+                            ctx,
+                            crate::editor::Action::Reset {
+                                scope,
+                                camera: false,
+                                paths: self.edit_selection.paths().to_vec()
+                            }
+                        ));
                         assert!(self.smoke_recipe().dehaze.shadow.is_some());
                         self.submit_photos();
                     }
@@ -2076,8 +2082,14 @@ impl App {
                         assert!(self.smoke_recipe().white_balance_bias.neutral.is_some());
                         let scope =
                             crate::editor::Scope::Tool(crate::editor::Section::WhiteBalance);
-                        assert!(self
-                            .apply_editor_action(ctx, crate::editor::Action::Reset(scope, false)));
+                        assert!(self.apply_editor_action(
+                            ctx,
+                            crate::editor::Action::Reset {
+                                scope,
+                                camera: false,
+                                paths: self.edit_selection.paths().to_vec()
+                            }
+                        ));
                         assert!(self.smoke_recipe().white_balance_bias.is_neutral());
                         self.submit_photos();
                     }
@@ -2573,8 +2585,14 @@ impl App {
                     "workflow-default-reset" | "workflow-camera-reset" => {
                         let camera = smoke.targets[smoke.index] == "workflow-camera-reset";
                         let scope = crate::editor::Scope::Tool(crate::editor::Section::Tone);
-                        assert!(self
-                            .apply_editor_action(ctx, crate::editor::Action::Reset(scope, camera)));
+                        assert!(self.apply_editor_action(
+                            ctx,
+                            crate::editor::Action::Reset {
+                                scope,
+                                camera,
+                                paths: self.edit_selection.paths().to_vec()
+                            }
+                        ));
                         assert_eq!(self.smoke_recipe().exposure, if camera { 0. } else { 0.2 });
                         assert_eq!(self.smoke_recipe().white_balance_bias.warmth, 0.35);
                         self.submit_photos();
@@ -3115,7 +3133,7 @@ impl App {
                     !self.busy
                         && !self.worker.busy()
                         && self.selection_loaded()
-                        && self.multi_edit.editable_ready()
+                        && self.multi_edit.defaults_prepared()
                         && comparison_auxiliary_disabled
                         && comparison_tiles.as_ref().is_some_and(|(ready, _)| *ready)
                 } else if smoke.targets == DEHAZE_TARGETS {

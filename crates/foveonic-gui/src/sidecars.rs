@@ -9,7 +9,7 @@ use foveonic::platform::{
 };
 use foveonic::{
     render::{
-        controls::{self, Entries, Skipped},
+        controls::{Entries, Skipped},
         Recipe, RecipeDefaults,
     },
     sidecar,
@@ -24,19 +24,17 @@ use std::sync::Arc;
 #[path = "sidecars_test.rs"]
 mod tests;
 
-/// Entries from another photo for a photo whose settings are not loaded,
-/// with its current settings when the session holds them.
-struct Unloaded {
+/// The background reader needs the opening choices, never the pending edits.
+struct Prepare {
     path: PathBuf,
-    entries: Entries,
-    current: Option<Recipe>,
+    current: Option<Arc<Recipe>>,
     defaults: RecipeDefaults,
 }
 
 #[derive(Default)]
 struct Pending {
-    saves: BTreeMap<PathBuf, Recipe>,
-    unloaded: VecDeque<Unloaded>,
+    saves: BTreeMap<PathBuf, Arc<Recipe>>,
+    prepare: VecDeque<Prepare>,
     resolve: VecDeque<(u64, PathBuf)>,
     upgrades: VecDeque<PathBuf>,
     stop: bool,
@@ -46,24 +44,17 @@ struct Restored {
     warning: Option<String>,
 }
 
-struct Paste {
-    changed: Option<Recipe>,
-    kept: Vec<Skipped>,
+struct Prepared {
+    recipe: Recipe,
+    record: foveonic::source::MetadataSummary,
     warning: Option<String>,
 }
 
 enum Reply {
-    Saved(PathBuf, Recipe, Result<(), String>),
-    Applied(PathBuf, Result<Paste, String>),
-    Resolved(u64, PathBuf, Restored),
+    Saved(PathBuf, Arc<Recipe>, Result<(), String>),
+    Prepared(PathBuf, Result<Box<Prepared>, String>),
+    Resolved(u64, PathBuf, Box<Restored>),
 }
-/// Whether a drag may still be changing settings, so their files should
-/// wait. A window that lost focus may never see the button released, so it
-/// is not editing.
-pub fn edit_in_progress(input: &egui::InputState) -> bool {
-    input.pointer.any_down() && input.focused
-}
-
 pub struct Resolved {
     pub path: PathBuf,
     pub settings: Recipe,
@@ -174,9 +165,8 @@ impl Store {
         let builder = foveonic::platform::thread::Builder::new().name("sidecars".into());
         let thread = builder.spawn(move || loop {
             enum Job {
-                // Boxed so the queue's job stays small beside resolutions.
-                Save(PathBuf, Box<Recipe>),
-                Apply(Box<Unloaded>),
+                Save(PathBuf, Arc<Recipe>),
+                Prepare(Prepare),
                 Resolve(u64, PathBuf),
                 Upgrade(PathBuf),
             }
@@ -184,7 +174,7 @@ impl Store {
                 let (lock, wake) = &*slot;
                 let mut state = lock.lock().unwrap();
                 while state.saves.is_empty()
-                    && state.unloaded.is_empty()
+                    && state.prepare.is_empty()
                     && state.resolve.is_empty()
                     && state.upgrades.is_empty()
                     && !state.stop
@@ -192,9 +182,9 @@ impl Store {
                     state = wake.wait(state).unwrap();
                 }
                 if let Some((path, settings)) = state.saves.pop_first() {
-                    Job::Save(path, Box::new(settings))
-                } else if let Some(unloaded) = state.unloaded.pop_front() {
-                    Job::Apply(Box::new(unloaded))
+                    Job::Save(path, settings)
+                } else if let Some(request) = state.prepare.pop_front() {
+                    Job::Prepare(request)
                 } else if let Some((generation, path)) = state.resolve.pop_front() {
                     Job::Resolve(generation, path)
                 } else if let Some(path) = state.upgrades.pop_front() {
@@ -205,33 +195,30 @@ impl Store {
                 }
             };
             let reply = match job {
-                Job::Apply(unloaded) => {
-                    let Unloaded {
-                        path,
-                        entries,
-                        current,
-                        defaults,
-                    } = *unloaded;
+                Job::Prepare(Prepare {
+                    path,
+                    current,
+                    defaults,
+                }) => {
                     let result = cache
                         .metadata_summary(&path)
                         .map_err(|error| format!("Cannot paste settings: {error}"))
                         .map(|record| {
-                            let (current, warning) = match current {
-                                Some(recipe) => (recipe, None),
+                            let (recipe, warning) = match current {
+                                Some(recipe) => (Recipe::clone(&recipe), None),
                                 None => {
                                     let Restored { saved, warning } =
                                         restore(&path, enabled, || Ok(&record));
                                     (open(&path, saved, &defaults, Some(&record)), warning)
                                 }
                             };
-                            let (next, kept) = controls::apply(&entries, &current, &record);
-                            Paste {
-                                changed: (next != current).then_some(next),
-                                kept,
+                            Box::new(Prepared {
+                                recipe,
+                                record,
                                 warning,
-                            }
+                            })
                         });
-                    Reply::Applied(path, result)
+                    Reply::Prepared(path, result)
                 }
                 Job::Resolve(generation, path) => {
                     let _context = trace::enabled().then(|| {
@@ -249,7 +236,7 @@ impl Store {
                                 .str("source", &path.to_string_lossy());
                         });
                     let restored = restore(&path, enabled, || cache.metadata_summary(&path));
-                    Reply::Resolved(generation, path, restored)
+                    Reply::Resolved(generation, path, Box::new(restored))
                 }
                 Job::Upgrade(path) => {
                     use crate::activity::{communicate, Event};
@@ -282,7 +269,9 @@ impl Store {
                             foveonic::support::OperationContext {
                                 source: Some(path.to_string_lossy().into_owned()),
                                 phase: Some("save edits".into()),
-                                settings: Some(serde_json::to_value(&settings).unwrap_or_default()),
+                                settings: Some(
+                                    serde_json::to_value(settings.as_ref()).unwrap_or_default(),
+                                ),
                                 ..Default::default()
                             },
                         );
@@ -294,7 +283,7 @@ impl Store {
                     if let Err(error) = &result {
                         eprintln!("Cannot save edits for {}: {error}", path.display());
                     }
-                    Reply::Saved(path, *settings, result)
+                    Reply::Saved(path, settings, result)
                 }
             };
             let _ = sender.send(reply);
@@ -307,7 +296,7 @@ impl Store {
             thread: Some(thread),
         }
     }
-    fn save(&self, path: PathBuf, settings: Recipe) {
+    fn save(&self, path: PathBuf, settings: Arc<Recipe>) {
         let (lock, wake) = &*self.pending;
         lock.lock().unwrap().saves.insert(path, settings);
         wake.notify_one();
@@ -342,19 +331,15 @@ pub struct Session {
     defaults: RecipeDefaults,
     store: Store,
     enabled: bool,
-    unsaved: BTreeMap<PathBuf, Recipe>,
-    /// Photos whose unsaved edit waits for `commit` before it is written.
-    held: BTreeSet<PathBuf>,
+    unsaved: BTreeMap<PathBuf, Arc<Recipe>>,
     errors: BTreeMap<PathBuf, String>,
     memory_only: bool,
     earlier: Vec<PathBuf>,
-    requested: BTreeMap<PathBuf, Recipe>,
+    requested: BTreeMap<PathBuf, Arc<Recipe>>,
     resolve_generation: u64,
     resolved: Vec<(PathBuf, Found)>,
-    /// Entries for each photo that the writer has not applied yet, the first
-    /// on the writer and the rest waiting to be applied over its result. The
-    /// photo's settings wait for them all.
-    applying: BTreeMap<PathBuf, VecDeque<Entries>>,
+    /// One outstanding read per photo. Apply each action in order when it completes.
+    applying: BTreeMap<PathBuf, Vec<Arc<Entries>>>,
     pub(super) paste: PasteReport,
 }
 impl Session {
@@ -364,7 +349,6 @@ impl Session {
             store: Store::new(ctx, enabled, cache),
             enabled,
             unsaved: BTreeMap::new(),
-            held: BTreeSet::new(),
             errors: BTreeMap::new(),
             memory_only: false,
             earlier: Vec::new(),
@@ -441,7 +425,7 @@ impl Session {
 
     /// Batch submission uses the latest controls even after an asynchronous save finishes.
     pub fn requested_settings(&self, path: &std::path::Path) -> Option<&Recipe> {
-        self.requested.get(path)
+        self.requested.get(path).map(AsRef::as_ref)
     }
 
     /// Resolve one replaceable editing subset on the existing background recipe owner.
@@ -460,34 +444,28 @@ impl Session {
         lock.lock().unwrap().resolve = pending;
         wake.notify_one();
     }
-    /// Record entries from another photo for a photo whose settings are not
-    /// loaded, once the writer applies them to the photo's current settings.
-    /// Its settings wait for that.
-    pub(super) fn apply_unloaded(&mut self, path: PathBuf, entries: Entries) {
-        let queued = self.applying.entry(path.clone()).or_default();
-        queued.push_back(entries);
-        if queued.len() == 1 {
-            self.send_unloaded(path);
+    pub(super) fn queue_paste(&mut self, path: &std::path::Path, entries: Arc<Entries>) {
+        let queued = self.applying.entry(path.to_owned()).or_default();
+        queued.push(entries);
+        if queued.len() > 1 {
+            return;
         }
-    }
-    fn send_unloaded(&mut self, path: PathBuf) {
-        let entries = self.applying[&path].front().unwrap().clone();
-        let unloaded = Unloaded {
-            current: self.requested_settings(&path).cloned(),
-            path,
-            entries,
+        let request = Prepare {
+            current: self.requested.get(path).cloned(),
+            path: path.to_owned(),
             defaults: self.defaults.clone(),
         };
         let (lock, wake) = &*self.store.pending;
-        lock.lock().unwrap().unloaded.push_back(unloaded);
+        lock.lock().unwrap().prepare.push_back(request);
         wake.notify_one();
     }
+
     /// A recipe can be used as soon as its last queued edit has been applied,
     /// even if its sidecar has not been saved yet.
     pub fn applying_to(&self, path: &std::path::Path) -> bool {
         self.applying.contains_key(path)
     }
-    /// Whether the writer is still applying entries to any photo.
+    /// Whether any photo still has a pending paste.
     pub fn applying(&self) -> bool {
         !self.applying.is_empty()
     }
@@ -501,8 +479,7 @@ impl Session {
     /// Resolved settings for the photos `ready` accepts, with any edit recorded
     /// since a read finished in place of what it read. A read recipe opens
     /// with the summary `record` gives, which the caller has already read,
-    /// so the writer never reads it again. The rest wait, as do photos whose
-    /// entries the writer is still applying.
+    /// so the writer never reads it again. The rest wait, as do photos with a pending paste.
     pub fn take_resolved<'a>(
         &mut self,
         ready: impl Fn(&std::path::Path) -> bool,
@@ -527,17 +504,25 @@ impl Session {
             .collect()
     }
 
-    /// Collect finished resolutions, applied entries and saves. An older resolution is ignored.
-    pub fn receive(&mut self) {
+    /// Return true when another frame should continue processing replies.
+    pub fn receive(&mut self) -> bool {
+        // Cached summaries can make an entire browser selection ready in one frame.
+        const REPLY_BUDGET: web_time::Duration = web_time::Duration::from_millis(4);
+        let start = web_time::Instant::now();
         while let Ok(reply) = self.store.replies.try_recv() {
             self.handle(reply);
+            if start.elapsed() >= REPLY_BUDGET {
+                return true;
+            }
         }
+        false
     }
     fn handle(&mut self, reply: Reply) {
         match reply {
-            Reply::Resolved(generation, path, Restored { saved, warning })
+            Reply::Resolved(generation, path, restored)
                 if generation == self.resolve_generation =>
             {
+                let Restored { saved, warning } = *restored;
                 if let Some(warning) = warning {
                     self.errors.insert(path.clone(), warning);
                 } else if !self.unsaved.contains_key(&path) {
@@ -554,38 +539,41 @@ impl Session {
                 );
                 self.resolved.push((path, Found::Recipe(saved)));
             }
-            Reply::Applied(path, result) => {
+            Reply::Prepared(path, result) => {
+                let pending = self.applying.remove(&path).unwrap();
                 match result {
-                    Ok(paste) => {
-                        if let Some(warning) = paste.warning {
+                    Ok(prepared) => {
+                        let Prepared {
+                            mut recipe,
+                            record,
+                            warning,
+                        } = *prepared;
+                        if let Some(warning) = warning {
                             self.paste
                                 .warnings
                                 .push(format!("{}: {warning}", path.display()));
                         }
-                        if let Some(settings) = paste.changed {
-                            self.apply(path.clone(), settings);
+                        for entries in pending {
+                            if let Some(next) =
+                                super::paste(&path, &recipe, &record, &entries, self)
+                            {
+                                recipe = next;
+                            }
                         }
-                        self.paste.applied.insert(path.clone());
-                        self.paste
-                            .kept
-                            .extend(paste.kept.into_iter().map(|skip| (path.clone(), skip)));
                     }
-                    Err(error) => {
-                        self.paste
-                            .warnings
-                            .push(format!("{}: {error}", path.display()));
-                    }
-                }
-                let queued = self.applying.get_mut(&path).unwrap();
-                queued.pop_front();
-                if queued.is_empty() {
-                    self.applying.remove(&path);
-                } else {
-                    // The next entries apply over this one's result.
-                    self.send_unloaded(path);
+                    Err(error) => self
+                        .paste
+                        .warnings
+                        .push(format!("{}: {error}", path.display())),
                 }
             }
-            Reply::Saved(path, settings, result) if self.unsaved.get(&path) == Some(&settings) => {
+            // Distinct commits can have equal values. Only this save can acknowledge its snapshot.
+            Reply::Saved(path, settings, result)
+                if self
+                    .unsaved
+                    .get(&path)
+                    .is_some_and(|latest| Arc::ptr_eq(latest, &settings)) =>
+            {
                 match result {
                     Ok(()) => {
                         self.unsaved.remove(&path);
@@ -607,28 +595,13 @@ impl Session {
             _ => {}
         }
     }
-    /// Record a photo's edited settings. `commit` saves them.
-    pub(super) fn apply(&mut self, path: PathBuf, settings: Recipe) {
-        if self.requested.get(&path) == Some(&settings) {
-            return;
-        }
-        self.requested.insert(path.clone(), settings.clone());
+    /// Keep the committed recipe available after the photo leaves the viewport.
+    pub(super) fn commit(&mut self, path: PathBuf, settings: Recipe) {
+        let snapshot = Arc::new(settings);
+        self.requested.insert(path.clone(), snapshot.clone());
         if self.enabled && !self.memory_only {
-            self.unsaved.insert(path.clone(), settings);
-            self.held.insert(path);
-        }
-    }
-    /// Call once a frame. Recorded edits are saved through the coalescing
-    /// writer as soon as `editing` says no drag is still changing them, so a
-    /// drag writes each photo's recipe once.
-    pub fn commit(&mut self, editing: bool) {
-        if editing {
-            return;
-        }
-        for path in std::mem::take(&mut self.held) {
-            if let Some(settings) = self.unsaved.get(&path) {
-                self.store.save(path, settings.clone());
-            }
+            self.unsaved.insert(path.clone(), snapshot.clone());
+            self.store.save(path, snapshot);
         }
     }
     pub fn warning(&self) -> Option<String> {
@@ -662,6 +635,5 @@ impl Drop for Session {
             };
             self.handle(reply);
         }
-        self.commit(false);
     }
 }

@@ -54,7 +54,7 @@ impl App {
                         direct_color::exit(ctx);
                     } else if direct_color::can_pick(
                         advanced,
-                        self.multi_edit.editable_ready(),
+                        self.multi_edit.can_sample(),
                         self.edit_selection
                             .paths()
                             .iter()

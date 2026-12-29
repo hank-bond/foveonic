@@ -105,7 +105,7 @@ impl CollectionJourney {
                 if app.browser.processing_selection(app.selected.as_deref()) != self.aliases
                     || app.edit_selection.paths() != &self.aliases[..LIMIT]
                     || app.view_busy()
-                    || !app.multi_edit.editable_ready()
+                    || !app.multi_edit.defaults_prepared()
                 {
                     return Ok(false);
                 }
@@ -137,7 +137,7 @@ impl CollectionJourney {
                 self.phase = Phase::Edited;
             }
             Phase::Edited => {
-                if app.view_busy() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || !app.multi_edit.defaults_prepared() {
                     return Ok(false);
                 }
                 let edited: Vec<_> = self.exposures.iter().map(|v| v + 0.125).collect();
@@ -189,7 +189,7 @@ impl CollectionJourney {
             Phase::OriginalSelected => {
                 if app.edit_selection.paths() != self.original
                     || app.view_busy()
-                    || !app.multi_edit.editable_ready()
+                    || !app.multi_edit.defaults_prepared()
                 {
                     return Ok(false);
                 }

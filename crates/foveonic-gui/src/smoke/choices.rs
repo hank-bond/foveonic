@@ -153,7 +153,7 @@ impl ChoiceJourney {
         let snapshot = automation::snapshot().ok_or("choice observation is not enabled")?;
         match self.phase {
             Phase::OpenWhiteBalance => {
-                if app.view_busy() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || !app.multi_edit.defaults_prepared() {
                     return Ok(false);
                 }
                 for (index, path) in paths.iter().enumerate() {

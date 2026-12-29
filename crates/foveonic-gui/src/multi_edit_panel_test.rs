@@ -156,56 +156,62 @@ impl Panel {
             library,
             ..
         } = self;
+        let input = egui::RawInput {
+            focused,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, PANEL_SIZE)),
+            time: Some(*time),
+            events,
+            ..Default::default()
+        };
+        runtime.begin_input(&input, sidecars);
         self.output = ctx
-            .run_ui(
-                egui::RawInput {
-                    focused,
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, PANEL_SIZE)),
-                    time: Some(*time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    crate::automation::begin_frame(ctx);
-                    let focused = path(*focus);
-                    let metadata = runtime.metadata(&focused);
-                    let summary = records.get(&focused).map(|m| &m.record);
-                    runtime.begin_panel(ctx, &|p| records.get(p).map(|m| &m.record));
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        crate::controls::processing(
-                            ui,
-                            range_preview,
-                            metadata.as_deref(),
-                            Some(summary.map_or(Summary::Unreadable, Summary::Read)),
-                            &mut EditingSection::ALL.to_vec(),
-                            library,
-                        );
-                    });
-                    batches.clear();
-                    actions.clear();
-                    for action in multi_edit_controls::finish_panel(ctx) {
-                        actions.push(action.clone());
-                        let crate::editor::Action::Fields { paths, edits } = action else {
-                            continue;
-                        };
-                        batches.push(paths.clone());
-                        kept.extend(
-                            runtime
-                                .edit(
-                                    &paths,
-                                    &Change::Fields(edits),
-                                    &|path| records.get(path).map(|m| &m.record),
-                                    sidecars,
-                                )
-                                .kept,
-                        );
-                    }
-                    if *show_tiles || crate::mixer::response(ctx).is_some() {
-                        adjustment_reset::paint_tiles(ui, runtime);
-                    }
-                },
-            )
+            .run_ui(input, |ui| {
+                crate::automation::begin_frame(ctx);
+                let focused = path(*focus);
+                let metadata = runtime.metadata(&focused);
+                let summary = records.get(&focused).map(|m| &m.record);
+                runtime.begin_panel(ctx, &|p| records.get(p).map(|m| &m.record));
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::controls::processing(
+                        ui,
+                        range_preview,
+                        metadata.as_deref(),
+                        Some(summary.map_or(Summary::Unreadable, Summary::Read)),
+                        &mut EditingSection::ALL.to_vec(),
+                        library,
+                    );
+                });
+                batches.clear();
+                actions.clear();
+                for action in multi_edit_controls::finish_panel(ctx) {
+                    actions.push(action.clone());
+                    let crate::editor::Action::Fields {
+                        paths,
+                        edits,
+                        interaction,
+                    } = action
+                    else {
+                        continue;
+                    };
+                    batches.push(paths.clone());
+                    kept.extend(
+                        runtime
+                            .change(
+                                interaction,
+                                &paths,
+                                &Change::Fields(edits),
+                                &|path| records.get(path).map(|m| &m.record),
+                                sidecars,
+                            )
+                            .kept,
+                    );
+                }
+                if *show_tiles || crate::mixer::response(ctx).is_some() {
+                    adjustment_reset::paint_tiles(ui, runtime);
+                }
+            })
             .discard_textures();
+        runtime.end_input(ctx, sidecars);
     }
 
     fn texts(&self, label: &str) -> Vec<egui::Pos2> {
@@ -917,7 +923,7 @@ fn manual_highlight_thresholds_do_not_wait_for_unrelated_defaults() {
     original[0].highlight_threshold = Some(0.2);
     original[1].highlight_threshold = Some(0.6);
     let mut panel = Panel::with_models(original, ["SIGMA sd Quattro"; 2]);
-    panel.runtime.unrendered(&path(1));
+    panel.runtime.without_metadata(&path(1));
     panel.frame(vec![]);
     let row = panel.texts("Threshold").last().unwrap().y;
     panel.click(egui::pos2(PANEL_SIZE.x - 150., row));
@@ -927,16 +933,16 @@ fn manual_highlight_thresholds_do_not_wait_for_unrelated_defaults() {
 }
 
 #[test]
-fn whole_tool_reset_waits_for_all_defaults_even_if_a_slider_is_available() {
+fn sharpening_reset_needs_no_automatic_amount() {
     for pending in [false, true] {
         let mut panel = Panel::new(photos());
         if pending {
-            panel.runtime.unrendered(&path(1));
+            panel.runtime.without_metadata(&path(1));
             panel.frame(vec![]);
         }
         let arrow = egui::pos2(PANEL_SIZE.x - 65., panel.texts("Sharpening")[0].y);
         panel.click(arrow);
-        assert_eq!(panel.actions.len(), usize::from(!pending));
+        assert_eq!(panel.actions.len(), 1);
     }
 }
 

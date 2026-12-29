@@ -22,7 +22,7 @@ pub(super) fn show(ui: &mut egui::Ui) -> bool {
         return common::section_header(ui, EditingSection::Dehaze, "Dehaze");
     }
     common::section_header(ui, EditingSection::Dehaze, "Dehaze");
-    let can_pick = panel::all_defaults_ready(ui.ctx());
+    let can_pick = selection.can_sample();
     widgets::parameter_group(ui, |ui| {
         let column = common::LabelColumn::new(ui);
         let mut changed = !amount.is_empty()

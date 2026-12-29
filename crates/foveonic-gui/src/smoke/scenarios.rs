@@ -1660,7 +1660,7 @@ impl Scenario {
             // Coordinator idleness can become visible before the UI settles progress.
             && app.worker.progress.snapshot().is_none_or(|progress| !progress.running())
             && app.selection_loaded()
-            && app.multi_edit.editable_ready()
+            && app.multi_edit.defaults_prepared()
             && self.targets.iter().all(|path| {
                 self.frame(app, path)
                     .is_some_and(|frame| self.matches(app, path, frame))
@@ -2400,7 +2400,7 @@ pub(super) fn number_edit(pointer: &str, change: NumberChange, range: [f64; 2]) 
 /// Edits the editing selection as its controls do.
 pub(super) fn apply_edits(app: &mut App, edits: &[Edit]) {
     assert!(
-        app.multi_edit.editable_ready(),
+        app.multi_edit.defaults_prepared(),
         "edit before the editing selection was ready"
     );
     let paths = app.edit_selection.paths().to_vec();

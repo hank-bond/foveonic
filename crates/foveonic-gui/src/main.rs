@@ -80,6 +80,7 @@ const TOOLS_DEFAULT_WIDTH: f32 = 330.;
 
 fn next_folder(
     loader: &folder_loader::Loader,
+    runtime: &mut multi_edit_runtime::Runtime,
     edits: &mut sidecars::Session,
 ) -> Option<folder_loader::Ready> {
     // Paste replies still belong to the old folder. The loader keeps the newest scan.
@@ -88,6 +89,7 @@ fn next_folder(
     }
     let mut ready = loader.receive()?;
     if let Ok((_, mode)) = &ready.result {
+        runtime.finish_drag(edits);
         edits.set_memory_only(*mode == FolderMode::Import);
         edits.offer_upgrades(std::mem::take(&mut ready.earlier));
     }
@@ -181,7 +183,10 @@ impl Drop for App {
                 self.diagnostics
                     .save_smoke_failure(PathBuf::from(directory).join("capture"));
             }
-        } else if self.diagnostics.save_on_exit_enabled() {
+            return;
+        }
+        self.multi_edit.finish_drag(&mut self.sidecars);
+        if self.diagnostics.save_on_exit_enabled() {
             let state = self.diagnostic_state();
             self.diagnostics.set_end_state(state);
             if let Err(error) = self.diagnostics.save_on_exit() {
@@ -506,7 +511,11 @@ impl App {
             .request(path, folder_loader::Mode::Fixed(mode));
     }
     fn receive_folder(&mut self) {
-        let Some(reply) = next_folder(&self.folder_loader, &mut self.sidecars) else {
+        let Some(reply) = next_folder(
+            &self.folder_loader,
+            &mut self.multi_edit,
+            &mut self.sidecars,
+        ) else {
             return;
         };
         let path = reply.path.clone();
@@ -551,7 +560,7 @@ impl App {
         self.selected = None;
         self.edit_selection
             .sync_browser(&[], self.preferences.value.multi_edit_limit);
-        self.multi_edit.clear();
+        self.multi_edit.clear(&mut self.sidecars);
         self.opening = None;
         self.sidecars.resolve_settings(&[]);
         self.scope_images = None;
@@ -1762,10 +1771,19 @@ impl photo_tools::PickPhotos for App {
         self.edit_selection.paths()
     }
     fn editable(&self) -> bool {
-        self.multi_edit.editable_ready()
+        self.multi_edit.can_sample()
     }
-    fn edit(&mut self, edits: Vec<multi_edit_controls::Edit>) -> bool {
-        self.edit_editing(&multi_edit_runtime::Change::Fields(edits))
+    fn edit(
+        &mut self,
+        interaction: multi_edit_runtime::Interaction,
+        edits: Vec<multi_edit_controls::Edit>,
+    ) -> bool {
+        let paths = self.edit_selection.paths().to_vec();
+        self.change_paths(
+            interaction,
+            &paths,
+            &multi_edit_runtime::Change::Fields(edits),
+        )
     }
 }
 impl eframe::App for App {
@@ -1781,6 +1799,8 @@ impl eframe::App for App {
             smoke.prepare_input(input, ctx);
         }
         timing::pointer_input(input, photo_tools::selects_photos(ctx));
+        let restored = self.multi_edit.begin_input(input, &mut self.sidecars);
+        self.finish_edit(restored);
         self.capture_actions(ctx, input);
     }
 
@@ -1815,7 +1835,9 @@ impl eframe::App for App {
                 self.busy,
             );
         }
-        self.sidecars.receive();
+        if self.sidecars.receive() {
+            ctx.request_repaint();
+        }
         self.report_paste();
         self.receive_folder();
         self.import.update(&mut self.browser);
@@ -2005,8 +2027,8 @@ impl eframe::App for App {
             changed = true;
         }
         self.preferences.value.direct_color = editor::direct_color::configuration(ctx);
-        // The values follow a drag every frame. Their files wait for its end.
-        let editing = ctx.input(sidecars::edit_in_progress);
+        self.multi_edit.end_input(ctx, &mut self.sidecars);
+        let editing = ctx.input(|input| input.pointer.any_down() && input.focused);
         // Every control has drawn by now, so this frame's changes take effect in it.
         if let Some(previous) = self.preferences.commit(editing) {
             changed |= self.apply_settings_change(ctx, &previous);
@@ -2075,7 +2097,6 @@ impl eframe::App for App {
         self.navigator
             .update(navigator_source, mapping, navigator_held, ctx);
         self.update_memory();
-        self.sidecars.commit(editing);
     }
 }
 /// How long the support log waits for settings and the photo to stop changing.

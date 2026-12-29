@@ -133,7 +133,7 @@ impl SelectionJourney {
             return Ok(false);
         }
         // The editor accepts edits once the selection's automatic values arrive.
-        if EDIT_STAGES.contains(&self.stage) && !app.multi_edit.editable_ready() {
+        if EDIT_STAGES.contains(&self.stage) && !app.multi_edit.defaults_prepared() {
             return Ok(false);
         }
         match self.stage {

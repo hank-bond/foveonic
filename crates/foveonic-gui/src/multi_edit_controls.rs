@@ -832,7 +832,6 @@ pub struct Target {
     values: Value,
     numeric: Value,
     pub camera: Option<Camera>,
-    pub defaults_ready: bool,
     pub automatic: std::collections::BTreeMap<String, AutomaticValue>,
 }
 
@@ -858,7 +857,6 @@ impl Target {
             settings,
             numeric: serde_json::to_value(numeric).expect("numeric settings serialize"),
             camera: None,
-            defaults_ready: true,
             automatic: Default::default(),
         }
     }
@@ -872,6 +870,17 @@ impl Targets {
         ctx.data_mut(|d| d.get_temp::<State>(id()))
             .map(|s| s.targets)
             .unwrap_or_default()
+    }
+
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.iter().map(|t| t.path.clone()).collect()
+    }
+
+    pub fn can_sample(&self) -> bool {
+        !self.is_empty()
+            && self
+                .iter()
+                .all(|t| matches!(t.camera, Some(Camera::Full(_))))
     }
 
     pub fn supporting(&self, pointer: &str) -> Self {
@@ -1018,12 +1027,6 @@ pub fn finish(ctx: &egui::Context) -> Vec<Edit> {
 pub fn active(ctx: &egui::Context) -> bool {
     !Targets::current(ctx).is_empty()
 }
-/// Sections using shared defaults wait for every participating photo’s metadata.
-pub fn all_defaults_ready(ctx: &egui::Context) -> bool {
-    let targets = Targets::current(ctx);
-    !targets.is_empty() && targets.iter().all(|t| t.defaults_ready)
-}
-
 pub fn several(ctx: &egui::Context) -> bool {
     Targets::current(ctx).len() > 1
 }
@@ -1105,12 +1108,19 @@ fn enqueue(ctx: &egui::Context, targets: &Targets, edit: Edit, gesture: Option<G
     if targets.is_empty() {
         return;
     }
+    use crate::multi_edit_runtime::Interaction;
     edit.binding().check();
+    let interaction = match gesture {
+        Some(Gesture::Drag { .. }) => Interaction::Drag,
+        Some(_) => Interaction::Command,
+        None => Interaction::pointer(ctx),
+    };
     ctx.data_mut(|d| {
         let pending = d.get_temp_mut_or_default::<Pending>(id());
-        let paths: Vec<_> = targets.iter().map(|t| t.path.clone()).collect();
+        let paths = targets.paths();
         if matches!(gesture, Some(Gesture::Set(_) | Gesture::Auto)) {
             pending.drafts.push(Action::Fields {
+                interaction,
                 paths,
                 edits: vec![edit],
             });
@@ -1118,15 +1128,17 @@ fn enqueue(ctx: &egui::Context, targets: &Targets, edit: Edit, gesture: Option<G
         }
         if let Some(Action::Fields {
             paths: previous,
+            interaction: prior,
             edits,
         }) = pending.actions.last_mut()
         {
-            if *previous == paths {
+            if *previous == paths && *prior == interaction {
                 edits.push(edit);
                 return;
             }
         }
         pending.actions.push(Action::Fields {
+            interaction,
             paths,
             edits: vec![edit],
         });

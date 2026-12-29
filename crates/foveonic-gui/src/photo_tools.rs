@@ -111,7 +111,11 @@ pub trait PickPhotos {
     /// Every editing photo can take edits, the rule the panel uses.
     fn editable(&self) -> bool;
     /// Apply `edits` to every editing photo and report whether rendering changed.
-    fn edit(&mut self, edits: Vec<Edit>) -> bool;
+    fn edit(
+        &mut self,
+        interaction: crate::multi_edit_runtime::Interaction,
+        edits: Vec<Edit>,
+    ) -> bool;
 }
 
 /// The clicked photograph supplies the sample. Each recipient supplies its own settings.
@@ -199,6 +203,13 @@ pub fn pick_on_photo(
     let selection = tile
         .filter(|tile| tile.allowed)
         .and_then(|_| Pick::on(&path, photos));
+    use crate::multi_edit_runtime::Interaction;
+    // A one-shot sample can arrive during an unrelated press.
+    let interaction = if editor::direct_color::active(ctx) && editor::direct_color::dragging(ctx) {
+        Interaction::Drag
+    } else {
+        Interaction::Command
+    };
     let (edits, request) = pick(
         ui,
         tile.map_or(&ui.response(), |tile| &tile.response),
@@ -208,7 +219,7 @@ pub fn pick_on_photo(
     if edits.is_empty() {
         return (false, request);
     }
-    let changed = photos.edit(edits);
+    let changed = photos.edit(interaction, edits);
     if let Some(pick) = Pick::on(&path, photos) {
         editor::direct_color::edited(ctx, &pick);
     }

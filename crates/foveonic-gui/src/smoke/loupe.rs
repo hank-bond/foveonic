@@ -712,7 +712,7 @@ impl Driver {
                 self.phase = Phase::OwnersRestored;
             }
             Phase::OwnersRestored => {
-                if app.view_busy() || !app.multi_edit.editable_ready() {
+                if app.view_busy() || !app.multi_edit.defaults_prepared() {
                     return Ok(false);
                 }
                 let target = paths.iter().find(|path| {
@@ -1020,7 +1020,7 @@ impl Driver {
             Phase::Restoring => {
                 let saved = self.saved.as_ref().unwrap();
                 if app.view_busy()
-                    || !app.multi_edit.editable_ready()
+                    || !app.multi_edit.defaults_prepared()
                     || app.selected.as_ref() != Some(&saved.active)
                     || app.edit_selection.paths() != saved.editing
                     || saved.settings.iter().any(|(path, expected)| {

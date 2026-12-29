@@ -3,7 +3,7 @@
 use super::*;
 use crate::DiscardTextures as _;
 use crate::{
-    multi_edit_runtime::{Change, Runtime},
+    multi_edit_runtime::{sidecars, Change, Interaction, Runtime},
     rendering::worker::ColorPickReply,
 };
 use foveonic::render::{ColorRangeSample, WhiteBalanceBias};
@@ -15,6 +15,7 @@ const NEUTRAL: [f32; 4] = [1.1, 1., 0.7, 1.];
 /// The editing photos, held by the editing store as in the app.
 struct Photos {
     runtime: Runtime,
+    session: sidecars::Session,
     editing: Vec<PathBuf>,
 }
 impl PickPhotos for Photos {
@@ -25,12 +26,18 @@ impl PickPhotos for Photos {
         &self.editing
     }
     fn editable(&self) -> bool {
-        self.runtime.editable_ready()
+        self.runtime.can_sample()
     }
-    fn edit(&mut self, edits: Vec<Edit>) -> bool {
+    fn edit(&mut self, interaction: Interaction, edits: Vec<Edit>) -> bool {
         // The browser still has no summary. The render supplied metadata with its numeric values.
         self.runtime
-            .edit_rendered(&self.editing, &Change::Fields(edits), &|_| None)
+            .change(
+                interaction,
+                &self.editing,
+                &Change::Fields(edits),
+                &|_| None,
+                &mut self.session,
+            )
             .render_changed()
     }
 }
@@ -73,10 +80,16 @@ impl Tiles {
                 .chain([(outside.clone(), Recipe::default())])
                 .map(|(path, settings)| (path, settings.clone(), settings, Some(metadata.clone()))),
         );
+        let session = sidecars::Session::new(
+            ctx.clone(),
+            false,
+            Arc::new(foveonic::disk_cache::Cache::new()),
+        );
         let mut tiles = Self {
             ctx,
             photos: Photos {
                 runtime,
+                session,
                 editing: paths,
             },
             outside,
@@ -119,48 +132,66 @@ impl Tiles {
         self.time += 0.1;
         let paths = self.paths();
         let ctx = self.ctx.clone();
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(paths.len() as f32 * TILE, TILE),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        self.photos
+            .runtime
+            .begin_input(&input, &mut self.photos.session);
+        for key in crate::shortcuts::capture(
+            &ctx,
+            &mut input,
+            crate::shortcuts::Availability {
+                browser: true,
+                import: false,
+                settings: true,
+                viewport_hovered: true,
+                framing_active: false,
+            },
+        ) {
+            assert!(matches!(key.action, crate::shortcuts::Action::ExitTool));
+            escape(&ctx);
+        }
         let output = ctx
-            .run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(paths.len() as f32 * TILE, TILE),
-                    )),
-                    time: Some(self.time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let pointer = ctx.input(|i| i.pointer.interact_pos());
-                        let tiles: Vec<_> = paths
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, path)| !self.hidden.contains(path))
-                            .map(|(index, path)| {
-                                let rect = Self::rect(index);
-                                let uv = pointer.filter(|pos| rect.contains(*pos)).map(|pos| {
-                                    let uv = (pos - rect.min) / TILE;
-                                    [uv.x, uv.y]
-                                });
-                                PickTile {
-                                    path: path.clone(),
-                                    response: ui.interact(
-                                        rect,
-                                        egui::Id::unique(path),
-                                        egui::Sense::click_and_drag(),
-                                    ),
-                                    uv: uv.filter(|_| !self.stale.contains(path)),
-                                    allowed: true,
-                                }
-                            })
-                            .collect();
-                        let (_, request) = pick_on_photo(ui, &tiles, &mut self.photos);
-                        self.requests.extend(request);
-                    });
-                },
-            )
+            .run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let pointer = ctx.input(|i| i.pointer.interact_pos());
+                    let tiles: Vec<_> = paths
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, path)| !self.hidden.contains(path))
+                        .map(|(index, path)| {
+                            let rect = Self::rect(index);
+                            let uv = pointer.filter(|pos| rect.contains(*pos)).map(|pos| {
+                                let uv = (pos - rect.min) / TILE;
+                                [uv.x, uv.y]
+                            });
+                            PickTile {
+                                path: path.clone(),
+                                response: ui.interact(
+                                    rect,
+                                    egui::Id::unique(path),
+                                    egui::Sense::click_and_drag(),
+                                ),
+                                uv: uv.filter(|_| !self.stale.contains(path)),
+                                allowed: true,
+                            }
+                        })
+                        .collect();
+                    let (_, request) = pick_on_photo(ui, &tiles, &mut self.photos);
+                    self.requests.extend(request);
+                });
+            })
             .discard_textures();
+        self.photos
+            .runtime
+            .end_input(&ctx, &mut self.photos.session);
         self.cursor = output.platform_output.cursor_icon;
     }
 
@@ -294,9 +325,10 @@ fn a_pending_white_balance_pick_preserves_a_recipients_new_bias() {
     let mut tiles = Tiles::new(vec![sampled.clone(), Recipe::default()]);
     editor::white_balance::toggle(&tiles.ctx);
     tiles.click(tiles.center(&tiles.path(0)));
-    tiles
-        .photos
-        .edit(vec![Edit::set(field::WHITE_BALANCE_BIAS, &bias)]);
+    tiles.photos.edit(
+        crate::multi_edit_runtime::Interaction::Command,
+        vec![Edit::set(field::WHITE_BALANCE_BIAS, &bias)],
+    );
     assert_eq!(tiles.settings(0), &sampled);
     assert_eq!(tiles.settings(1).white_balance_bias, bias);
     editor::white_balance::receive(&tiles.ctx, &tiles.reply(neutral()));
@@ -314,9 +346,10 @@ fn a_pending_dehaze_pick_preserves_a_recipients_new_shadow() {
     let mut tiles = Tiles::new(vec![sampled.clone(), Recipe::default()]);
     editor::dehaze::toggle(&tiles.ctx);
     tiles.click(tiles.center(&tiles.path(0)));
-    tiles
-        .photos
-        .edit(vec![Edit::set(field::DEHAZE_SHADOW, &shadow)]);
+    tiles.photos.edit(
+        crate::multi_edit_runtime::Interaction::Command,
+        vec![Edit::set(field::DEHAZE_SHADOW, &shadow)],
+    );
     assert_eq!(tiles.settings(0), &sampled);
     assert_eq!(tiles.settings(1).dehaze.shadow, shadow);
     let reply = tiles.reply(ColorRangeSample {
@@ -424,9 +457,9 @@ fn a_photo_leaving_mid_gesture_frees_the_tool_for_another_photo() {
 }
 
 #[test]
-fn a_pick_waits_until_every_editing_photo_is_rendered() {
+fn a_pick_waits_for_camera_metadata_on_every_recipient() {
     let mut tiles = Tiles::new(vec![Recipe::default(); 2]);
-    tiles.photos.runtime.unrendered(&tiles.path(1));
+    tiles.photos.runtime.without_metadata(&tiles.path(1));
     editor::white_balance::toggle(&tiles.ctx);
     let pos = tiles.center(&tiles.path(0));
     tiles.hover(pos);
@@ -646,4 +679,32 @@ fn a_press_and_release_in_one_frame_pick_once() {
         assert_eq!(tiles.requests.len(), 1, "{tool:?}");
         assert_eq!(selected(&tiles.ctx), Tool::Pointer, "{tool:?}");
     }
+}
+
+#[test]
+fn escape_cancels_the_sampled_drag_and_returns_to_navigation() {
+    let mut tiles = Tiles::new(vec![Recipe::default()]);
+    editor::direct_color::toggle(&tiles.ctx);
+    let anchor = tiles.center(&tiles.path(0));
+    tiles.hover(anchor);
+    tiles.press(anchor, true);
+    let reply = tiles.reply([1., 0., 0., 0., 0., 0., 0., 0.].into());
+    editor::direct_color::receive(&tiles.ctx, reply);
+    tiles.hover(anchor + egui::vec2(60., 0.));
+    assert!(tiles.settings(0).photographic.color_editor.bands[0].hue > 0.);
+    tiles.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    tiles.press(anchor, false);
+    assert!(tiles.settings(0) == &Recipe::default());
+    assert!(tiles
+        .photos
+        .session
+        .requested_settings(&tiles.path(0))
+        .is_none());
+    assert!(selects_photos(&tiles.ctx));
 }

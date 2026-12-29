@@ -22,6 +22,7 @@ read_when: "Read first when entering the repository."
 - Simplicity and coherence come first. Before adding a copy of a value, a second path or a special case, read [keep one owner and one path](./docs/architecture/principles.md#keep-one-owner-and-one-path) and its examples.
 - Aim for a few simple, general primitives that features compose, not a mechanism per feature. Read [build features from a few general primitives](./docs/architecture/principles.md#build-features-from-a-few-general-primitives). Tock passes hold the implementation to that standard.
 - Choose the simplest architecture that meets current needs. Add complexity when actual work demonstrates its value.
+- Justify each edge case before pursuing it. Describe the real workflow, the harm to the user and why its likelihood or severity warrants the work. A possible sequence of inputs alone is insufficient. Prefer an existing general rule. Record the justification for any dedicated test or special handling in the plan or review. Leave unjustified cases out.
 - Write the simplest code that does the job in the most obvious, least surprising way. Lines are a maintenance burden, but overly dense code is hard to read. Do as little as is needed and keep it readable.
 - Comment only to explain a non-obvious choice: the why, not the what.
 - Name things precisely for what the code actually does.

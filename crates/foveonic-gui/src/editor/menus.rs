@@ -24,6 +24,11 @@ struct Save {
 /// Shown on actions that read one photo's recipe while several are edited.
 pub const ONE_PHOTO_ONLY: &str = "Available when editing one photo.";
 
+fn participants(ctx: &egui::Context, scope: Scope) -> panel::Targets {
+    panel::Targets::current(ctx)
+        .filter(|target| target.camera.is_some() && scope.applies_to(&target.settings))
+}
+
 /// Overlay the reset and menu buttons before the section drag grip.
 pub fn header(ui: &mut egui::Ui, scope: Scope, rect: egui::Rect, library: &Library) {
     let side = crate::widgets::ControlSize::Medium.side();
@@ -44,19 +49,15 @@ pub fn header(ui: &mut egui::Ui, scope: Scope, rect: egui::Rect, library: &Libra
         format!("recipe actions {scope:?}"),
         panel::selection_id(ui.ctx()),
     )));
-    let defaults_ready = panel::all_defaults_ready(ui.ctx());
+    let targets = participants(ui.ctx(), scope);
     let tone = scope == Scope::Tool(Section::Tone);
-    let clipping = scope == Scope::All
-        && panel::Targets::current(ui.ctx())
-            .iter()
-            .any(|t| t.offers(panel::field::PREVENT_COLOR_CLIPPING.field.id()));
-    if !defaults_ready && !tone && !clipping && !calibration_available(ui, scope) {
+    if targets.is_empty() && !tone {
         ui.disable();
     }
     ui.set_min_size(bounds.size());
     ui.spacing_mut().item_spacing.x = gap;
     ui.horizontal(|ui| {
-        ui.add_enabled_ui(defaults_ready, |ui| {
+        ui.add_enabled_ui(!targets.is_empty(), |ui| {
             let (r, response) =
                 ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
             crate::widgets::paint(ui, &response, false);
@@ -87,7 +88,11 @@ pub fn header(ui: &mut egui::Ui, scope: Scope, rect: egui::Rect, library: &Libra
             if response.clicked() {
                 panel::command(
                     ui.ctx(),
-                    Action::Reset(scope, ui.input(|i| i.modifiers.alt)),
+                    Action::Reset {
+                        scope,
+                        camera: ui.input(|i| i.modifiers.alt),
+                        paths: targets.paths(),
+                    },
                 );
             }
             response.on_hover_text("Reset to defaults · Option/Alt-click for camera As Shot");
@@ -95,7 +100,7 @@ pub fn header(ui: &mut egui::Ui, scope: Scope, rect: egui::Rect, library: &Libra
         let menu = crate::widgets::menu_button(
             ui,
             egui::Button::new("").min_size(egui::Vec2::splat(side)),
-            |ui| menu(ui, scope, library),
+            |ui| menu(ui, scope, library, &targets),
         )
         .response;
         if scope == Scope::All {
@@ -119,17 +124,16 @@ pub fn header(ui: &mut egui::Ui, scope: Scope, rect: egui::Rect, library: &Libra
     });
 }
 
-fn calibration_available(ui: &egui::Ui, scope: Scope) -> bool {
+fn calibration_available(targets: &panel::Targets, scope: Scope) -> bool {
     scope == Scope::Tool(Section::Noise)
-        && panel::Targets::current(ui.ctx()).iter().any(|target| {
+        && targets.iter().any(|target| {
             target.camera.as_ref().is_some_and(|camera| {
                 foveonic::render::family(camera.record().family).uses_cap_calibration()
             })
         })
 }
 
-fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library) {
-    let targets = panel::Targets::current(ui.ctx());
+fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library, targets: &panel::Targets) {
     let tone = scope == Scope::Tool(Section::Tone);
     if tone {
         if ui.button("Adaptive limits…").clicked() {
@@ -137,10 +141,10 @@ fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library) {
             ui.close_kind(egui::UiKind::Menu);
         }
         ui.separator();
-        crate::controls::source_menu(ui, &targets);
+        crate::controls::source_menu(ui, targets);
     }
     if scope == Scope::All {
-        crate::controls::saturation::clipping_policy(ui, &targets);
+        crate::controls::saturation::clipping_policy(ui, targets);
     }
     let families: Vec<_> = ProcessingFamily::ALL
         .into_iter()
@@ -152,12 +156,12 @@ fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library) {
             })
         })
         .collect();
-    let calibration = calibration_available(ui, scope);
+    let calibration = calibration_available(targets, scope);
     if calibration && ui.button("Calibrate noise…").clicked() {
         panel::command(ui.ctx(), Action::NoiseCalibration);
         ui.close_kind(egui::UiKind::Menu);
     }
-    if !panel::all_defaults_ready(ui.ctx()) {
+    if targets.is_empty() {
         return;
     }
     if scope == Scope::All {
@@ -173,7 +177,14 @@ fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library) {
             let response = ui.button(&preset.name);
             crate::automation::button(&preset.name, &response);
             if response.clicked() {
-                panel::command(ui.ctx(), Action::Apply(scope, preset.entries.clone()));
+                panel::command(
+                    ui.ctx(),
+                    Action::Apply {
+                        scope,
+                        entries: preset.entries.clone(),
+                        paths: targets.paths(),
+                    },
+                );
                 ui.close_kind(egui::UiKind::Menu);
             }
             if ui
@@ -189,6 +200,7 @@ fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library) {
     if tone || calibration || has_presets {
         ui.separator();
     }
+    let single = panel::Targets::current(ui.ctx()).single().is_some();
     let default_title = match families.as_slice() {
         [family] => format!(
             "Set as default for {}",
@@ -201,7 +213,7 @@ fn menu(ui: &mut egui::Ui, scope: Scope, library: &Library) {
         (default_title.as_str(), Action::Default(scope)),
     ] {
         let response = ui
-            .add_enabled(targets.single().is_some(), egui::Button::new(title))
+            .add_enabled(single, egui::Button::new(title))
             .on_disabled_hover_text(ONE_PHOTO_ONLY);
         crate::automation::button(title, &response);
         if response.clicked() {
@@ -414,7 +426,12 @@ mod tests {
                                 crate::automation::begin_frame(&ctx);
                                 runtime.begin_panel(&ctx, &|_| None);
                                 egui::CentralPanel::default().show(ui, |ui| {
-                                    menu(ui, Scope::All, &library);
+                                    menu(
+                                        ui,
+                                        Scope::All,
+                                        &library,
+                                        &participants(ui.ctx(), Scope::All),
+                                    );
                                 });
                             },
                         )
@@ -431,7 +448,7 @@ mod tests {
                         assert_eq!(checkbox.checked, (initial.len() == 1).then_some(true));
                     }
                     for action in panel::finish_panel(&ctx) {
-                        let Action::Fields { paths, edits } = action else {
+                        let Action::Fields { paths, edits, .. } = action else {
                             panic!("unexpected menu action")
                         };
                         runtime.edit_rendered(&paths, &Change::Fields(edits), &|_| None);
@@ -508,7 +525,12 @@ mod tests {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            menu(ui, Scope::All, &library);
+                            menu(
+                                ui,
+                                Scope::All,
+                                &library,
+                                &participants(ui.ctx(), Scope::All),
+                            );
                         });
                     },
                 )
@@ -610,7 +632,7 @@ mod tests {
                     .discard_textures();
             }
             assert!(
-                matches!(panel::finish_panel(&ctx).collect::<Vec<_>>().as_slice(), [Action::Reset(Scope::All, camera)] if *camera == alt)
+                matches!(panel::finish_panel(&ctx).collect::<Vec<_>>().as_slice(), [Action::Reset{scope:Scope::All, camera,..}] if *camera == alt)
             );
         }
     }

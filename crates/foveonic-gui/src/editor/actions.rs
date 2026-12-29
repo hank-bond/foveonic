@@ -2,7 +2,7 @@
 
 use super::Scope;
 use crate::{
-    multi_edit_runtime::{Change, Runtime},
+    multi_edit_runtime::{Change, Interaction, Runtime},
     App,
 };
 use foveonic::render::{
@@ -16,11 +16,20 @@ use std::path::PathBuf;
 #[derive(Clone)]
 pub enum Action {
     Fields {
+        interaction: Interaction,
         paths: Vec<PathBuf>,
         edits: Vec<crate::multi_edit_controls::Edit>,
     },
-    Reset(Scope, bool),
-    Apply(Scope, Entries),
+    Reset {
+        scope: Scope,
+        camera: bool,
+        paths: Vec<PathBuf>,
+    },
+    Apply {
+        scope: Scope,
+        entries: Entries,
+        paths: Vec<PathBuf>,
+    },
     Save(Scope),
     Default(Scope),
     ClearDefaults(foveonic::source::ProcessingFamily),
@@ -35,33 +44,61 @@ impl App {
         action: Action,
     ) -> bool {
         match action {
-            Action::Fields { paths, edits } => {
+            Action::Fields {
+                interaction,
+                paths,
+                edits,
+            } => {
                 ctx.request_repaint();
-                return self.edit_paths(&paths, &Change::Fields(edits));
+                return self.change_paths(interaction, &paths, &Change::Fields(edits));
             }
-            Action::Reset(scope, camera) => {
+            Action::Reset {
+                scope,
+                camera,
+                paths,
+            } => {
                 if matches!(scope, Scope::All | Scope::Tool(super::Section::Dehaze)) {
                     super::dehaze::exit(ctx);
                 }
-                return self.reset_editing(scope, camera);
+                let defaults = (!camera).then_some(&self.preferences.value.shared.editor.defaults);
+                return match self.multi_edit.reset(
+                    &paths,
+                    scope,
+                    defaults,
+                    &|p| self.browser.record(p),
+                    &mut self.sidecars,
+                ) {
+                    Ok(edited) => self.finish_edit(edited),
+                    Err(error) => {
+                        self.fail(error.to_string());
+                        false
+                    }
+                };
             }
-            Action::Apply(scope, entries) => {
-                return self.edit_editing(&Change::Apply {
-                    entries,
-                    within: Some(scope),
-                });
+            Action::Apply {
+                scope,
+                entries,
+                paths,
+            } => {
+                return self.edit_paths(
+                    &paths,
+                    &Change::Apply {
+                        entries,
+                        within: Some(scope),
+                    },
+                );
             }
             Action::Save(scope) | Action::Default(scope) => {
                 let [path] = self.edit_selection.paths() else {
                     return false;
                 };
-                let (Some(settings), Some(metadata)) = (
+                let (Some(settings), Some(record)) = (
                     self.multi_edit.settings(path),
-                    self.multi_edit.metadata(path),
+                    self.multi_edit.record(path, self.browser.record(path)),
                 ) else {
                     return false;
                 };
-                let family = metadata.record.family;
+                let family = record.family;
                 if matches!(action, Action::Save(_)) {
                     self.editor_ui.start_save(family, scope, settings);
                 } else {
@@ -89,20 +126,6 @@ impl App {
             Action::NoiseCalibration => self.noise_calibration.open = true,
         }
         false
-    }
-
-    /// Reset every editing photo to its own camera values or editor defaults.
-    fn reset_editing(&mut self, scope: Scope, camera: bool) -> bool {
-        let paths = self.edit_selection.paths().to_vec();
-        let defaults = (!camera).then_some(&self.preferences.value.shared.editor.defaults);
-        let baselines = match reset_baselines(&self.multi_edit, defaults, &paths, scope) {
-            Ok(baselines) => baselines,
-            Err(error) => {
-                self.fail(error.to_string());
-                return false;
-            }
-        };
-        self.reset_paths(&paths, baselines, scope)
     }
 }
 
@@ -137,20 +160,21 @@ pub(crate) fn reset_recipe(
 
 /// Each photo's reset baseline as entries: its own camera values, under the
 /// editor `defaults` when given. A section reset keeps the photo's rendering
-/// choice. Empty unless every photo has been rendered.
-fn reset_baselines(
+/// choice. Resolve the full group before applying any changes.
+pub(crate) fn reset_baselines(
     photos: &Runtime,
+    summary: crate::multi_edit_runtime::SummaryOf,
     defaults: Option<&foveonic::render::RecipeDefaults>,
     paths: &[PathBuf],
     scope: Scope,
 ) -> foveonic::source::Result<Vec<Entries>> {
     let mut baselines = Vec::with_capacity(paths.len());
     for path in paths {
-        let (Some(metadata), Some(settings)) = (photos.metadata(path), photos.settings(path))
+        let (Some(record), Some(settings)) =
+            (photos.record(path, summary(path)), photos.settings(path))
         else {
             return Ok(Vec::new());
         };
-        let record = &metadata.record;
         if !scope.applies_to(settings) {
             baselines.push(Entries::new());
             continue;

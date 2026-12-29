@@ -386,10 +386,10 @@ mod tests {
                 assert!(Instant::now() < deadline, "folder discovery timed out");
                 thread::yield_now();
             }
-            assert!(crate::next_folder(&loader, &mut edits).is_none());
+            assert!(crate::next_folder(&loader, &mut editor.photos, &mut edits).is_none());
             let opened = loop {
                 edits.receive();
-                if let Some(ready) = crate::next_folder(&loader, &mut edits) {
+                if let Some(ready) = crate::next_folder(&loader, &mut editor.photos, &mut edits) {
                     break ready;
                 }
                 assert!(Instant::now() < deadline, "folder stayed blocked");
@@ -402,7 +402,7 @@ mod tests {
                 (from == Browse).then_some(1.7),
                 "{from:?} to {to:?}"
             );
-            edits.commit(false);
+
             drop(edits);
             if from == Import {
                 assert!(!foveonic::sidecar::path(&photo).exists());

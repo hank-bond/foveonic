@@ -1,6 +1,10 @@
 //! Owns bounded photo settings and images with independent editing selection and render demand.
 
-use crate::{browser::Summary, editor::Scope, multi_edit_controls};
+use crate::{
+    browser::Summary,
+    editor::Scope,
+    multi_edit_controls::{self, Camera},
+};
 #[path = "sidecars.rs"]
 pub(crate) mod sidecars;
 use foveonic::{
@@ -31,6 +35,13 @@ pub struct Edited {
 }
 
 impl Edited {
+    fn replace(&mut self, path: &Path, photo: &mut Photo, settings: Recipe) {
+        if !crate::rendering::matching::same_recipe(photo.settings.as_ref().unwrap(), &settings) {
+            self.changed_previews.push(path.to_owned());
+        }
+        photo.set_settings(settings);
+    }
+
     pub fn render_changed(&self) -> bool {
         !self.changed_previews.is_empty()
     }
@@ -135,6 +146,17 @@ impl Photo {
         self.metadata.as_ref().map(|m| &m.record).or(summary)
     }
 
+    fn camera(&self, summary: Option<&MetadataSummary>) -> Option<Camera> {
+        let record = self.record(summary)?;
+        if !foveonic::render::family(record.family).editing_available(self.metadata.as_deref()) {
+            return None;
+        }
+        Some(match &self.metadata {
+            Some(metadata) => Camera::Full(metadata.clone()),
+            None => Camera::Summary(Box::new(record.clone())),
+        })
+    }
+
     fn numeric_settings(&self, record: Option<&MetadataSummary>) -> Recipe {
         let mut values = foveonic::render::numeric_settings(
             self.settings.as_ref().unwrap(),
@@ -196,8 +218,32 @@ pub enum Change {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Interaction {
+    Command,
+    Drag,
+}
+
+impl Interaction {
+    pub fn pointer(ctx: &eframe::egui::Context) -> Self {
+        if ctx.input(|input| input.pointer.primary_down() || input.pointer.primary_released()) {
+            Self::Drag
+        } else {
+            Self::Command
+        }
+    }
+}
+
+#[derive(Default)]
+struct Gesture {
+    originals: BTreeMap<PathBuf, Box<Recipe>>,
+    // A cancelled or interrupted press cannot start another edit until release.
+    interrupted: bool,
+}
+
 #[derive(Default)]
 pub struct Runtime {
+    gesture: Gesture,
     editing_paths: Vec<PathBuf>,
     /// Photos the viewport draws. Their settings are loaded so they can render.
     viewport: Vec<PathBuf>,
@@ -242,6 +288,7 @@ impl Runtime {
         if self.editing_paths == paths && self.viewport == viewport && self.photos.len() <= limit {
             return false;
         }
+        self.finish_drag(sidecars);
         self.editing_paths = paths.to_vec();
         self.viewport = viewport.to_vec();
         for path in &loaded {
@@ -306,7 +353,14 @@ impl Runtime {
     pub fn ready(&self) -> bool {
         self.targets().all(|photo| photo.settings.is_some())
     }
-    pub fn editable_ready(&self) -> bool {
+    pub fn can_sample(&self) -> bool {
+        !self.editing_paths.is_empty()
+            && self
+                .targets()
+                .all(|photo| photo.settings.is_some() && photo.camera(None).is_some())
+    }
+    /// Smoke checks wait for preparation, even when an individual edit can start earlier.
+    pub fn defaults_prepared(&self) -> bool {
         self.ready() && self.targets().all(|photo| photo.defaults.is_some())
     }
     #[cfg(test)]
@@ -331,49 +385,46 @@ impl Runtime {
     /// Start collecting the editing panel's edits, with what its controls need
     /// to know about every editing photo.
     pub fn begin_panel(&self, ctx: &eframe::egui::Context, summary_of: SummaryOf<'_>) {
-        use multi_edit_controls::Camera;
         crate::editor::advanced_color::sync_selection(ctx, &self.editing_paths);
-        let targets =
-            self.editing_paths
-                .iter()
-                .map(|path| {
-                    let photo = &self.photos[path];
-                    let settings = photo.settings.as_ref()?;
-                    let camera = match &photo.metadata {
-                        Some(metadata) => Some(Camera::Full(metadata.clone())),
-                        None => summary_of(path)
-                            .map(|summary| Camera::Summary(Box::new(summary.clone()))),
-                    }
-                    .filter(|camera| {
-                        foveonic::render::family(camera.record().family)
-                            .editing_available(photo.metadata.as_deref())
-                    });
-                    let numeric = photo.numeric_settings(camera.as_ref().map(Camera::record));
-                    let mut target =
-                        multi_edit_controls::Target::new(path.clone(), settings.clone(), &numeric);
-                    target.defaults_ready = camera.is_some() && photo.defaults.is_some();
-                    target.camera = camera;
-                    target.automatic = controls::CONTROLS
-                        .iter()
-                        .filter_map(|control| {
-                            let (on, value) = control.automatic_number(
-                                settings,
-                                target.camera.as_ref()?.record(),
-                                photo.defaults.as_ref(),
-                            )?;
-                            Some((
-                                control.id.to_owned(),
-                                multi_edit_controls::AutomaticValue {
-                                    on,
-                                    value: value.map(f64::from),
-                                },
-                            ))
-                        })
-                        .collect();
-                    Some(Arc::new(target))
-                })
-                .collect::<Option<Vec<_>>>();
+        let targets = self
+            .editing_paths
+            .iter()
+            .map(|path| {
+                let photo = &self.photos[path];
+                let settings = photo.settings.as_ref()?;
+                let camera = photo.camera(summary_of(path));
+                let numeric = photo.numeric_settings(camera.as_ref().map(Camera::record));
+                let mut target =
+                    multi_edit_controls::Target::new(path.clone(), settings.clone(), &numeric);
+                target.camera = camera;
+                target.automatic = controls::CONTROLS
+                    .iter()
+                    .filter_map(|control| {
+                        let (on, value) = control.automatic_number(
+                            settings,
+                            target.camera.as_ref()?.record(),
+                            photo.defaults.as_ref(),
+                        )?;
+                        Some((
+                            control.id.to_owned(),
+                            multi_edit_controls::AutomaticValue {
+                                on,
+                                value: value.map(f64::from),
+                            },
+                        ))
+                    })
+                    .collect();
+                Some(Arc::new(target))
+            })
+            .collect::<Option<Vec<_>>>();
         multi_edit_controls::begin(ctx, targets.unwrap_or_default());
+    }
+    pub fn record<'a>(
+        &'a self,
+        path: &Path,
+        summary: Option<&'a MetadataSummary>,
+    ) -> Option<&'a MetadataSummary> {
+        self.photos.get(path)?.record(summary)
     }
     pub fn metadata(&self, path: &Path) -> Option<Arc<Metadata>> {
         let photo = self.photos.get(path)?;
@@ -390,6 +441,111 @@ impl Runtime {
         summary_of: SummaryOf<'_>,
         sidecars: &mut sidecars::Session,
     ) -> Edited {
+        self.change(Interaction::Command, paths, change, summary_of, sidecars)
+    }
+
+    pub(crate) fn reset(
+        &mut self,
+        paths: &[PathBuf],
+        scope: Scope,
+        defaults: Option<&foveonic::render::RecipeDefaults>,
+        summary: SummaryOf,
+        sidecars: &mut sidecars::Session,
+    ) -> foveonic::source::Result<Edited> {
+        let baselines = crate::editor::reset_baselines(self, summary, defaults, paths, scope)?;
+        let mut result = Edited::default();
+        for (path, entries) in paths.iter().zip(baselines) {
+            let change = Change::Apply {
+                entries,
+                within: Some(scope),
+            };
+            let edited = self.edit(std::slice::from_ref(path), &change, summary, sidecars);
+            result.kept.extend(edited.kept);
+            result.changed_previews.extend(edited.changed_previews);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn finish_drag(&mut self, sidecars: &mut sidecars::Session) {
+        if self.gesture.originals.is_empty() {
+            return;
+        }
+        self.gesture.interrupted = true;
+        for (path, start) in std::mem::take(&mut self.gesture.originals) {
+            let live = self.settings(&path).unwrap();
+            if live != start.as_ref() {
+                sidecars.commit(path, live.clone());
+            }
+        }
+    }
+
+    pub(crate) fn begin_input(
+        &mut self,
+        input: &eframe::egui::RawInput,
+        sidecars: &mut sidecars::Session,
+    ) -> Edited {
+        use eframe::egui::{Event, Key, PointerButton};
+        let mut edited = Edited::default();
+        let mut released = false;
+        for event in &input.events {
+            match event {
+                Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed,
+                    ..
+                } => {
+                    released = !pressed;
+                    // The widgets can still supply a last value on release. A new
+                    // press, even in this frame, always starts a separate edit.
+                    if *pressed {
+                        self.finish_drag(sidecars);
+                        self.gesture.interrupted = false;
+                    }
+                }
+                Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                } if !released && !self.gesture.originals.is_empty() => {
+                    self.gesture.interrupted = true;
+                    for (path, start) in std::mem::take(&mut self.gesture.originals) {
+                        self.photos.get_mut(&path).unwrap().set_settings(*start);
+                        edited.changed_previews.push(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+        edited
+    }
+
+    pub(crate) fn end_input(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        sidecars: &mut sidecars::Session,
+    ) {
+        let (held, focused) = ctx.input(|i| (i.pointer.primary_down(), i.focused));
+        if !held || !focused {
+            self.finish_drag(sidecars);
+            if !held {
+                self.gesture.interrupted = false;
+            }
+        }
+    }
+
+    pub(crate) fn change(
+        &mut self,
+        interaction: Interaction,
+        paths: &[PathBuf],
+        change: &Change,
+        summary_of: SummaryOf<'_>,
+        sidecars: &mut sidecars::Session,
+    ) -> Edited {
+        match interaction {
+            Interaction::Command => self.finish_drag(sidecars),
+            Interaction::Drag if self.gesture.interrupted => return Edited::default(),
+            Interaction::Drag => {}
+        }
         let mut edited = Edited::default();
         if paths.is_empty() || paths.iter().any(|path| self.settings(path).is_none()) {
             return edited;
@@ -459,17 +615,21 @@ impl Runtime {
                 .kept
                 .extend(skipped.into_iter().map(|skip| (path.clone(), skip)));
             if &settings != before {
-                sidecars.apply(path.clone(), settings.clone());
-                if !crate::rendering::matching::same_recipe(before, &settings) {
-                    edited.changed_previews.push(path.clone());
+                match interaction {
+                    Interaction::Command => sidecars.commit(path.clone(), settings.clone()),
+                    Interaction::Drag => {
+                        self.gesture
+                            .originals
+                            .entry(path.clone())
+                            .or_insert_with(|| Box::new(before.clone()));
+                    }
                 }
-                photo.set_settings(settings);
+                edited.replace(path, photo, settings);
             }
         }
         edited
     }
-    /// Give `paths` control entries: loaded photos through `edit`, the rest
-    /// through the writer, which applies them to each photo's saved settings.
+    /// Paste immediately on loaded photos. Keep the other targets out of the viewport cache.
     fn apply(
         &mut self,
         paths: &[PathBuf],
@@ -477,26 +637,31 @@ impl Runtime {
         summary_of: SummaryOf<'_>,
         sidecars: &mut sidecars::Session,
     ) -> Edited {
-        let mut loaded = Vec::new();
+        self.finish_drag(sidecars);
+        let mut edited = Edited::default();
+        let entries = Arc::new(entries.clone());
         for path in paths {
-            if self.settings(path).is_none() {
-                sidecars.apply_unloaded(path.clone(), entries.clone());
-            } else if self.photos[path].record(summary_of(path)).is_some() {
-                loaded.push(path.clone());
-            } else {
+            let Some(photo) = self.photos.get_mut(path).filter(|p| p.settings.is_some()) else {
+                sidecars.queue_paste(path, entries.clone());
+                continue;
+            };
+            let Some(record) = photo.record(summary_of(path)) else {
                 sidecars.paste.warnings.push(format!(
                     "{}: Cannot paste settings without camera metadata",
                     path.display()
                 ));
+                continue;
+            };
+            if let Some(next) = paste(
+                path,
+                photo.settings.as_ref().unwrap(),
+                record,
+                &entries,
+                sidecars,
+            ) {
+                edited.replace(path, photo, next);
             }
         }
-        let change = Change::Apply {
-            entries: entries.clone(),
-            within: None,
-        };
-        let mut edited = self.edit(&loaded, &change, summary_of, sidecars);
-        sidecars.paste.applied.extend(loaded);
-        sidecars.paste.kept.append(&mut edited.kept);
         edited
     }
     /// The photo's settings are loaded or loading, so it can render.
@@ -546,7 +711,8 @@ impl Runtime {
     pub fn estimate(&self, path: &Path) -> Option<[f32; 3]> {
         self.photos.get(path)?.estimate()
     }
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, sidecars: &mut sidecars::Session) {
+        self.finish_drag(sidecars);
         *self = Self::default();
     }
     /// Reload every photo's settings, as when a folder is opened.
@@ -577,6 +743,27 @@ pub fn apply_within(
             controls::apply(&held, settings, record)
         }
     }
+}
+
+/// Apply one paste to one prepared recipe. Only a change needs a snapshot.
+fn paste(
+    path: &Path,
+    current: &Recipe,
+    record: &MetadataSummary,
+    entries: &Entries,
+    sidecars: &mut sidecars::Session,
+) -> Option<Recipe> {
+    let (next, kept) = apply_within(entries, None, current, record);
+    sidecars.paste.applied.insert(path.to_owned());
+    sidecars
+        .paste
+        .kept
+        .extend(kept.into_iter().map(|skip| (path.to_owned(), skip)));
+    if &next == current {
+        return None;
+    }
+    sidecars.commit(path.to_owned(), next.clone());
+    Some(next)
 }
 
 /// The photos whose settings stay loaded: the editing selection, then the
@@ -620,7 +807,17 @@ pub(crate) fn control_range(
 impl crate::App {
     /// Apply a change to these photos and drop their previews when it shows.
     pub(crate) fn edit_paths(&mut self, paths: &[PathBuf], change: &Change) -> bool {
-        let edited = self.multi_edit.edit(
+        self.change_paths(Interaction::Command, paths, change)
+    }
+
+    pub(crate) fn change_paths(
+        &mut self,
+        interaction: Interaction,
+        paths: &[PathBuf],
+        change: &Change,
+    ) -> bool {
+        let edited = self.multi_edit.change(
+            interaction,
             paths,
             change,
             &|path| self.browser.record(path),
@@ -629,31 +826,7 @@ impl crate::App {
         self.finish_edit(edited)
     }
 
-    pub(crate) fn reset_paths(
-        &mut self,
-        paths: &[PathBuf],
-        baselines: Vec<Entries>,
-        scope: Scope,
-    ) -> bool {
-        let mut result = Edited::default();
-        for (path, entries) in paths.iter().zip(baselines) {
-            let change = Change::Apply {
-                entries,
-                within: Some(scope),
-            };
-            let edited = self.multi_edit.edit(
-                std::slice::from_ref(path),
-                &change,
-                &|path| self.browser.record(path),
-                &mut self.sidecars,
-            );
-            result.kept.extend(edited.kept);
-            result.changed_previews.extend(edited.changed_previews);
-        }
-        self.finish_edit(result)
-    }
-
-    fn finish_edit(&mut self, edited: Edited) -> bool {
+    pub(crate) fn finish_edit(&mut self, edited: Edited) -> bool {
         self.report_kept(&edited.kept);
         for path in &edited.changed_previews {
             self.previews.invalidate_path(path);
@@ -773,7 +946,11 @@ impl Runtime {
         }
         runtime
     }
-    /// The recipe is available while metadata is pending.
+    pub(crate) fn without_metadata(&mut self, path: &Path) {
+        let photo = self.photos.get_mut(path).unwrap();
+        photo.metadata = None;
+        photo.prepare_defaults();
+    }
     pub(crate) fn unrendered(&mut self, path: &Path) {
         self.photos.get_mut(path).unwrap().defaults = None;
     }
@@ -792,13 +969,6 @@ mod tests {
     /// A Merrill photo's recipe as copied: its entries.
     fn copied(settings: &Recipe) -> Entries {
         controls::entries(settings, ProcessingFamily::Merrill)
-    }
-    /// A paste of a Merrill photo's recipe.
-    fn paste(settings: &Recipe) -> Change {
-        Change::Apply {
-            entries: copied(settings),
-            within: None,
-        }
     }
     /// A preset made from one section of a Merrill photo's recipe.
     fn preset(section: Section, settings: &Recipe) -> Change {
@@ -945,7 +1115,7 @@ mod tests {
         runtime
     }
 
-    /// The writer builds settings for the photo's family as they load, so
+    /// The session prepares settings for the photo's family as they load, so
     /// the runtime only waits for the summary. A file whose summary cannot
     /// be read still loads, so its render can report why it fails.
     #[test]
@@ -958,7 +1128,7 @@ mod tests {
             exposure: 0.5,
             ..Default::default()
         };
-        sidecars.apply(a.clone(), saved.clone());
+        sidecars.commit(a.clone(), saved.clone());
         sidecars.resolve_settings(std::slice::from_ref(&a));
         runtime.resolve(|_| Summary::Pending, &mut sidecars);
         assert_eq!(runtime.settings(&a), None, "settings wait for the summary");
@@ -968,7 +1138,7 @@ mod tests {
 
         let unreadable = PathBuf::from("unreadable.x3f");
         runtime.photos.insert(unreadable.clone(), Box::default());
-        sidecars.apply(unreadable.clone(), saved.clone());
+        sidecars.commit(unreadable.clone(), saved.clone());
         sidecars.resolve_settings(std::slice::from_ref(&unreadable));
         runtime.resolve(|_| Summary::Unreadable, &mut sidecars);
         assert_eq!(runtime.settings(&unreadable), Some(&saved));
@@ -1071,14 +1241,14 @@ mod tests {
             saturation: 0.25,
             ..Default::default()
         };
-        let replace = paste(&pasted);
+        let replace = copied(&pasted);
         assert!(runtime
-            .edit(&paths[1..], &replace, merrill, &mut sidecars)
+            .apply(&paths[1..], &replace, merrill, &mut sidecars)
             .render_changed());
         assert_eq!(runtime.settings(&paths[1]), Some(&pasted));
         assert!(
             !runtime
-                .edit(&paths[1..], &replace, merrill, &mut sidecars)
+                .apply(&paths[1..], &replace, merrill, &mut sidecars)
                 .render_changed(),
             "the same recipe changes nothing"
         );
@@ -1095,7 +1265,8 @@ mod tests {
         let merrill: SummaryOf = &|_| Some(&merrill);
         let mut pasted = Recipe::new("AutoLSP", "Cinema");
         pasted.exposure = 0.5;
-        let edited = runtime.edit(&paths, &paste(&pasted), merrill, &mut sidecars);
+        runtime.apply(&paths, &copied(&pasted), merrill, &mut sidecars);
+        let (_, kept) = applied(&mut sidecars);
         for (path, white_balance) in paths.iter().zip(["Sunlight", "Shade"]) {
             let settings = runtime.settings(path).unwrap();
             assert_eq!(settings.white_balance, white_balance);
@@ -1104,7 +1275,7 @@ mod tests {
             assert_eq!(sidecars.requested_settings(path), Some(settings));
         }
         assert_eq!(
-            kept_message(&edited.kept).unwrap(),
+            kept_message(&kept).unwrap(),
             "Kept the current white balance on 2 photos: AutoLSP is not available on their cameras. \
              Kept the current color mode on 2 photos: Cinema is not available on their cameras."
         );
@@ -1151,7 +1322,10 @@ mod tests {
                 &|_| None,
                 sidecars,
             );
-            assert!(edited.kept.is_empty(), "the writer fits it");
+            assert!(
+                edited.kept.is_empty(),
+                "the paste reports when all photos are ready"
+            );
         };
         paste(&mut sidecars, "AutoLSP", "Cinema", 0.5);
         let (first, kept) = applied(&mut sidecars);
@@ -1239,7 +1413,7 @@ mod tests {
     }
 
     /// A paste to loaded and unloaded photos reports its kept choices once
-    /// the writer has applied it to the unloaded ones, and an edit made meanwhile
+    /// the unloaded ones are ready, and an edit made meanwhile
     /// reports its own at once rather than joining the paste's.
     #[test]
     #[ignore = "originals"]
@@ -1302,7 +1476,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let pasted = paste(&merrill_only);
+        let pasted = copied(&merrill_only);
         let paths = runtime().editing_paths.clone();
         for (model, taken) in [
             (Some("SIGMA DP2 Merrill"), true),
@@ -1312,7 +1486,7 @@ mod tests {
             let mut runtime = runtime();
             let mut sidecars = session();
             let record = model.map(summary);
-            runtime.edit(&paths[..1], &pasted, &|_| record.as_ref(), &mut sidecars);
+            runtime.apply(&paths[..1], &pasted, &|_| record.as_ref(), &mut sidecars);
             let settings = runtime.settings(&paths[0]).unwrap();
             assert_eq!(
                 settings.noise.method == merrill_only.noise.method,
@@ -1436,8 +1610,8 @@ mod tests {
         assert_eq!(runtime.settings(&path), before.as_ref());
     }
 
-    /// Loaded photos take a paste at once, and the writer gives it to the
-    /// rest. One whose summary cannot be read keeps its settings.
+    /// Loaded photos take a paste immediately. A photo whose summary cannot
+    /// be read keeps its settings.
     #[test]
     fn a_paste_reaches_loaded_photos_now_and_leaves_an_unreadable_unloaded_photo_as_it_was() {
         let mut runtime = runtime();
@@ -1615,7 +1789,7 @@ mod tests {
         let mut sidecars = session();
         let inactive = PathBuf::from("inactive.x3f");
         runtime.photos.insert(inactive.clone(), Box::default());
-        assert!(runtime.editable_ready());
+        assert!(runtime.defaults_prepared());
         assert!(runtime.ready());
         assert_eq!(runtime.numeric_snapshots().len(), 2);
         assert!(apply(

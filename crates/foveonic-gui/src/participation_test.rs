@@ -156,9 +156,7 @@ fn smooth_crisp_reverses_in_one_batch_with_each_modes_own_start() {
             want[mono].detail.restoration.monochrome_smooth_crisp = Some(v);
             assert_eq!(p.batches, vec![vec![path(0), path(1)]]);
             assert_both(&p, &want);
-            for (i, s) in want.iter().enumerate() {
-                assert_eq!(p.saved(i), Some(s));
-            }
+            assert!(p.saved(0).is_none() && p.saved(1).is_none());
             point(&mut p, hi + dx * 4., None);
             want[1 - mono].detail.restoration.color_smooth_crisp = 1.;
             want[mono].detail.restoration.monochrome_smooth_crisp = Some(1.);
@@ -166,6 +164,7 @@ fn smooth_crisp_reverses_in_one_batch_with_each_modes_own_start() {
             point(&mut p, hi, None);
             point(&mut p, hi, Some(false));
             assert_both(&p, &r);
+            assert!(p.saved(0).is_none() && p.saved(1).is_none());
         }
     }
 }
@@ -1043,11 +1042,35 @@ fn noise_menu_lists_a_merrill_preset_with_either_family_focused() {
             )
             .unwrap();
         load(&mut panel);
+        summary_only(&mut panel, 1);
         let y = panel.texts("Noise")[0].y;
         panel.click(egui::pos2(PANEL_SIZE.x - 42., y));
         panel.frame(vec![]);
         assert_eq!(panel.texts("Calibrate noise…").len(), 1, "focus {focus}");
         assert_eq!(panel.texts("Merrill rows").len(), 1, "focus {focus}");
+        panel.click(panel.texts("Merrill rows")[0]);
+        let Some(crate::editor::Action::Apply {
+            scope,
+            entries,
+            paths,
+        }) = panel.actions.pop()
+        else {
+            panic!("expected a preset")
+        };
+        panel.runtime.edit(
+            &paths,
+            &Change::Apply {
+                entries,
+                within: Some(scope),
+            },
+            &|p| panel.records.get(p).map(|m| &m.record),
+            &mut panel.sidecars,
+        );
+        assert!(panel.saved(0).is_none());
+        assert_eq!(
+            panel.saved(1).unwrap().noise.method,
+            foveonic::render::MerrillNoiseMethod::MultiscaleRows
+        );
     }
 }
 
@@ -1073,9 +1096,7 @@ fn classic_speckles_mark_their_own_targets_when_noise_is_bypassed() {
 }
 
 fn summary_only(panel: &mut Panel, index: usize) {
-    let photo = panel.runtime.photos.get_mut(&path(index)).unwrap();
-    photo.metadata = None;
-    photo.prepare_defaults();
+    panel.runtime.without_metadata(&path(index));
     panel.frame(vec![]);
 }
 
@@ -1504,6 +1525,12 @@ fn a_new_exposure_press_can_share_a_frame_with_the_previous_release() {
     point(&mut p, pos + egui::vec2(30., 0.), None);
     for (i, s) in starts.iter().enumerate() {
         assert!(p.settings(i).exposure > s.exposure);
+    }
+    p.frame(vec![entry_key(egui::Key::Escape)]);
+    point(&mut p, pos, Some(false));
+    for (index, recipe) in starts.iter().enumerate() {
+        assert!(p.settings(index) == *recipe);
+        assert!(p.saved(index) == Some(recipe));
     }
 }
 
@@ -3605,7 +3632,11 @@ fn a_fast_reset_receives_the_typed_value_first_even_when_the_header_draws_first(
         panel.actions.as_slice(),
         [
             Action::Fields { .. },
-            Action::Reset(Scope::Tool(Section::Tone), false)
+            Action::Reset {
+                scope: Scope::Tool(Section::Tone),
+                camera: false,
+                ..
+            }
         ]
     ));
     for photo in 0..2 {
@@ -3619,7 +3650,7 @@ fn adaptive_limits_opens_while_photo_defaults_are_pending() {
     let mut panel = Panel::new(photos());
     load(&mut panel);
     summary_only(&mut panel, 1);
-    assert!(!panel.runtime.editable_ready());
+    assert!(!panel.runtime.defaults_prepared());
     panel.click(button_center("Tone menu"));
     panel.frame(vec![]);
     panel.click(panel.texts("Adaptive limits…")[0]);
@@ -3718,5 +3749,134 @@ fn a_picker_press_cannot_arm_a_different_photo() {
         point(&mut panel, at, Some(false));
         assert!(!crate::editor::white_balance::active(&panel.ctx), "{label}");
         assert!(!crate::editor::direct_color::active(&panel.ctx), "{label}");
+    }
+}
+
+#[test]
+fn escape_restores_each_authored_exposure_without_saving_a_preview() {
+    let mut start = photos();
+    start[0].exposure_auto = true;
+    start[1].exposure_auto = false;
+    let mut panel = Panel::new(start.clone());
+    load(&mut panel);
+    let pos = exposure_track(&panel);
+    point(&mut panel, pos, Some(true));
+    let moved = pos + egui::vec2(25., 0.);
+    point(&mut panel, moved, None);
+    assert!(!panel.settings(0).exposure_auto);
+    assert_ne!(panel.settings(1).exposure, start[1].exposure);
+    panel.frame(vec![entry_key(egui::Key::Escape)]);
+    point(&mut panel, moved + egui::vec2(15., 0.), None);
+    point(&mut panel, moved, Some(false));
+    for (index, recipe) in start.iter().enumerate() {
+        assert!(panel.settings(index) == *recipe);
+        assert!(panel.saved(index).is_none());
+    }
+}
+
+#[test]
+fn a_drag_commits_its_original_photos_on_release_focus_loss_or_navigation() {
+    enum End {
+        Release,
+        FocusLoss,
+        Navigate,
+    }
+    for end in [End::Release, End::FocusLoss, End::Navigate] {
+        let mut p = Panel::new(photos());
+        load(&mut p);
+        let pos = exposure_track(&p);
+        point(&mut p, pos, Some(true));
+        let moved = pos + egui::vec2(20., 0.);
+        point(&mut p, moved, None);
+        let live = [p.settings(0), p.settings(1)];
+        assert!(p.saved(0).is_none() && p.saved(1).is_none());
+        match end {
+            End::Release => point(&mut p, moved, Some(false)),
+            End::FocusLoss => p.window_frame(vec![], false),
+            End::Navigate => {
+                p.runtime.sync(&[path(1)], &[path(1)], 1, &mut p.sidecars);
+                assert!(!p.runtime.loaded(&path(0)));
+            }
+        }
+        for (index, recipe) in live.iter().enumerate() {
+            assert!(p.saved(index) == Some(recipe));
+        }
+    }
+}
+
+fn reset_tone_with_live_defaults(panel: &mut Panel) {
+    use crate::editor::{Action, Scope, Section};
+    assert!(observed_button("Reset Tone").enabled);
+    click_in_one_frame(panel, button_center("Reset Tone"));
+    let [Action::Reset {
+        scope,
+        camera,
+        paths,
+    }] = panel.actions.as_slice()
+    else {
+        panic!("expected a reset")
+    };
+    assert_eq!(*scope, Scope::Tool(Section::Tone));
+    assert!(!camera);
+    let mut defaults = foveonic::render::RecipeDefaults::default();
+    let mut desired = photos()[0].clone();
+    desired.exposure_auto = true;
+    desired.tone.contrast = 0.25;
+    let family = panel.records[&path(0)].record.family;
+    crate::editor::set_default(
+        defaults.0.entry(family).or_default(),
+        *scope,
+        &desired,
+        family,
+    );
+    panel
+        .runtime
+        .reset(
+            paths,
+            *scope,
+            Some(&defaults),
+            &|p| panel.records.get(p).map(|m| &m.record),
+            &mut panel.sidecars,
+        )
+        .unwrap();
+}
+
+#[test]
+fn tone_reset_uses_live_defaults_for_each_photo_with_a_summary() {
+    crate::automation::enable();
+    for focus in 0..2 {
+        let mut panel = Panel::new(photos());
+        panel.focus = focus;
+        load(&mut panel);
+        summary_only(&mut panel, 1);
+        reset_tone_with_live_defaults(&mut panel);
+        for index in 0..2 {
+            let saved = panel.saved(index).unwrap();
+            assert!(saved.exposure_auto);
+            assert_eq!(saved.tone.contrast, 0.25);
+            assert_eq!(saved, &panel.settings(index));
+        }
+    }
+}
+
+#[test]
+fn unavailable_sibling_excludes_itself_from_reset_and_blocks_whole_selection_picks() {
+    crate::automation::enable();
+    for focus in 0..2 {
+        for unreadable in [false, true] {
+            let mut panel = Panel::with_models(photos(), [MERRILL, "SIGMA dp2 Quattro"]);
+            panel.focus = focus;
+            load(&mut panel);
+            if unreadable {
+                panel.records.remove(&path(1));
+                summary_only(&mut panel, 1);
+            }
+            assert!(!observed_button("Pick white balance").enabled);
+            assert!(!panel.runtime.can_sample());
+            reset_tone_with_live_defaults(&mut panel);
+            assert_eq!(panel.saved(0).unwrap().tone.contrast, 0.25);
+            assert_eq!(panel.settings(1), photos()[1]);
+            assert!(panel.saved(1).is_none());
+        }
     }
 }

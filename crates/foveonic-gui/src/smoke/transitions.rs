@@ -1175,7 +1175,7 @@ impl TransitionJourney {
         if self.pending {
             let step = self.steps[self.index];
             if step == Step::SmartGroupFit
-                && (app.edit_selection.paths() != paths || !app.multi_edit.editable_ready())
+                && (app.edit_selection.paths() != paths || !app.multi_edit.defaults_prepared())
             {
                 return Ok(false);
             }
