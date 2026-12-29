@@ -580,8 +580,12 @@ impl Driver {
                 if !self.held()? {
                     return Ok(false);
                 }
-                app.browser.excluded.insert(self.target().to_owned());
-                app.browser_selection_key = None;
+                let remaining: Vec<_> = paths
+                    .iter()
+                    .filter(|path| *path != self.target())
+                    .cloned()
+                    .collect();
+                app.browser.highlight_paths(&remaining);
                 self.events.push(json!({"action":"remove inspected source from browser demand","photo":self.target(),"coverage":"direct-command"}));
                 self.phase = Phase::Removed;
             }
@@ -599,8 +603,7 @@ impl Driver {
                     return Ok(false);
                 }
                 self.release_pointer(smoke);
-                app.browser.excluded.remove(self.target());
-                app.browser_selection_key = None;
+                app.browser.highlight_paths(paths);
                 app.sync_browser_selection();
                 let mut settings = self
                     .saved
@@ -1012,7 +1015,7 @@ impl Driver {
                 self.restore_browser(app);
             }
             Phase::RestoreBrowser => {
-                if app.browser_selection.len() != paths.len() || app.view_busy() {
+                if app.edit_selection.group().len() != paths.len() || app.view_busy() {
                     return Ok(false);
                 }
                 self.restore(app, ctx);

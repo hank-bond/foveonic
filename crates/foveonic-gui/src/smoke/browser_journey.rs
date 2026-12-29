@@ -11,8 +11,8 @@ enum Phase {
     Start,
     Marked,
     Limited,
-    Searched,
-    Cleared,
+    Searched(u64),
+    Cleared(u64),
     Sorted,
     RestoredOrder,
     Navigated,
@@ -104,11 +104,22 @@ impl BrowserJourney {
                     .into_owned();
                 ctx.memory_mut(|memory| memory.request_focus(crate::browser::search_id()));
                 smoke.direct_events.push_back(vec![egui::Event::Text(name)]);
-                self.phase = Phase::Searched;
+                self.phase = Phase::Searched(app.view_images.last_request_id().0);
             }
-            Phase::Searched => {
+            Phase::Searched(request) => {
                 if !smoke.direct_events.is_empty() || visible(app) != paths[..1] {
                     return Ok(false);
+                }
+                if app.browser.processing_selection(app.selected.as_deref()) != paths[..1] {
+                    return Err("browser commands must follow search results".into());
+                }
+                if app.edit_selection.group().as_ref() != paths
+                    || app.edit_selection.paths() != &paths[..2]
+                    || app.view_images.last_request_id().0 != request
+                {
+                    return Err(
+                        "search changed the comparison, editing targets or render request".into(),
+                    );
                 }
                 self.observations
                     .push(json!({"step":"search", "visible":&paths[..1]}));
@@ -124,11 +135,23 @@ impl BrowserJourney {
                     key(egui::Key::A, egui::Modifiers::COMMAND),
                     key(egui::Key::Backspace, egui::Modifiers::NONE),
                 ]);
-                self.phase = Phase::Cleared;
+                self.phase = Phase::Cleared(request);
             }
-            Phase::Cleared => {
+            Phase::Cleared(request) => {
                 if !smoke.direct_events.is_empty() || visible(app) != *paths {
                     return Ok(false);
+                }
+                if app.browser.processing_selection(app.selected.as_deref()) != *paths {
+                    return Err("browser commands must follow search results".into());
+                }
+                if app.edit_selection.group().as_ref() != paths
+                    || app.edit_selection.paths() != &paths[..2]
+                    || app.view_images.last_request_id().0 != request
+                {
+                    return Err(
+                        "clear-search changed the comparison, editing targets or render request"
+                            .into(),
+                    );
                 }
                 self.observations
                     .push(json!({"step":"clear-search", "visible":paths}));
@@ -142,6 +165,14 @@ impl BrowserJourney {
                 let reverse: Vec<_> = paths.iter().rev().cloned().collect();
                 if visible(app) != reverse {
                     return Ok(false);
+                }
+                if !app
+                    .edit_selection
+                    .paths()
+                    .iter()
+                    .eq(paths[..2].iter().rev())
+                {
+                    return Err("sorting replaced the editing targets".into());
                 }
                 self.observations
                     .push(json!({"step":"reverse-name", "visible":reverse}));
@@ -204,10 +235,5 @@ impl BrowserJourney {
 }
 
 fn visible(app: &App) -> Vec<PathBuf> {
-    app.browser
-        .files
-        .iter()
-        .filter(|path| !app.browser.excluded.contains(*path))
-        .cloned()
-        .collect()
+    app.browser.visible_files().cloned().collect()
 }

@@ -117,7 +117,6 @@ struct App {
     multi_edit: multi_edit_runtime::Runtime,
     loupe: loupe_view::Loupe,
     comparison_layout: comparison_view::State,
-    browser_selection: Arc<[PathBuf]>,
     viewport_selection: Vec<PathBuf>,
     /// Each viewport photo's view, the rendered images the app holds and what
     /// planning carries between frames.
@@ -253,7 +252,7 @@ impl App {
     }
 
     fn multi_photo_overview(&self) -> bool {
-        multi_photo_overview(&self.browser_selection, self.selected.as_deref())
+        multi_photo_overview(self.edit_selection.group(), self.selected.as_deref())
     }
 
     /// React to application settings that changed since the last frame. This
@@ -283,8 +282,7 @@ impl App {
                 .set_thumbnail_budget(now.thumbnail_cache_bytes());
         }
         if previous.multi_edit_limit != now.multi_edit_limit {
-            self.edit_selection
-                .sync_browser(&self.browser_selection, now.multi_edit_limit);
+            self.edit_selection.set_limit(now.multi_edit_limit);
         }
         let defaults_changed = previous.shared.editor.defaults != now.shared.editor.defaults;
         if defaults_changed {
@@ -324,19 +322,11 @@ impl App {
     }
     fn sync_browser_selection(&mut self) {
         let key = (self.browser.selection_generation(), self.selected.clone());
-        let changed = self.browser_selection_key.as_ref() != Some(&key);
-        if changed {
-            self.browser_selection = self
-                .browser
-                .processing_selection(self.selected.as_deref())
-                .into();
+        if self.browser_selection_key.as_ref() != Some(&key) {
+            let group = self.browser.viewport_group(self.selected.as_deref());
+            self.edit_selection
+                .sync_browser(&group, self.preferences.value.multi_edit_limit);
             self.browser_selection_key = Some(key);
-        }
-        if changed {
-            self.edit_selection.sync_browser(
-                &self.browser_selection,
-                self.preferences.value.multi_edit_limit,
-            );
         }
     }
     fn prepare(
@@ -419,7 +409,6 @@ impl App {
             multi_edit: Default::default(),
             loupe: Default::default(),
             comparison_layout: Default::default(),
-            browser_selection: Arc::default(),
             viewport_selection: Vec::new(),
             view_images: Default::default(),
             browser_selection_key: None,
@@ -1562,7 +1551,7 @@ impl App {
                         egui::Color32::BLACK
                     },
                 );
-                let paths = self.browser_selection.clone();
+                let paths = self.edit_selection.group().clone();
                 self.viewport_selection.clear();
                 if self.multi_photo_overview() {
                     changed |= self.comparison_view(ui, &paths);
@@ -1799,7 +1788,7 @@ impl eframe::App for App {
             smoke.prepare_input(input, ctx);
         }
         timing::pointer_input(input, photo_tools::selects_photos(ctx));
-        let restored = self.multi_edit.begin_input(input, &mut self.sidecars);
+        let restored = self.multi_edit.begin_input(ctx, input, &mut self.sidecars);
         self.finish_edit(restored);
         self.capture_actions(ctx, input);
     }
@@ -1916,7 +1905,7 @@ impl eframe::App for App {
             }
         }
         application_settings::adaptive(ctx, &mut self.preferences.value);
-        let mut select = None;
+        let mut select = browser::Navigation::Stay;
         let screenshot = smoke::screenshot_active().then(smoke::screenshot_recipe);
         let organizer_minimum = browser::minimum_panel_width(&ctx.global_style());
         let organizer_limit =
@@ -1960,34 +1949,37 @@ impl eframe::App for App {
         let actions_changed = self.dispatch_actions(ctx);
         let mut changed = actions_changed || toolbar_changed;
         self.sync_browser_selection();
-        if self
-            .selected
-            .as_deref()
-            .is_some_and(|path| !self.edit_selection.contains(path))
-        {
-            if let Some(path) = self.edit_selection.paths().first().cloned() {
-                self.select(path, false);
-            }
-        }
         // Apply selection before the viewport draws, so a newly selected photo
         // is laid out, and its visible region known, before it is planned.
-        let selection_applied = if std::mem::take(&mut self.browser.clear_selection) {
-            self.clear_selection();
-            true
-        } else if let Some(selection) = select {
-            let path = if self.edit_selection.contains(&selection.path) {
-                selection.path
-            } else {
-                self.edit_selection
-                    .paths()
-                    .first()
-                    .cloned()
-                    .unwrap_or(selection.path)
-            };
-            self.select(path, selection.preserve_viewport);
-            true
-        } else {
-            false
+        let selection_applied = match select {
+            browser::Navigation::Clear => {
+                self.clear_selection();
+                true
+            }
+            browser::Navigation::Open {
+                path,
+                preserve_viewport,
+            } => {
+                let path = if self.edit_selection.contains(&path) {
+                    path
+                } else {
+                    self.edit_selection.paths().first().cloned().unwrap_or(path)
+                };
+                self.select(path, preserve_viewport);
+                true
+            }
+            browser::Navigation::Stay => {
+                if self
+                    .selected
+                    .as_deref()
+                    .is_some_and(|path| !self.edit_selection.contains(path))
+                {
+                    if let Some(path) = self.edit_selection.paths().first().cloned() {
+                        self.select(path, false);
+                    }
+                }
+                false
+            }
         };
         self.sync_multi_edit();
         self.note_selection_ready();

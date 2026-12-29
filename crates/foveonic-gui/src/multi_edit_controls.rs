@@ -1208,9 +1208,19 @@ fn press_id() -> egui::Id {
 #[derive(Clone)]
 struct Press {
     pass: u64,
-    row: egui::Id,
+    surface: egui::Id,
     start: Arc<[f64]>,
     offset: f64,
+}
+
+/// The slider owns the press even before the first movement changes a recipe.
+pub fn cancel_press(ctx: &egui::Context) -> bool {
+    let Some(press) = ctx.data(|data| data.get_temp::<Press>(press_id())) else {
+        return false;
+    };
+    ctx.data_mut(|data| data.remove::<Press>(press_id()));
+    Number::cancel_click(ctx, press.surface);
+    true
 }
 
 /// The ordered values are private to the editor. Painting and observation use the same range.
@@ -1430,25 +1440,27 @@ impl Adjustment {
     fn drag(
         &self,
         ctx: &egui::Context,
-        row: egui::Id,
+        surface: egui::Id,
         started: bool,
         offset: Option<f64>,
         result: &mut AdjustmentResult,
     ) -> Option<NumberChange> {
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|data| {
-            let mut press = if started && !self.amounts.is_empty() {
+            let mut press = if started {
                 Press {
                     pass,
-                    row,
+                    surface,
                     start: self.amounts.clone().into(),
                     offset: 0.,
                 }
             } else {
                 data.get_temp::<Press>(press_id())
-                    .filter(|p| p.row == row && p.pass + 1 == pass)?
+                    .filter(|p| p.surface == surface && p.pass + 1 == pass)?
             };
             press.pass = pass;
+            // A pending Auto amount can take focus but gives a drag no starting value.
+            let offset = offset.filter(|_| !press.start.is_empty());
             result.dragging = offset.is_some();
             let change = match offset {
                 Some(offset) if offset != press.offset => {
@@ -1521,7 +1533,12 @@ impl Adjustment {
                 _ => default.map(NumberChange::Set),
             },
             Gesture::Drag { started, offset } => {
-                self.drag(ctx, output.track.id, started, offset, &mut result)
+                let surface = if output.readout.is_pointer_button_down_on() {
+                    output.readout.id
+                } else {
+                    output.track.id
+                };
+                self.drag(ctx, surface, started, offset, &mut result)
             }
             Gesture::Nudge { coarse, fine } => Some(NumberChange::Nudge {
                 coarse,

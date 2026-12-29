@@ -39,6 +39,8 @@ A migrated preset’s shared controls apply to every family offering them. If an
 
 All photographic edits must reach one shared operation that assigns absolute typed values to one photograph. This includes panel gestures, paste, presets, defaults, resets, saved recipes, command-line flags and scripts. An absolute assignment can select a symbolic value such as Auto. Hosts calculate per-photo assignments for relative gestures. The GUI submits those assignments without modifying the photograph's settings directly. Crop and rotation use the shared operation even when a camera summary is unavailable. Turning the photograph changes its rotation and crop together.
 
+Numeric flags must preserve the precision of the destination field. For example, entering Contrast 0.7 in the GUI and passing `--contrast 0.7` must give the same double-precision tone value. Both paths reject non-finite amounts.
+
 Keep the choice of value independent of whether an effect runs. An automatic control takes Auto or a manual value, as described in the [design record](../architecture/design.md). A group's enable switch changes only whether its effects apply. Bypassing and re-enabling it must preserve all amounts, symbolic choices and individual switches within the group. While enabled, a step may still do nothing when its effective settings are an identity. Bypass must preserve mandatory camera processing.
 
 Give controls supporting Auto and manual amounts a consistent way to express the choice. Preserve the [symbolic choice](../architecture/design.md#from-a-gesture-to-a-recipe) in the recipe. Organise controls with alternative methods consistently across adjustments. Keep shared values once, and preserve the settings specific to each method when another is selected.

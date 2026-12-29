@@ -1,6 +1,6 @@
 //! Handles browser highlighting, import checkboxes, and shared hidden-photo visibility.
 
-use super::{Browser, Mark};
+use super::{Browser, Mark, Navigation};
 use crate::{
     shortcuts::{self, Action},
     widgets,
@@ -70,42 +70,53 @@ impl Browser {
             }
         });
     }
-    /// Export highlights in browser order, with the viewed photo as an empty-selection fallback.
-    pub fn processing_selection(&self, active: Option<&Path>) -> Vec<PathBuf> {
-        // A full-folder selection is already in the required order in `files`.
-        if !self.files.is_empty() && self.highlighted.len() == self.files.len() {
-            let paths: Vec<_> = self
-                .files
-                .iter()
-                .filter(|path| self.highlighted.contains(*path) && !self.excluded.contains(*path))
-                .cloned()
-                .collect();
-            if !paths.is_empty() {
-                return paths;
-            }
-        }
-        let mut paths: Vec<_> = self
-            .highlighted
+    pub fn visible_files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.files
             .iter()
-            .filter_map(|path| {
-                self.file_order
-                    .get(path)
-                    .filter(|_| !self.excluded.contains(path))
-                    .map(|index| (*index, path))
-            })
-            .collect();
-        paths.sort_unstable_by_key(|(index, _)| *index);
-        if paths.is_empty() {
-            active
-                .filter(|path| {
-                    self.file_order.contains_key(*path) && !self.excluded.contains(*path)
-                })
-                .map(Path::to_owned)
-                .into_iter()
+            .filter(|path| !self.excluded.contains(*path))
+    }
+
+    /// Browser commands act on matching photos, even when the viewport keeps a wider group.
+    pub fn processing_selection(&self, active: Option<&Path>) -> Vec<PathBuf> {
+        self.ordered_selection(active, |path| !self.excluded.contains(path))
+    }
+
+    pub fn viewport_group(&self, active: Option<&Path>) -> Vec<PathBuf> {
+        self.ordered_selection(active, |path| !self.concealed(self.mark(path)))
+    }
+
+    pub(super) fn concealed(&self, mark: Mark) -> bool {
+        self.import_mode && self.hide_reviewed && mark.hidden()
+    }
+
+    fn ordered_selection(
+        &self,
+        active: Option<&Path>,
+        include: impl Fn(&Path) -> bool,
+    ) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = if self.highlighted.len() == self.files.len() {
+            self.files
+                .iter()
+                .filter(|path| self.highlighted.contains(*path) && include(path))
+                .cloned()
                 .collect()
         } else {
-            paths.into_iter().map(|(_, path)| path.clone()).collect()
+            let mut matches: Vec<_> = self
+                .highlighted
+                .iter()
+                .filter(|path| self.contains(path) && include(path))
+                .collect();
+            matches.sort_unstable_by_key(|path| self.file_order[*path]);
+            matches.into_iter().cloned().collect()
+        };
+        if paths.is_empty() {
+            paths.extend(
+                active
+                    .filter(|path| self.contains(path) && include(path))
+                    .map(Path::to_owned),
+            );
         }
+        paths
     }
 
     pub fn review_counts(&self) -> (usize, usize) {
@@ -114,28 +125,32 @@ impl Browser {
 
     pub fn refresh_filter(&mut self) {
         let mut counts = (0, 0);
-        let excluded = self
-            .files
-            .iter()
-            .filter(|path| {
-                let mark = self.mark(path);
-                counts.0 += usize::from(mark == Mark::Pick);
-                counts.1 += usize::from(mark.hidden());
-                (self.import_mode && self.hide_reviewed && mark.hidden())
-                    || !self
-                        .filter
-                        .matches(path, self.root.as_deref(), self.records.get(*path))
-            })
-            .cloned()
-            .collect();
+        let mut excluded = std::collections::HashSet::new();
+        let previous = self.highlighted.len();
+        for path in &self.files {
+            let mark = self.mark(path);
+            counts.0 += usize::from(mark == Mark::Pick);
+            counts.1 += usize::from(mark.hidden());
+            if self.concealed(mark) {
+                self.highlighted.remove(path);
+            } else if self
+                .filter
+                .matches(path, self.root.as_deref(), self.records.get(path))
+            {
+                continue;
+            }
+            excluded.insert(path.clone());
+        }
+        // With no highlights, Import visibility decides whether the viewed photo
+        // stands in for the group, even when search excludes it either way.
+        if previous != self.highlighted.len() || self.highlighted.is_empty() {
+            self.invalidate_selection();
+        }
         self.review_counts = counts;
         if self.excluded != excluded {
             self.excluded = excluded;
             self.invalidate_organizer();
-            self.invalidate_selection();
         }
-        self.highlighted
-            .retain(|path| !self.excluded.contains(path));
     }
 
     pub fn visibility_button(&mut self, ui: &mut egui::Ui, focus: egui::Id) -> egui::Response {
@@ -293,6 +308,46 @@ impl Browser {
         self.hide_reviewed = true;
         self.advance_hidden = true;
         self.refresh_filter();
+    }
+
+    /// Rating can reorder the list, so advance in the order the user saw.
+    pub(super) fn finish_rating(
+        &mut self,
+        files: &[PathBuf],
+        selected: Option<&Path>,
+        chosen: &mut Navigation,
+    ) {
+        self.apply_query();
+        let Some(current) = chosen.current(selected) else {
+            return;
+        };
+        if !self.excluded.contains(current) {
+            return;
+        }
+        let Some(index) = files.iter().position(|p| p == current) else {
+            return;
+        };
+        let next = files[index + 1..]
+            .iter()
+            .find(|path| !self.excluded.contains(*path));
+        *chosen = self.advance_to(next.cloned());
+    }
+
+    pub(super) fn advance_to(&mut self, next: Option<PathBuf>) -> Navigation {
+        self.highlighted.clear();
+        self.invalidate_selection();
+        self.anchor = next.clone();
+        self.cursor = next.clone();
+        match next {
+            Some(path) => {
+                self.highlighted.insert(path.clone());
+                Navigation::Open {
+                    path,
+                    preserve_viewport: false,
+                }
+            }
+            None => Navigation::Clear,
+        }
     }
 
     pub(super) fn next_visible(&self, active: &Path) -> Option<PathBuf> {

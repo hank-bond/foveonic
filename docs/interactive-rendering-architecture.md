@@ -118,8 +118,8 @@ Completed photographic frames remain in the existing photo owner while inspectio
 
 | Concept | Current owner | Boundary |
 | --- | --- | --- |
-| Browser membership | `Browser` | Determines which photographs appear and the scope of file operations. It is independent of the bounded editing subset. |
-| Viewport editing subset | [viewport_selection.rs](../crates/foveonic-gui/src/viewport_selection.rs) | Pointer interaction changes the editing targets. Photograph tools use those targets without owning selection. |
+| Browser membership | `Browser` | Derives the viewport group and the visible targets for browser commands from the same highlights. Search filters only the command targets. A rating can advance the view in the order shown when the user rated the photo. |
+| Viewport editing subset | [viewport_selection.rs](../crates/foveonic-gui/src/viewport_selection.rs) | Holds the ordered group for display and the bounded editing subset. New membership initializes the subset. Reordering preserves its members. Pointer interaction changes the editing targets. |
 | Requested edits | [Runtime](../crates/foveonic-gui/src/multi_edit_runtime.rs), `sidecars::Session` | The editing runtime is the one owner of loaded photos' settings. Controls, shortcuts, menus and pick tools send changes through `Runtime::change`. Clipboard paste uses `Runtime::apply` because its targets can include unopened photos. Both paths use `Edited::replace` to update loaded recipes and decide if they need rendering. The session keeps committed edits available after a photo leaves the viewport. |
 | Desired render work | [RenderCoordinator](../crates/foveonic-gui/src/rendering/coordinator.rs), run by [runtime.rs](../crates/foveonic-gui/src/rendering/runtime.rs) | Owns task identity, replacement/coalescing, settlement and admitted revision order per photo and purpose on the coordinator thread. |
 | Request purpose and preview policy | [request.rs](../crates/foveonic-gui/src/rendering/request.rs) | Describes requested work independently of worker execution. Consumer purpose, nominal scale, camera-resolved scale and actual reused grid remain distinct. |

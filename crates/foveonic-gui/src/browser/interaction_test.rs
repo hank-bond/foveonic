@@ -10,6 +10,7 @@ struct Fixture {
     selected: Option<PathBuf>,
     mode: Organizer,
     width: f32,
+    header: bool,
     text: String,
     control_checked: bool,
     control_actions: usize,
@@ -18,6 +19,164 @@ struct Fixture {
     copied: Vec<String>,
     settings: bool,
     settings_actions: Vec<(crate::shortcuts::Action, Option<String>)>,
+}
+
+fn unrated() -> Fixture {
+    let mut fixture = Fixture::new(Organizer::List);
+    fixture.browser.import_mode = true;
+    fixture.browser.show_ratings = true;
+    fixture.browser.filter.rating = query::RatingFilter::Unrated;
+    fixture.browser.query_dirty = true;
+    fixture.select_first();
+    fixture
+}
+
+fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn search_limits_browser_commands_and_preserves_the_comparison() {
+    let mut f = Fixture::new(Organizer::List);
+    f.header = true;
+    f.width = 510.;
+    f.select_first();
+    for _ in 0..2 {
+        f.frame(vec![key_press(
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        )]);
+    }
+    let group = f.browser.files[..3].to_vec();
+    let focus = group[2].clone();
+    assert_eq!(f.selected.as_ref(), Some(&focus));
+    let entry = f.ctx.read_response(search_id()).unwrap();
+    f.click(entry.rect.center());
+    f.frame(vec![egui::Event::Text("-01".into())]);
+    assert_eq!(f.browser.processing_selection(Some(&focus)), group[1..2]);
+    assert_eq!(f.browser.viewport_group(Some(&focus)), group);
+    assert_eq!(f.selected.as_ref(), Some(&focus));
+    f.frame(vec![egui::Event::Text("z".into())]);
+    assert!(f.browser.processing_selection(Some(&focus)).is_empty());
+    assert_eq!(f.browser.viewport_group(Some(&focus)), group);
+    for _ in 0..4 {
+        f.key(egui::Key::Backspace, false);
+    }
+    assert_eq!(f.browser.processing_selection(Some(&focus)), group);
+}
+
+#[test]
+fn rating_a_group_advances_past_the_group_in_the_order_shown() {
+    for stars in [false, true] {
+        let mut f = unrated();
+        for file in &f.browser.files {
+            f.browser.records.entry(file.clone()).or_default();
+        }
+        f.browser.sort.field = Field::Rating;
+        f.frame(vec![]);
+        let group = f.browser.files[..4].to_vec();
+        f.frame(vec![key_press(
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        )]);
+        let frame = f.frame(vec![key_press(
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        )]);
+        if stars {
+            f.click(frame.stars[3]);
+        } else {
+            f.key(egui::Key::Num4, false);
+        }
+        f.frame(vec![]);
+        assert!(group[..3].iter().all(|p| f.browser.rating(p).stars() == 4));
+        assert_eq!(f.selected.as_ref(), Some(&group[3]));
+        assert_eq!(
+            f.browser.processing_selection(f.selected.as_deref()),
+            group[3..]
+        );
+    }
+}
+
+#[test]
+fn rapid_culling_uses_the_remaining_results_for_each_key() {
+    for second in [egui::Key::Num5, egui::Key::ArrowRight] {
+        let mut f = unrated();
+        f.frame(vec![
+            key_press(egui::Key::Num4, egui::Modifiers::NONE),
+            key_press(second, egui::Modifiers::NONE),
+        ]);
+        f.frame(vec![]);
+        assert_eq!(f.browser.rating(&f.browser.files[0]).stars(), 4);
+        let expected = if second == egui::Key::Num5 { 5 } else { 0 };
+        assert_eq!(f.browser.rating(&f.browser.files[1]).stars(), expected);
+        assert_eq!(f.index(), Some(2));
+    }
+}
+
+#[test]
+fn navigation_after_rating_the_last_match_agrees_across_frames() {
+    for same_frame in [false, true] {
+        let mut f = unrated();
+        f.browser.filter.text = "image-0".into();
+        f.browser.query_dirty = true;
+        for _ in 0..9 {
+            f.key(egui::Key::ArrowRight, false);
+        }
+        let rate = key_press(egui::Key::Num5, egui::Modifiers::NONE);
+        let navigate = key_press(egui::Key::ArrowRight, egui::Modifiers::NONE);
+        if same_frame {
+            f.frame(vec![rate, navigate]);
+        } else {
+            f.frame(vec![rate]);
+            f.frame(vec![navigate]);
+        }
+        assert_eq!(f.index(), Some(0));
+    }
+}
+
+#[test]
+fn toggling_import_visibility_does_not_advance_a_photo_outside_the_search() {
+    let mut f = unrated();
+    for _ in 0..2 {
+        f.frame(vec![key_press(
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        )]);
+    }
+    let group = f.browser.files[..3].to_vec();
+    f.browser.filter.text = "-01".into();
+    f.browser.query_dirty = true;
+    for _ in 0..2 {
+        let eye = f.frame(vec![]).eye.unwrap().center();
+        f.click(eye);
+        assert_eq!(f.index(), Some(2));
+        assert_eq!(f.browser.viewport_group(f.selected.as_deref()), group);
+    }
+}
+
+#[test]
+fn rating_the_last_match_clears_the_view_even_with_earlier_matches() {
+    let mut f = unrated();
+    f.browser.filter.text = "image-0".into();
+    f.browser.query_dirty = true;
+    for _ in 0..9 {
+        f.key(egui::Key::ArrowRight, false);
+    }
+    assert_eq!(f.index(), Some(9));
+    f.key(egui::Key::Num5, false);
+    f.frame(vec![]);
+    assert!(f.selected.is_none());
+    assert!(f.browser.processing_selection(None).is_empty());
+    f.frame(vec![key_press(egui::Key::A, egui::Modifiers::COMMAND)]);
+    assert_eq!(f.index(), Some(0));
+    assert_eq!(f.browser.processing_selection(None), f.browser.files[..9]);
 }
 
 #[test]
@@ -270,6 +429,7 @@ impl Fixture {
             selected: None,
             mode,
             width: 350.,
+            header: false,
             text: String::new(),
             control_checked: false,
             control_actions: 0,
@@ -354,19 +514,25 @@ impl Fixture {
                     .exact_size(self.width)
                     .show(ui, |ui| {
                         focus = ui.make_persistent_id("organizer focus");
-                        if self.browser.import_mode {
+                        if self.header {
+                            self.browser.header(ui, &mut self.mode, focus);
+                        } else if self.browser.import_mode {
                             eye = Some(self.browser.visibility_button(ui, focus).rect);
                         }
                         grid = ui.available_rect_before_wrap();
-                        if let Some(selection) =
-                            self.browser
-                                .organizer(ui, self.selected.as_deref(), self.mode)
+                        match self
+                            .browser
+                            .organizer(ui, self.selected.as_deref(), self.mode)
                         {
-                            self.preserve_viewport = Some(selection.preserve_viewport);
-                            self.selected = Some(selection.path);
-                        }
-                        if self.browser.clear_selection {
-                            self.selected = None;
+                            Navigation::Stay => {}
+                            Navigation::Clear => self.selected = None,
+                            Navigation::Open {
+                                path,
+                                preserve_viewport,
+                            } => {
+                                self.preserve_viewport = Some(preserve_viewport);
+                                self.selected = Some(path);
+                            }
                         }
                         offset = egui::scroll_area::State::load(
                             ui.ctx(),
@@ -857,24 +1023,33 @@ fn hiding_every_visible_photo_clears_the_active_selection() {
     fixture.select_first();
     fixture.key(egui::Key::Delete, false);
     assert!(fixture.selected.is_none());
-    assert!(fixture.browser.clear_selection);
 }
 
 #[test]
 fn background_import_history_changes_do_not_move_the_viewed_photo() {
-    let mut fixture = Fixture::new(Organizer::Icons);
-    fixture.browser.import_mode = true;
-    fixture.select_first();
-    let active = fixture.selected.clone().unwrap();
-    fixture
-        .browser
-        .recorded_marks
-        .insert(active.clone(), Mark::Imported);
-    fixture.browser.refresh_filter();
-    fixture.frame(vec![]);
-    assert!(fixture.browser.excluded.contains(&active));
-    assert_eq!(fixture.selected.as_ref(), Some(&active));
-    assert!(!fixture.browser.clear_selection);
+    for search in ["", "-01"] {
+        let mut fixture = Fixture::new(Organizer::Icons);
+        fixture.browser.import_mode = true;
+        fixture.select_first();
+        let active = fixture.selected.clone().unwrap();
+        fixture.browser.filter.text = search.into();
+        fixture.browser.query_dirty = true;
+        fixture.frame(vec![]);
+        fixture
+            .browser
+            .recorded_marks
+            .insert(active.clone(), Mark::Imported);
+        fixture.browser.refresh_filter();
+        fixture.frame(vec![]);
+        assert!(fixture.browser.excluded.contains(&active));
+        assert_eq!(fixture.selected.as_ref(), Some(&active));
+        let before = fixture.browser.selection_generation();
+        let eye = fixture.frame(vec![]).eye.unwrap().center();
+        assert!(fixture.browser.viewport_group(Some(&active)).is_empty());
+        fixture.click(eye);
+        assert_eq!(fixture.browser.viewport_group(Some(&active)), [active]);
+        assert_ne!(before, fixture.browser.selection_generation());
+    }
 }
 
 #[test]

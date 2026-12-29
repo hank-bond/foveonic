@@ -21,10 +21,24 @@ mod review;
 use loader::{Kind, Reply, Request, Worker as Loader};
 pub use query::{Field, Sort};
 
-pub struct Selection {
-    pub path: PathBuf,
-    /// Captured from the navigation event, independently of loading time.
-    pub preserve_viewport: bool,
+pub enum Navigation {
+    Stay,
+    Clear,
+    Open {
+        path: PathBuf,
+        /// Captured from the navigation event, independently of loading time.
+        preserve_viewport: bool,
+    },
+}
+
+impl Navigation {
+    fn current<'a>(&'a self, previous: Option<&'a Path>) -> Option<&'a Path> {
+        match self {
+            Self::Stay => previous,
+            Self::Clear => None,
+            Self::Open { path, .. } => Some(path),
+        }
+    }
 }
 
 const THUMBNAIL_BYTES_PER_PIXEL: u64 = 8;
@@ -106,10 +120,9 @@ pub struct Browser {
     pub import_mode: bool,
     pub marks: HashMap<PathBuf, Mark>,
     pub recorded_marks: HashMap<PathBuf, Mark>,
-    pub excluded: HashSet<PathBuf>,
+    excluded: HashSet<PathBuf>,
     pub hide_reviewed: bool,
     pub show_ratings: bool,
-    pub clear_selection: bool,
     actions: Vec<(BrowserAction, egui::Modifiers)>,
     highlighted: HashSet<PathBuf>,
     anchor: Option<PathBuf>,
@@ -233,7 +246,6 @@ impl Browser {
             excluded: HashSet::new(),
             hide_reviewed: true,
             show_ratings: false,
-            clear_selection: false,
             actions: Vec::new(),
             highlighted: HashSet::new(),
             anchor: None,
@@ -313,7 +325,6 @@ impl Browser {
         self.anchor = None;
         self.cursor = None;
         self.last_active = None;
-        self.clear_selection = false;
         self.resource_revision = self.resource_revision.wrapping_add(1);
         self.cache.clear();
         self.thumbnail_bytes = 0;
@@ -378,7 +389,7 @@ impl Browser {
     pub fn invalidate_selection(&mut self) {
         self.selection_generation = self.selection_generation.wrapping_add(1);
     }
-    /// Highlight exactly these photos, as scenarios do instead of clicking.
+
     pub(crate) fn highlight_paths(&mut self, paths: &[PathBuf]) {
         self.highlighted = paths.iter().cloned().collect();
         self.selection_generation = self.selection_generation.wrapping_add(1);
@@ -831,12 +842,11 @@ impl Browser {
         ui: &mut egui::Ui,
         selected: Option<&Path>,
         mode: crate::preferences::Organizer,
-    ) -> Option<Selection> {
+    ) -> Navigation {
         let _scope =
             foveonic::diagnostics::scope(foveonic::diagnostics::Category::Ui, "ui.browser");
         self.apply_query();
         self.review_clicked = false;
-        self.clear_selection = false;
         let focus_requested = std::mem::take(&mut self.focus_requested);
         if self.last_active.as_deref() != selected {
             if let Some(path) = selected.filter(|path| !self.excluded.contains(*path)) {
@@ -870,7 +880,7 @@ impl Browser {
             // Keep one focus target while virtualized image rows come and go.
             focus.request_focus();
         }
-        let mut chosen = None;
+        let mut chosen = Navigation::Stay;
         let panel_width = ui.available_width();
         let icons = mode == crate::preferences::Organizer::Icons;
         let list = mode == crate::preferences::Organizer::List;
@@ -891,60 +901,69 @@ impl Browser {
         } else {
             ui.spacing().item_spacing.y
         };
-        let key = OrganizerLayoutKey {
-            revision: self.organizer_revision,
-            width: width.to_bits(),
-            folder_height: folder_height.to_bits(),
-            gap: gap.to_bits(),
-            columns,
-            list,
-            icons,
-            captions: self.import_mode || self.show_ratings,
+        let view_for = |browser: &mut Self| {
+            let key = OrganizerLayoutKey {
+                revision: browser.organizer_revision,
+                width: width.to_bits(),
+                folder_height: folder_height.to_bits(),
+                gap: gap.to_bits(),
+                columns,
+                list,
+                icons,
+                captions: browser.import_mode || browser.show_ratings,
+            };
+            browser
+                .organizer_view
+                .take()
+                .filter(|view| view.key == key)
+                .unwrap_or_else(|| {
+                    let files: Vec<_> = browser.visible_files().cloned().collect();
+                    let layout = folders::Layout::new(
+                        &files,
+                        browser.root.as_deref(),
+                        columns,
+                        |range| {
+                            if icons {
+                                tile_height
+                            } else if list {
+                                LIST_ROW_HEIGHT
+                            } else {
+                                browser.large_height(&files[range.start], width)
+                            }
+                        },
+                        folder_height,
+                        gap,
+                    );
+                    OrganizerView { key, files, layout }
+                })
         };
-        let view = self
-            .organizer_view
-            .take()
-            .filter(|view| view.key == key)
-            .unwrap_or_else(|| {
-                let files: Vec<_> = self
-                    .files
-                    .iter()
-                    .filter(|path| !self.excluded.contains(*path))
-                    .cloned()
-                    .collect();
-                let layout = folders::Layout::new(
-                    &files,
-                    self.root.as_deref(),
-                    columns,
-                    |range| {
-                        if icons {
-                            tile_height
-                        } else if list {
-                            LIST_ROW_HEIGHT
-                        } else {
-                            self.large_height(&files[range.start], width)
-                        }
-                    },
-                    folder_height,
-                    gap,
-                );
-                OrganizerView { key, files, layout }
-            });
-        let files = &view.files;
-        let layout = &view.layout;
-        let mut active = self
-            .arrow_origin(selected)
-            .and_then(|path| files.iter().position(|p| p == path));
+        let mut view = view_for(self);
+        let cursor = |browser: &Self, files: &[PathBuf]| {
+            browser
+                .arrow_origin(selected)
+                .and_then(|path| files.iter().position(|p| p == path))
+        };
+        let mut active = cursor(self, &view.files);
         let actions = std::mem::take(&mut self.actions);
         if !actions.is_empty() {
             ui.ctx().request_repaint();
         }
         if ui.is_enabled() {
             for (action, modifiers) in actions {
+                let files = &view.files;
                 match action {
                     BrowserAction::SelectAll => {
-                        self.highlighted = files.iter().cloned().collect();
-                        self.selection_generation = self.selection_generation.wrapping_add(1);
+                        self.highlight_paths(files);
+                        if chosen.current(selected).is_none() {
+                            if let Some(first) = files.first() {
+                                self.restart_range(first);
+                                active = Some(0);
+                                chosen = Navigation::Open {
+                                    path: first.clone(),
+                                    preserve_viewport: false,
+                                };
+                            }
+                        }
                     }
                     BrowserAction::TogglePick | BrowserAction::Hide => {
                         if self.import_mode {
@@ -966,28 +985,34 @@ impl Browser {
                         }
                     }
                     BrowserAction::Arrow(key) => {
-                        let next = layout.arrow(active, key);
+                        let next = view.layout.arrow(active, key);
                         if next != active {
                             active = next;
-                            chosen = next.map(|index| Selection {
-                                path: files[index].clone(),
-                                preserve_viewport: modifiers.alt,
-                            });
-                            if let Some(selection) = &chosen {
-                                self.highlight(&selection.path, files, modifiers);
+                            if let Some(index) = next {
+                                self.highlight(&files[index], files, modifiers);
+                                chosen = Navigation::Open {
+                                    path: files[index].clone(),
+                                    preserve_viewport: modifiers.alt,
+                                };
                             }
                         }
                     }
                     BrowserAction::Rate(stars) => {
-                        let targets = self.processing_selection(selected);
+                        let current = chosen.current(selected);
+                        let targets = self.processing_selection(current);
                         self.rate(
                             &targets,
                             foveonic::review::Rating::try_from(stars).expect("registered rating"),
                         );
+                        self.finish_rating(files, selected, &mut chosen);
+                        view = view_for(self);
+                        active = cursor(self, &view.files);
                     }
                 }
             }
         }
+        let files = &view.files;
+        let layout = &view.layout;
         let scroll = if list {
             egui::ScrollArea::both()
         } else {
@@ -996,7 +1021,7 @@ impl Browser {
         .id_salt("organizer items")
         .animated(false);
         let reveal_selection = std::mem::take(&mut self.reveal_selection);
-        let reveal = active.filter(|_| chosen.is_some() || reveal_selection);
+        let reveal = active.filter(|_| !matches!(chosen, Navigation::Stay) || reveal_selection);
         let highlighted = self.highlighted.clone();
         let output = scroll.show_viewport(ui, |ui, viewport| {
             ui.set_height(layout.height + header_height);
@@ -1081,10 +1106,10 @@ impl Browser {
                                 list_columns.as_ref().unwrap(),
                             );
                             if self.photo_click(ui, path, files, &response) {
-                                chosen = Some(Selection {
+                                chosen = Navigation::Open {
                                     path: path.clone(),
                                     preserve_viewport: false,
-                                });
+                                };
                             }
                         } else {
                             ui.horizontal(|ui| {
@@ -1101,10 +1126,10 @@ impl Browser {
                                         icons,
                                     );
                                     if self.photo_click(ui, path, files, &response) {
-                                        chosen = Some(Selection {
+                                        chosen = Navigation::Open {
                                             path: path.clone(),
                                             preserve_viewport: false,
-                                        });
+                                        };
                                     }
                                 }
                             });
@@ -1129,29 +1154,20 @@ impl Browser {
             self.scrolled = true;
         }
         self.scroll_state = Some(current_scroll);
+        if self.review_clicked && self.query_dirty {
+            self.finish_rating(files, selected, &mut chosen);
+        }
         // Background history updates may conceal a row, but must not move the
         // viewed photo or trigger another render as each import completes.
         let advance_hidden = std::mem::take(&mut self.advance_hidden);
         if let Some(path) = chosen
-            .as_ref()
-            .map(|selection| selection.path.as_path())
-            .or(selected)
-            .filter(|path| advance_hidden && self.excluded.contains(*path))
+            .current(selected)
+            .filter(|path| advance_hidden && self.concealed(self.mark(path)))
         {
-            chosen = self.next_visible(path).map(|path| Selection {
-                path,
-                preserve_viewport: false,
-            });
-            self.highlighted.clear();
-            self.selection_generation = self.selection_generation.wrapping_add(1);
-            if let Some(next) = &chosen {
-                self.highlighted.insert(next.path.clone());
-                self.restart_range(&next.path);
-            }
-            self.clear_selection = chosen.is_none();
+            chosen = self.advance_to(self.next_visible(path));
             ui.ctx().request_repaint();
         }
-        if (chosen.is_some() || self.review_clicked) && !focus.has_focus() {
+        if (!matches!(chosen, Navigation::Stay) || self.review_clicked) && !focus.has_focus() {
             focus.request_focus();
             ui.ctx().request_repaint();
         }
@@ -1161,7 +1177,11 @@ impl Browser {
         if self.organizer_revision == view.key.revision {
             self.organizer_view = Some(view);
         }
-        chosen.filter(|selection| Some(selection.path.as_path()) != selected)
+        if chosen.current(selected) == selected {
+            Navigation::Stay
+        } else {
+            chosen
+        }
     }
 }
 fn icon_columns(width: f32) -> usize {

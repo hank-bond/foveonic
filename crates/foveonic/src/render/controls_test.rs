@@ -154,15 +154,19 @@ fn ids_and_flags_are_unique_and_every_flag_is_in_help() {
 fn ranges_match_what_the_engine_accepts() {
     for control in CONTROLS {
         let (low, high, step) = match control.widest() {
-            Value::Number(low, high) | Value::Automatic(low, high) => (low, high, 0.01),
-            Value::Whole(low, high) => (low as f32, high as f32, 1.),
-            _ => continue,
+            Value::Whole(low, high) => (f64::from(low), f64::from(high), 1.),
+            kind => {
+                let Some([low, high]) = kind.continuous_range() else {
+                    continue;
+                };
+                (low, high, 0.01)
+            }
         };
-        let json = |value: f32| match control.widest() {
+        let json = |value: f64| match control.widest() {
             Value::Whole(..) if value >= 0. => Json::from(value as u32),
             _ => Json::from(value),
         };
-        let raw = |value: f32| {
+        let raw = |value: f64| {
             let mut recipe = recipe(&Recipe::default());
             *recipe.pointer_mut(control.id).unwrap() = json(value);
             read(recipe)
@@ -189,8 +193,7 @@ fn family_ranges_are_what_validation_accepts() {
         let base = camera_defaults(&metadata);
         base.validate_for_camera(&metadata).unwrap();
         for control in CONTROLS {
-            let Some(Value::Number(low, high) | Value::Automatic(low, high)) =
-                control.value_for(family)
+            let Some([low, high]) = control.value_for(family).and_then(Value::continuous_range)
             else {
                 continue;
             };
@@ -396,6 +399,39 @@ fn every_choice_and_switch_flag_reaches_its_field() {
     assert!(lookup("--no-such-flag").is_none());
 }
 
+#[test]
+fn a_tone_amount_outside_the_range_cannot_discard_a_valid_sibling() {
+    let metadata = camera(Merrill);
+    let entries = Entries::from([
+        ("/tone/contrast".into(), Json::from(2.00000001)),
+        ("/tone/shadows".into(), Json::from(0.7)),
+    ]);
+    let (actual, skipped) = apply(&entries, &camera_defaults(&metadata), &metadata.record);
+    assert_eq!(actual.tone.shadows, 0.7);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].id, "/tone/contrast");
+    let contrast = lookup("--contrast").unwrap();
+    assert!(contrast.entries(Some("2")).is_ok());
+    assert!(contrast.entries(Some("2.00000001")).is_err());
+    assert!(contrast.entries(Some("-2.00000001")).is_err());
+}
+
+#[test]
+fn numeric_flags_preserve_the_destination_fields_precision() {
+    let metadata = camera(Merrill);
+    let entries = ["--contrast", "--shadows", "--highlights", "--exposure"]
+        .into_iter()
+        .flat_map(|flag| lookup(flag).unwrap().entries(Some("0.7")).unwrap())
+        .map(|(id, value)| (id.to_owned(), value))
+        .collect();
+    let (actual, skipped) = apply(&entries, &camera_defaults(&metadata), &metadata.record);
+    assert!(skipped.is_empty());
+    assert_eq!(actual.tone.contrast, 0.7);
+    assert_eq!(actual.tone.shadows, 0.7);
+    assert_eq!(actual.tone.highlights, 0.7);
+    assert_eq!(actual.exposure, 0.7);
+}
+
 /// A custom value is checked before it reaches the recipe, which would turn
 /// a non-finite number into a missing value.
 #[test]
@@ -543,7 +579,7 @@ fn control_edits_reach_render_change_reporting() {
                 Json::from(-0.5),
                 Json::Null,
             ];
-            if let Value::Number(low, high) = kind {
+            if let Some([low, high]) = kind.continuous_range() {
                 samples.extend(
                     [low, high]
                         .into_iter()
@@ -568,10 +604,8 @@ fn control_edits_reach_render_change_reporting() {
                 exercised = true;
                 break;
             }
-            if matches!(
-                kind,
-                Value::Switch | Value::Number(..) | Value::Whole(..) | Value::Automatic(..)
-            ) {
+            if kind.continuous_range().is_some() || matches!(kind, Value::Switch | Value::Whole(..))
+            {
                 assert!(exercised, "missing sample for {family:?} {}", control.id);
             }
         }

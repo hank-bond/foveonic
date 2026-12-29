@@ -84,6 +84,8 @@ pub struct Control {
 pub enum Value {
     /// A finite number in an inclusive range. An infinite end means no limit.
     Number(f32, f32),
+    /// A double-precision field with inclusive limits.
+    Double(f64, f64),
     /// A whole number in an inclusive range.
     Whole(u32, u32),
     Switch,
@@ -233,6 +235,7 @@ const BOUNDARY: Value = Value::Number(
 );
 const SATURATION: Value = Value::Number(-1., 2.);
 const UNIT: Value = Value::Number(-1., 1.);
+const CAMERA_TONE: Value = Value::Double(-2., 2.);
 const HDR: Value = Value::Number(
     -super::TonalRanges::MAX_AMOUNT,
     super::TonalRanges::MAX_AMOUNT,
@@ -353,9 +356,9 @@ pub const CONTROLS: &[Control] = &[
     control("/photographic/base_response", "base response",
         &offered(ALL, Value::Choice(&[("camera", "camera"), ("natural", "natural"), ("strong", "strong")])))
         .flags(&[flag("base-response", "Universal tone response")]),
-    control("/tone/contrast", "contrast", &offered(ALL, Value::Number(-2., 2.))).flags(&[flag("contrast", "Contrast")]),
-    control("/tone/shadows", "shadows", &offered(ALL, Value::Number(-2., 2.))).flags(&[flag("shadows", "Shadows")]),
-    control("/tone/highlights", "highlights", &offered(ALL, Value::Number(-2., 2.))).flags(&[flag("highlights", "Highlights")]),
+    control("/tone/contrast", "contrast", &offered(ALL, CAMERA_TONE)).flags(&[flag("contrast", "Contrast")]),
+    control("/tone/shadows", "shadows", &offered(ALL, CAMERA_TONE)).flags(&[flag("shadows", "Shadows")]),
+    control("/tone/highlights", "highlights", &offered(ALL, CAMERA_TONE)).flags(&[flag("highlights", "Highlights")]),
     control("/tonal_ranges/blacks", "HDR blacks", &offered(ALL, HDR)).flags(&[flag("blacks", "HDR blacks")]),
     control("/tonal_ranges/shadows", "HDR shadows", &offered(ALL, HDR)).flags(&[flag("hdr-shadows", "HDR shadows")]),
     control("/tonal_ranges/highlights", "HDR highlights", &offered(ALL, HDR)).flags(&[flag("hdr-highlights", "HDR highlights")]),
@@ -611,9 +614,8 @@ impl Control {
 /// The numbers `family` takes for the control `id`, when it takes numbers.
 pub fn number_range(family: ProcessingFamily, id: &str) -> Option<[f32; 2]> {
     match find(id)?.value_for(family)? {
-        Value::Number(low, high) | Value::Automatic(low, high) => Some([low, high]),
         Value::Whole(low, high) => Some([low as f32, high as f32]),
-        _ => None,
+        kind => Some(kind.continuous_range()?.map(|n| n as f32)),
     }
 }
 
@@ -952,10 +954,19 @@ fn invalid(expected: &str) -> Why {
 }
 
 impl Value {
+    fn continuous_range(self) -> Option<[f64; 2]> {
+        match self {
+            Self::Number(low, high) | Self::Automatic(low, high) => {
+                Some([low, high].map(f64::from))
+            }
+            Self::Double(low, high) => Some([low, high]),
+            _ => None,
+        }
+    }
+
     /// Check `value` against these values, saying what was expected.
     fn check(self, value: &Json) -> std::result::Result<(), String> {
-        // Recipes hold single-precision numbers, so a range is checked in
-        // them: 0.3 written as text is the range's own 0.3.
+        // Check at the field's precision so a typed 0.3 matches a 0.3f32 limit.
         let number = |low: f32, high: f32| {
             value
                 .as_f64()
@@ -966,6 +977,11 @@ impl Value {
         };
         match self {
             Self::Number(low, high) => number(low, high),
+            Self::Double(low, high) => value
+                .as_f64()
+                .filter(|n| n.is_finite() && (low..=high).contains(n))
+                .map(drop)
+                .ok_or_else(|| format!("must be in {low}..{high}")),
             Self::Automatic(low, high) if !value.is_null() => number(low, high),
             Self::Automatic(..) | Self::Any | Self::CameraOption(_) => Ok(()),
             Self::Whole(low, high) => value
@@ -1080,6 +1096,7 @@ impl Control {
             .iter()
             .fold(first, |widest, (_, value)| match (widest, *value) {
                 (Value::Number(a, b), Value::Number(c, d)) => Value::Number(a.min(c), b.max(d)),
+                (Value::Double(a, b), Value::Double(c, d)) => Value::Double(a.min(c), b.max(d)),
                 (Value::Automatic(a, b), Value::Automatic(c, d)) => {
                     Value::Automatic(a.min(c), b.max(d))
                 }
@@ -1127,13 +1144,17 @@ fn parse<'a>(
     flag: &str,
 ) -> Result<Json> {
     let number = |text: &str| -> Result<Json> {
-        let number = finite(text).map_err(|_| format!("--{flag} must be a number"))?;
-        Ok(Json::from(number))
+        // The destination may be f64, as it is for camera tone.
+        text.parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(Json::Number)
+            .ok_or_else(|| format!("--{flag} must be a number").into())
     };
     Ok(match kind {
         Value::Switch => Json::Bool(!negated),
         Value::CameraOption(_) => Json::from(text()?),
-        Value::Number(..) => number(text()?)?,
+        Value::Number(..) | Value::Double(..) => number(text()?)?,
         Value::Automatic(..) => match text()? {
             "auto" => Json::Null,
             text => number(text)?,
@@ -1194,6 +1215,7 @@ pub fn help() -> String {
                 (Form::Value, Value::Switch) => None,
                 (Form::Value, Value::CameraOption(_)) => Some("NAME".into()),
                 (Form::Value, Value::Number(low, high)) => Some(numbers(low, high)),
+                (Form::Value, Value::Double(low, high)) => Some(format!("{low}..{high}")),
                 (Form::Value, Value::Whole(low, high)) => Some(format!("{low}..{high}")),
                 (Form::Value, Value::Automatic(low, high)) => {
                     Some(format!("auto|{}", numbers(low, high)))

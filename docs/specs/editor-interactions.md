@@ -31,6 +31,7 @@ A switch shows on, off or mixed. Use a distinct mixed indicator such as a dash w
 | --- | --- |
 | Press the track outside the handle or range | Move the nearest handle to the pointer immediately. Apply the same offset to each participant. |
 | Press a handle or inside the range | Grab without changing the amounts. |
+| Press Escape while holding a slider or dragging its number | Cancel that press, even before the value changes. Keep the selected photo tool active. Movement before release cannot restart the edit. |
 | Drag the track or the displayed number | Apply the total displacement from the press to each photo’s starting amount, including any jump on press. |
 | Enter a number | Assign that absolute value to each participant. For a slider position use the nearest valid position on each photo. Continuous Auto controls submit the exact typed amount for validation. |
 | Press Up or Down | Nudge a typed number if present. Otherwise step from each photo’s own value. Option or Alt chooses the finer step. |

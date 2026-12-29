@@ -156,14 +156,29 @@ impl Panel {
             library,
             ..
         } = self;
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             focused,
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, PANEL_SIZE)),
             time: Some(*time),
             events,
             ..Default::default()
         };
-        runtime.begin_input(&input, sidecars);
+        runtime.begin_input(ctx, &mut input, sidecars);
+        for key in crate::shortcuts::capture(
+            ctx,
+            &mut input,
+            crate::shortcuts::Availability {
+                browser: true,
+                import: false,
+                settings: runtime.ready(),
+                viewport_hovered: false,
+                framing_active: false,
+            },
+        ) {
+            if matches!(key.action, crate::shortcuts::Action::ExitTool) {
+                crate::photo_tools::escape(ctx);
+            }
+        }
         self.output = ctx
             .run_ui(input, |ui| {
                 crate::automation::begin_frame(ctx);

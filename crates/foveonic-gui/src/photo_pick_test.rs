@@ -143,7 +143,7 @@ impl Tiles {
         };
         self.photos
             .runtime
-            .begin_input(&input, &mut self.photos.session);
+            .begin_input(&ctx, &mut input, &mut self.photos.session);
         for key in crate::shortcuts::capture(
             &ctx,
             &mut input,

@@ -159,7 +159,7 @@ impl App {
     pub(crate) fn viewport_photos(&self) -> Vec<PathBuf> {
         self.viewport_selection
             .iter()
-            .filter(|path| self.browser_selection.contains(path))
+            .filter(|path| self.edit_selection.group().contains(path))
             .cloned()
             .collect()
     }

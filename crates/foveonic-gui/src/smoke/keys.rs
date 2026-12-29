@@ -68,18 +68,12 @@ impl Snapshot {
             ),
             turns: settings.map(|settings| settings.rotation.turns),
             exposure: settings.map(|settings| settings.exposure),
-            visible: app
-                .browser
-                .files
-                .iter()
-                .filter(|path| !app.browser.excluded.contains(*path))
-                .count(),
+            visible: app.browser.visible_files().count(),
             text_focused: ctx.memory(|memory| memory.has_focus(crate::browser::search_id())),
             selected,
         }
     }
-    /// Whether no workspace action ran, ignoring what typing changed: a search
-    /// hides photos, and hidden photos leave the highlights.
+    /// A search can change how many highlights are visible while typing.
     fn same_workspace(&self, other: &Self) -> bool {
         let filtered = self.visible != other.visible;
         Self {

@@ -481,13 +481,14 @@ impl Runtime {
 
     pub(crate) fn begin_input(
         &mut self,
-        input: &eframe::egui::RawInput,
+        ctx: &eframe::egui::Context,
+        input: &mut eframe::egui::RawInput,
         sidecars: &mut sidecars::Session,
     ) -> Edited {
         use eframe::egui::{Event, Key, PointerButton};
         let mut edited = Edited::default();
         let mut released = false;
-        for event in &input.events {
+        input.events.retain(|event| {
             match event {
                 Event::PointerButton {
                     button: PointerButton::Primary,
@@ -506,16 +507,22 @@ impl Runtime {
                     key: Key::Escape,
                     pressed: true,
                     ..
-                } if !released && !self.gesture.originals.is_empty() => {
-                    self.gesture.interrupted = true;
+                } if !released => {
+                    let slider = multi_edit_controls::cancel_press(ctx);
+                    if slider || !self.gesture.originals.is_empty() {
+                        self.gesture.interrupted = true;
+                    }
                     for (path, start) in std::mem::take(&mut self.gesture.originals) {
                         self.photos.get_mut(&path).unwrap().set_settings(*start);
                         edited.changed_previews.push(path);
                     }
+                    // A photo tool still needs Escape to end its own drag.
+                    return !slider;
                 }
                 _ => {}
             }
-        }
+            true
+        });
         edited
     }
 

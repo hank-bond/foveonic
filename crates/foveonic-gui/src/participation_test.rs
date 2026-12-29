@@ -3753,6 +3753,87 @@ fn a_picker_press_cannot_arm_a_different_photo() {
 }
 
 #[test]
+fn escape_cancels_a_number_press_while_auto_is_pending() {
+    use crate::photo_tools::{select, selected, Tool};
+
+    let (mut panel, pos) = pending_sharpening();
+    select(&panel.ctx, Tool::Loupe);
+    point(&mut panel, pos, Some(true));
+    panel.frame(vec![entry_key(egui::Key::Escape)]);
+    point(&mut panel, pos, Some(false));
+    assert_eq!(selected(&panel.ctx), Tool::Loupe);
+    assert!(!panel.ctx.text_edit_focused());
+    assert!(panel.batches.is_empty());
+}
+
+#[test]
+fn escape_after_tabbing_to_a_number_belongs_to_the_entry() {
+    use crate::photo_tools::{select, selected, Tool};
+
+    let mut panel = Panel::new(photos());
+    load(&mut panel);
+    select(&panel.ctx, Tool::Loupe);
+    panel.click(exposure_value(&panel));
+    panel.frame(vec![entry_key(egui::Key::Tab)]);
+    panel.frame(vec![entry_key(egui::Key::Escape)]);
+    assert_eq!(selected(&panel.ctx), Tool::Loupe);
+}
+
+#[test]
+fn escape_after_clicking_a_number_belongs_to_the_entry() {
+    use crate::photo_tools::{select, selected, Tool};
+
+    let mut panel = Panel::new(photos());
+    load(&mut panel);
+    select(&panel.ctx, Tool::Loupe);
+    panel.click(exposure_value(&panel));
+    panel.frame(vec![entry_key(egui::Key::Escape)]);
+    assert_eq!(selected(&panel.ctx), Tool::Loupe);
+    panel.frame(vec![entry_key(egui::Key::Escape)]);
+    assert_eq!(selected(&panel.ctx), Tool::Pointer);
+}
+
+#[test]
+fn escape_cancels_the_slider_before_the_selected_photo_tool() {
+    use crate::photo_tools::{select, selected, Tool};
+
+    for press in [exposure_track, exposure_value] {
+        for (move_first, move_after) in [(false, false), (false, true), (true, true)] {
+            let mut start = photos();
+            start[0].exposure = -3.;
+            start[1].exposure = 1.;
+            let mut panel = Panel::new(start.clone());
+            load(&mut panel);
+            select(&panel.ctx, Tool::Loupe);
+            let pos = press(&panel);
+            point(&mut panel, pos, Some(true));
+            assert_eq!(panel.settings(0).exposure, start[0].exposure);
+            if move_first {
+                point(&mut panel, pos + egui::vec2(25., 0.), None);
+                assert_ne!(panel.settings(0).exposure, start[0].exposure);
+            }
+            panel.frame(vec![entry_key(egui::Key::Escape)]);
+            let moved = if move_after {
+                pos + egui::vec2(40., 0.)
+            } else {
+                pos
+            };
+            if move_after {
+                point(&mut panel, moved, None);
+            }
+            point(&mut panel, moved, Some(false));
+            for (index, recipe) in start.iter().enumerate() {
+                assert_eq!(panel.settings(index), *recipe);
+                assert!(panel.saved(index).is_none());
+            }
+            assert_eq!(selected(&panel.ctx), Tool::Loupe);
+            panel.frame(vec![entry_key(egui::Key::Escape)]);
+            assert_eq!(selected(&panel.ctx), Tool::Pointer);
+        }
+    }
+}
+
+#[test]
 fn escape_restores_each_authored_exposure_without_saving_a_preview() {
     let mut start = photos();
     start[0].exposure_auto = true;

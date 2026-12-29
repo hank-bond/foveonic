@@ -208,12 +208,14 @@ pub struct Response {
 
 #[derive(Clone, Copy, Default)]
 struct Clicks {
-    auto: bool,
+    press: Click,
     previous_plain: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Click {
+    #[default]
+    None,
     Ordinary,
     Auto,
     Reset,
@@ -224,12 +226,12 @@ pub(super) enum Click {
 pub(super) fn clicks(response: &egui::Response, automatic: bool) -> (bool, Click) {
     let ctx = &response.ctx;
     if !response.hovered() && !ctx.is_being_dragged(response.id) {
-        return (false, Click::Ordinary);
+        return (false, Click::None);
     }
     let mut state = ctx
         .data(|data| data.get_temp::<Clicks>(response.id))
         .unwrap_or_default();
-    let mut completed = Click::Ordinary;
+    let mut completed = Click::None;
     ctx.input(|input| {
         let primary = egui::PointerButton::Primary;
         for event in &input.events {
@@ -243,22 +245,26 @@ pub(super) fn clicks(response: &egui::Response, automatic: bool) -> (bool, Click
                 continue;
             };
             if *pressed {
-                state.auto = automatic && modifiers.command;
+                state.press = if automatic && modifiers.command {
+                    Click::Auto
+                } else {
+                    Click::Ordinary
+                };
             } else if input.pointer.primary_clicked() {
                 // egui counts nearby clicks regardless of modifiers.
                 let repeated = input.pointer.button_double_clicked(primary)
                     || input.pointer.button_triple_clicked(primary);
-                if state.auto {
-                    completed = Click::Auto;
-                } else if repeated && state.previous_plain {
+                if state.press == Click::Ordinary && repeated && state.previous_plain {
                     completed = Click::Reset;
+                } else if completed != Click::Reset {
+                    completed = state.press;
                 }
                 state.previous_plain = completed == Click::Ordinary;
             }
         }
     });
     ctx.data_mut(|data| data.insert_temp(response.id, state));
-    (state.auto, completed)
+    (state.press == Click::Auto, completed)
 }
 
 const SCRUB_SPEED: f64 = 0.01;
@@ -325,6 +331,11 @@ impl Draft {
 }
 
 impl Number {
+    /// egui can still report a click on release after a cancelled press.
+    pub fn cancel_click(ctx: &egui::Context, id: egui::Id) {
+        ctx.data_mut(|d| d.remove::<Clicks>(id));
+    }
+
     pub fn shared(&self) -> Option<f64> {
         self.extent
             .and_then(|[low, high]| (low == high).then_some(low))
@@ -456,8 +467,11 @@ impl Number {
             } else {
                 entry.assignment(self.automatic.is_some())
             }
-        } else if response.clicked() {
+        } else if click == Click::Ordinary && response.clicked() {
             response.request_focus();
+            // Shortcut routing checks for a focused text edit before the next frame draws.
+            let entry = Draft::start(ui.ctx(), id, self.label());
+            ui.data_mut(|d| d.insert_temp(id, entry));
             None
         } else if !auto_press && response.is_pointer_button_down_on() {
             let started = ui.input(|i| i.pointer.primary_pressed());

@@ -1,6 +1,10 @@
 //! Keeps bounded viewport editing targets separate from browser selection and active-photo context.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
@@ -17,7 +21,7 @@ pub struct Request {
 
 #[derive(Default, Debug)]
 pub struct Selection {
-    browser: Vec<PathBuf>,
+    browser: Arc<[PathBuf]>,
     targets: Vec<PathBuf>,
     anchor: Option<PathBuf>,
 }
@@ -28,22 +32,42 @@ impl Selection {
     pub fn contains(&self, path: &Path) -> bool {
         self.targets.iter().any(|target| target == path)
     }
-    /// Browser membership and order initialize the subset. Active-photo changes
-    /// do not participate, so viewing another target preserves explicit selection.
-    pub fn sync_browser(&mut self, paths: &[PathBuf], limit: usize) -> bool {
-        let limit = limit.max(1);
-        if self.browser != paths {
-            self.browser = paths.to_vec();
-            let next: Vec<_> = paths.iter().take(limit).cloned().collect();
-            let changed = self.targets != next;
-            self.targets = next;
-            self.anchor = self.targets.first().cloned();
-            return changed;
-        }
-        let changed = self.targets.len() > limit;
-        self.targets.truncate(limit);
-        changed
+    pub fn group(&self) -> &Arc<[PathBuf]> {
+        &self.browser
     }
+
+    pub fn set_limit(&mut self, limit: usize) {
+        self.targets.truncate(limit.max(1));
+    }
+
+    pub fn sync_browser(&mut self, paths: &[PathBuf], limit: usize) -> bool {
+        if self.browser.as_ref() == paths {
+            let previous = self.targets.len();
+            self.set_limit(limit);
+            return self.targets.len() != previous;
+        }
+        let reordered = self.browser.len() == paths.len() && {
+            let previous: HashSet<_> = self.browser.iter().collect();
+            paths.iter().all(|path| previous.contains(path))
+        };
+        self.browser = paths.into();
+        let previous = self.targets.clone();
+        if reordered {
+            self.order_targets();
+            self.set_limit(limit);
+        } else {
+            self.targets = paths.iter().take(limit.max(1)).cloned().collect();
+            self.anchor = self.targets.first().cloned();
+        }
+        previous != self.targets
+    }
+
+    fn order_targets(&mut self) {
+        let browser = &self.browser;
+        self.targets
+            .sort_by_key(|path| browser.iter().position(|candidate| candidate == path));
+    }
+
     pub fn apply(&mut self, request: Request, limit: usize) -> bool {
         self.apply_order(request, limit, None)
     }
@@ -101,9 +125,7 @@ impl Selection {
                     .collect();
             }
         }
-        let browser = &self.browser;
-        self.targets
-            .sort_by_key(|path| browser.iter().position(|candidate| candidate == path));
+        self.order_targets();
         previous != self.targets
     }
 }
@@ -123,7 +145,7 @@ mod tests {
         }
     }
     #[test]
-    fn browser_order_initializes_bounded_targets_without_limiting_browser_selection() {
+    fn only_a_new_group_initializes_targets_and_reordering_preserves_the_subset() {
         let mut selection = Selection::default();
         let mut paths = photos();
         assert!(selection.sync_browser(&paths, 8));
@@ -131,7 +153,11 @@ mod tests {
         selection.apply(request(&paths, 12, Gesture::Replace), 8);
         assert!(!selection.sync_browser(&paths, 8));
         assert_eq!(selection.paths(), &paths[12..13]);
+        let target = paths[12].clone();
         paths.reverse();
+        assert!(!selection.sync_browser(&paths, 8));
+        assert_eq!(selection.paths(), [target]);
+        paths[0] = "replacement.x3f".into();
         assert!(selection.sync_browser(&paths, 8));
         assert_eq!(selection.paths(), &paths[..8]);
         assert_eq!(paths.len(), 20);
